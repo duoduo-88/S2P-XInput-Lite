@@ -27,6 +27,19 @@ esp_err_t standalone_output_mode_store(standalone_output_mode_t mode);
 /* Values 1 and 3 are decoded only while loading legacy NVS data. */
 const char *standalone_output_mode_migration(void);
 const char *standalone_usb_serial(void);
+/* Optional Bridge-mode USB keyboard/mouse (NVS key bridge_hid). */
+bool standalone_bridge_hid_load(void);
+esp_err_t standalone_bridge_hid_store(bool enabled);
+/* Call before standalone_xinput_configure; applies only to Bridge mode. */
+void standalone_xinput_request_bridge_hid(bool enabled);
+bool standalone_xinput_bridge_hid_active(void);
+/* "hid ..." CDC line; safe to call from the CDC RX callback. */
+void standalone_xinput_bridge_hid_command(const char *line);
+/* host_ok: armed bridge host session with a live CDC link. */
+void standalone_xinput_bridge_hid_pump(bool host_ok);
+void standalone_xinput_bridge_hid_stats(
+    uint32_t *invalid_commands, uint32_t *timeout_releases
+);
 void standalone_xinput_configure(
     tinyusb_config_t *config, standalone_output_mode_t mode
 );

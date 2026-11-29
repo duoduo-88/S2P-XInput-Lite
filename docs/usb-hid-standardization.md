@@ -9,6 +9,7 @@ for v0.7.14 separately. Hardware validation remains pending. The bridge protocol
 | Mode | USB identifier | Interfaces | Product |
 |---|---|---|---|
 | Bridge | `303A:4001` | CDC control/data | S2P ESP32 Bridge |
+| Bridge, keyboard/mouse on | `303A:4001` | CDC control/data, HID keyboard + mouse | S2P ESP32 Bridge |
 | Android USB HID standalone | `303A:4005` | CDC control/data + HID | S2P Mobile Gamepad |
 
 The locked esp_tinyusb 1.7.6~2 default PID formula is
@@ -146,6 +147,7 @@ firmware hash and observed results before marking any item passed.
 | Check | Required observation | Status |
 |---|---|---|
 | Windows Bridge enumeration | `303A:4001`, CDC only, stable serial, correct interfaces/endpoints | Pending |
+| Windows Bridge keyboard/mouse | `bridge_hid on` + restart: same COM port, HID keyboard and mouse in Device Manager, key repeat, no stuck keys on unplug/exit | Pending |
 | Windows/Android HID enumeration | `303A:4005`, CDC + HID, correct report layout/serial | Pending |
 | Shared PID and multiple devices | Non-S2P rejected for S2P operations; CDC/HID never cross-associated | Pending |
 | Windows desktop XInput | ViGEmBus output, buttons, sticks, triggers, mappings and gyro | Pending |

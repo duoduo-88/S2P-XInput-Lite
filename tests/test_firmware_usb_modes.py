@@ -79,6 +79,7 @@ class FirmwareUsbModesTests(unittest.TestCase):
         source = (MAIN / 'standalone_xinput.c').read_text(encoding='utf-8')
         functions = [extract_function(source, name) for name in (
             'standalone_usb_serial', 'standalone_output_mode_migration', 'standalone_output_mode_load', 'standalone_output_mode_store',
+            'standalone_bridge_hid_load', 'standalone_bridge_hid_store',
             'mode_chord_target', 'mode_chord_mask', 'filter_mode_chord',
             'process_mode_switch_requests', 'hid_axis_y', 'hid_hat', 'encode_hid_report')]
         header = (MAIN / 'standalone_xinput.h').read_text(encoding='utf-8')
@@ -99,7 +100,8 @@ class FirmwareUsbModesTests(unittest.TestCase):
         main_source = (MAIN / 'main.c').read_text(encoding='utf-8')
         protocol_functions = [extract_function(main_source, name) for name in (
             'output_mode_name', 'send_status_response', 'send_capabilities_response',
-            'do_mode_command')]
+            'do_mode_command', 'send_bridge_hid_response',
+            'bridge_hid_restart_required', 'do_bridge_hid_command')]
         protocol_defines = re.findall(r'^#define (?:APP_|EXPECTED_FIRMWARE_)\w+[^\n]*', main_source, re.M)
         (output / 'firmware_usb_protocol_functions.inc').write_text(
             '\n'.join(protocol_defines + protocol_functions), encoding='utf-8')
@@ -118,6 +120,9 @@ class FirmwareUsbModesTests(unittest.TestCase):
             self.assertEqual(response['features']['standalone_usb_auto'], 0)
             self.assertEqual(response['features']['standalone_usb_hid'], 1)
             self.assertEqual(response['features']['standalone_custom_deadzones'], 1)
+        capabilities = json.loads(
+            (output / 'usb_capabilities.json').read_text(encoding='utf-8'))
+        self.assertEqual(capabilities['features']['bridge_hid'], 1)
 
     def test_raw_recovery_survives_stalled_usb_without_consuming_edges(self):
         # Generate the same NVS/type stubs used by the production mode harness.

@@ -15,13 +15,15 @@ typedef int nvs_handle_t;
 #define ESP_ERR_NVS_NOT_FOUND 1
 #define ESP_ERR_INVALID_ARG 2
 #define NVS_READWRITE 1
-static int durable[4], staged[4], read_error, open_error, set_error, commit_error;
+#define NVS_READONLY 0
+static int durable[5], staged[5], read_error, open_error, set_error, commit_error;
 static int commits, erases, sets, fail_set_at, fail_commit_at, read_error_key=-1;
 static int key_index(const char *key) {
     if (!strcmp(key,"output_mode")) return 0;
     if (!strcmp(key,"standalone")) return 1;
     if (!strcmp(key,"usb_hid")) return 2;
     if (!strcmp(key,"mode_migration")) return 3;
+    if (!strcmp(key,"bridge_hid")) return 4;
     assert(false); return -1;
 }
 static esp_err_t nvs_open(const char *ns, int flags, nvs_handle_t *nvs) {
@@ -108,6 +110,8 @@ static void test_chords(void) {
 
 static standalone_output_mode_t s_output_mode=STANDALONE_OUTPUT_HID;
 static standalone_output_mode_t s_active_output_mode=STANDALONE_OUTPUT_HID;
+static bool s_bridge_hid_enabled;
+static bool s_bridge_hid_active;
 static char s_own_mac[]="11:22:33:44:55:66";
 static unsigned s_event_queue_drops;
 static char response[1024];
@@ -121,11 +125,16 @@ static unsigned ch_active_mask(void) {return 1;}
 static bool bridge_host_mode(void) {return s_output_mode==0 && s_active_output_mode==0;}
 static void send_json(const char *json) {assert(strlen(json)<sizeof(response)); strcpy(response,json);}
 static const char *esp_err_to_name(esp_err_t err) {(void)err; return "FAIL";}
+static void standalone_xinput_bridge_hid_stats(uint32_t *invalid, uint32_t *timeouts) {
+    *invalid=7; *timeouts=2;
+}
 #include "firmware_usb_protocol_functions.inc"
+static void reset(void);
+static void test_bridge_hid_protocol(void);
 static void test_protocol(void) {
     assert(!strcmp(standalone_usb_serial(),"S2P-102A3B4C5DEF"));
     send_status_response();
-    assert(strstr(response,"\"version\":\"1.0.9\""));
+    assert(strstr(response,"\"version\":\"1.0.10\""));
     assert(strstr(response,"\"mode_migration\":"));
     assert(strstr(response,"\"usb_serial\":\"S2P-"));
     FILE *out=fopen("build/bridge-host-tests/usb_status.json","wb");
@@ -153,9 +162,57 @@ static void test_protocol(void) {
     do_mode_command("standalone_hid");
     assert(strstr(response,"\"ok\":0"));
     assert(durable[0]==0);
+    commit_error=0;
+    test_bridge_hid_protocol();
+}
+static void test_bridge_hid_protocol(void) {
+    send_capabilities_response();
+    assert(strstr(response,"\"bridge_hid\":1}"));
+    do_bridge_hid_command("status");
+    assert(!strcmp(response,"{\"cmd\":\"bridge_hid\",\"ok\":1,\"bridge_hid_enabled\":0,"
+        "\"bridge_hid_active\":0,\"restart_required\":0,"
+        "\"invalid_commands\":7,\"timeout_releases\":2}\n"));
+    int previous_commits=commits;
+    do_bridge_hid_command("maybe");
+    assert(strstr(response,"\"error\":\"value\"") && commits==previous_commits);
+    /* Standalone HID never exposes the interface, so no restart is needed. */
+    do_bridge_hid_command("on");
+    assert(strstr(response,"\"bridge_hid_enabled\":1,\"bridge_hid_active\":0,\"restart_required\":0"));
+    assert(durable[4]==1 && s_bridge_hid_enabled);
+    s_output_mode=STANDALONE_OUTPUT_BRIDGE;
+    do_bridge_hid_command("status");
+    assert(strstr(response,"\"restart_required\":1"));
+    s_bridge_hid_active=true;
+    do_bridge_hid_command("on");
+    assert(strstr(response,"\"bridge_hid_active\":1,\"restart_required\":0"));
+    do_bridge_hid_command("off");
+    assert(strstr(response,"\"bridge_hid_enabled\":0,\"bridge_hid_active\":1,\"restart_required\":1"));
+    assert(durable[4]==0 && !s_bridge_hid_enabled);
+    commit_error=ESP_FAIL;
+    do_bridge_hid_command("on");
+    assert(strstr(response,"\"ok\":0") && durable[4]==0 && !s_bridge_hid_enabled);
+    commit_error=0;
+    s_output_mode=STANDALONE_OUTPUT_HID;
+    s_bridge_hid_active=false;
+}
+static void test_bridge_hid_storage(void) {
+    reset();
+    assert(!standalone_bridge_hid_load());          /* missing key: off */
+    assert(standalone_bridge_hid_store(true)==ESP_OK && durable[4]==1);
+    assert(standalone_bridge_hid_load());
+    durable[4]=2;                                   /* unknown value: off */
+    assert(!standalone_bridge_hid_load());
+    assert(standalone_bridge_hid_store(false)==ESP_OK && durable[4]==0);
+    assert(!standalone_bridge_hid_load());
+    durable[4]=1; open_error=ESP_FAIL;
+    assert(!standalone_bridge_hid_load());
+    assert(standalone_bridge_hid_store(false)==ESP_FAIL && durable[4]==1);
+    open_error=0; read_error=ESP_FAIL;
+    assert(!standalone_bridge_hid_load());
+    reset();
 }
 static void reset(void) {
-    for(int i=0;i<4;i++) durable[i]=-1;
+    for(int i=0;i<5;i++) durable[i]=-1;
     read_error=open_error=set_error=commit_error=commits=erases=sets=fail_set_at=fail_commit_at=0;
     read_error_key=-1;
 }
@@ -260,6 +317,7 @@ int main(void) {
     assert(standalone_output_mode_load()==2);
     assert(!strcmp(standalone_output_mode_migration(),"standalone_auto"));
     assert(restarts==0); /* no load/migration path can reboot */
+    test_bridge_hid_storage();
     reset(); durable[0]=2;
     test_report_encoding();
     test_chords();

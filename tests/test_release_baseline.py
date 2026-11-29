@@ -13,9 +13,9 @@ FIRMWARE_ROOT = (
 
 
 class ReleaseBaselineTests(unittest.TestCase):
-    def test_desktop_release_version_is_083(self):
+    def test_desktop_release_version_is_084(self):
         source = (ROOT / "src" / "version.py").read_text(encoding="utf-8")
-        self.assertRegex(source, r'VERSION\s*=\s*"0\.8\.3"')
+        self.assertRegex(source, r'VERSION\s*=\s*"0\.8\.4"')
 
     def test_release_manifest_requires_exact_payload_coverage(self):
         source = (ROOT / "scripts" / "verify_release.ps1").read_text(
@@ -101,9 +101,9 @@ class ReleaseBaselineTests(unittest.TestCase):
             'sys.executable, "-m", "esptool", "--chip", "esp32s3"',
             source,
         )
-        self.assertIn('for marker in (b"S2P-FW", b"1.0.9")', source)
+        self.assertIn('for marker in (b"S2P-FW", b"1.0.10")', source)
 
-    def test_bundled_firmware_is_s2p_109(self):
+    def test_bundled_firmware_is_s2p_1010(self):
         main_source = (
             FIRMWARE_ROOT / "main" / "main.c"
         ).read_text(encoding="utf-8")
@@ -116,7 +116,7 @@ class ReleaseBaselineTests(unittest.TestCase):
         )
         self.assertRegex(
             main_source,
-            r'APP_FIRMWARE_VERSION\s+"1\.0\.9"',
+            r'APP_FIRMWARE_VERSION\s+"1\.0\.10"',
         )
         self.assertRegex(
             main_source,
@@ -126,10 +126,10 @@ class ReleaseBaselineTests(unittest.TestCase):
             main_source,
             r'APP_PROTOCOL_VERSION\s+"1\.0\.0"',
         )
-        self.assertNotIn("1.0.9-dev", main_source)
+        self.assertNotIn("1.0.10-dev", main_source)
         self.assertRegex(
             cmake_source,
-            r'set\(PROJECT_VER\s+"1\.0\.9"\)',
+            r'set\(PROJECT_VER\s+"1\.0\.10"\)',
         )
 
     def test_bundled_firmware_hashes_match_current_release(self):
@@ -141,7 +141,7 @@ class ReleaseBaselineTests(unittest.TestCase):
                 "7f00b6c042a89b15b0cac534f82ed988caf29278ff5700b0c511eb1b5bb7c820"
             ),
             "esp32s3_bluedroid_bridge.bin": (
-                "dd21fe02462854985d2aa26d40371eced4c4e17a411693def6008b743280d5ee"
+                "4fdab3b2fba36fd41bb0ac01c969f4df39e7a461d142cd8a9c6cdf0321a86577"
             ),
         }
         firmware_dir = ROOT / "esp32s3" / "firmware"

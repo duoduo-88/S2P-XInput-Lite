@@ -35,7 +35,7 @@ class USBDescriptorArtifactTests(unittest.TestCase):
         self.assertEqual(evidence["application_sha256"], hashlib.sha256(
             (bundle / "esp32s3_bluedroid_bridge.bin").read_bytes()
         ).hexdigest())
-        self.assertEqual(set(evidence["personalities"]), {"bridge", "hid"})
+        self.assertEqual(set(evidence["personalities"]), {"bridge", "hid", "bridge_hid"})
         for mode, fields in evidence["personalities"].items():
             with self.subTest(mode=mode):
                 result = inspector.validate_personality(
@@ -44,7 +44,42 @@ class USBDescriptorArtifactTests(unittest.TestCase):
                     bytes.fromhex(fields.get("report_hex", "")),
                 )
                 self.assertEqual(result["vid_pid"],
-                                 "303A:4001" if mode == "bridge" else "303A:4005")
+                                 "303A:4005" if mode == "hid" else "303A:4001")
+        # The optional keyboard/mouse keeps the plain Bridge device identity.
+        personalities = evidence["personalities"]
+        self.assertEqual(personalities["bridge_hid"]["device_hex"],
+                         personalities["bridge"]["device_hex"])
+
+    def _bridge_hid_evidence(self):
+        evidence = json.loads((ROOT / "esp32s3" / "firmware" / "usb-descriptors.json")
+                              .read_text(encoding="utf-8"))["personalities"]["bridge_hid"]
+        return (bytes.fromhex(evidence["device_hex"]),
+                bytes.fromhex(evidence["configuration_hex"]),
+                bytes.fromhex(evidence["report_hex"]))
+
+    def test_bridge_hid_reports_are_keyboard_and_mouse(self):
+        device, configuration, report = self._bridge_hid_evidence()
+        inputs, outputs, applications = inspector.report_sizes_by_id(report)
+        self.assertEqual(inputs, {1: 8, 2: 5})
+        self.assertEqual(outputs, {1: 1})
+        self.assertEqual(applications, [(1, 6), (1, 2)])
+
+    def test_bridge_hid_rejects_other_identity_or_layout(self):
+        device, configuration, report = self._bridge_hid_evidence()
+        other_pid = bytearray(device)
+        other_pid[10:12] = (0x4005).to_bytes(2, "little")
+        with self.assertRaises(ValueError):
+            inspector.validate_personality("bridge_hid", bytes(other_pid), configuration, report)
+        # Drop the mouse collection: the report no longer matches the firmware.
+        keyboard_only = report[:report.index(bytes.fromhex("05 01 09 02"))]
+        shorter = bytearray(configuration)
+        offset = shorter.index(bytes.fromhex("09 21"))
+        shorter[offset + 7:offset + 9] = len(keyboard_only).to_bytes(2, "little")
+        with self.assertRaises(ValueError):
+            inspector.validate_personality("bridge_hid", device, bytes(shorter), keyboard_only)
+        # Plain Bridge validation still refuses any HID interface.
+        with self.assertRaises(ValueError):
+            inspector.validate_personality("bridge", device, configuration)
 
     def test_cdc_hid_has_three_interfaces_and_cdc_iad(self):
         result = inspector.decode_configuration(HID_CONFIG)

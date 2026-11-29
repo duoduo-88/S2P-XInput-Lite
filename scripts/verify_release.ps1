@@ -172,9 +172,10 @@ if (
     $usbEvidence.schema -ne 1 -or
     $usbEvidence.application_sha256 -ne $applicationHash -or
     $usbEvidence.personalities.bridge.vid_pid -ne "303A:4001" -or
-    $usbEvidence.personalities.hid.vid_pid -ne "303A:4005"
+    $usbEvidence.personalities.hid.vid_pid -ne "303A:4005" -or
+    $usbEvidence.personalities.bridge_hid.vid_pid -ne "303A:4001"
 ) {
-    throw "USB descriptor evidence does not match the bundled two-mode firmware."
+    throw "USB descriptor evidence does not match the bundled firmware personalities."
 }
 
 $esptoolPath = Join-Path $ApplicationDirectory "esp32s3\tools\esptool.exe"

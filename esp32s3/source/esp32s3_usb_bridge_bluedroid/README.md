@@ -1,6 +1,6 @@
 # S2P-XInput-Lite ESP32-S3 BLE Bridge
 
-This is `S2P-FW 1.0.9` for ESP32-S3 with 16 MB flash, using the independent
+This is `S2P-FW 1.0.10` for ESP32-S3 with 16 MB flash, using the independent
 `s2p_bridge 1.0.0` protocol and existing standalone profile schema.
 
 ## Bridge and Android USB HID
@@ -8,6 +8,7 @@ This is `S2P-FW 1.0.9` for ESP32-S3 with 16 MB flash, using the independent
 | Boot mode | VID:PID | Interfaces | Product |
 |---|---|---|---|
 | `bridge` | `303A:4001` | CDC control 0, data 1 | S2P ESP32 Bridge |
+| `bridge` + `bridge_hid on` | `303A:4001` | CDC control 0, data 1, HID 2 (keyboard + mouse) | S2P ESP32 Bridge |
 | `standalone_hid` | `303A:4005` | CDC control 0, data 1, HID 2 | S2P Mobile Gamepad |
 
 Both use CDC IAD and device Misc/Common/IAD classes. Endpoints are CDC notification
@@ -20,7 +21,9 @@ removed. These VID/PIDs are Espressif/TinyUSB shared defaults, not a dedicated
 allocation or USB certification. The PID formula in locked esp_tinyusb is
 `0x4000 | CDC<<0 | MSC<<1 | HID<<2 | MIDI<<3 | AUDIO<<4 | VENDOR<<5`:
 CDC only is `0x4001`; CDC+HID is `0x4005`. Bridge uses its CDC-only descriptor
-even though the image compiles HID support. See
+even though the image compiles HID support. The optional Bridge keyboard/mouse
+deliberately keeps `0x4001` and the Bridge product string so the desktop keeps
+identifying it as Bridge; it is the single exception to the formula. See
 [Espressif's VID/PID guidance](https://docs.espressif.com/projects/esp-iot-solution/en/latest/usb/usb_overview/usb_vid_pid.html)
 and [USB PID policy](https://github.com/espressif/usb-pids/blob/main/README.md).
 
@@ -89,6 +92,32 @@ retain their existing idle disconnect, button wake and reconnect behavior
 with CDC/DTR absent. Mode commands persist the next boot mode; switching
 personality takes effect on restart, as before.
 
+## Bridge keyboard and mouse
+
+Off by default. `bridge_hid on` (or `off`) stores NVS key `bridge_hid` and
+answers with `bridge_hid_enabled`, `bridge_hid_active` and `restart_required`;
+the interface appears only after `restart` and only in Bridge mode.
+`bridge_hid status` reports the same fields plus `invalid_commands` and
+`timeout_releases`. `capabilities` advertises `features.bridge_hid`.
+
+When active, one HID interface (endpoint `0x83`, 16 bytes, 1 ms) carries report
+ID 1, a standard keyboard (modifiers, reserved, six keys; LED output ignored),
+and report ID 2, a mouse (five buttons, X, Y, wheel, horizontal wheel). Windows
+generates key repeat itself, exactly as for any USB keyboard. Input lines are
+accepted only from the armed `host begin` session and carry full state:
+
+```text
+hid kb MMK1K2K3K4K5K6     modifiers and six HID usages, 14 hex digits
+hid ms BB DX DY W H       buttons (hex); motion and wheel deltas (decimal)
+hid release
+```
+
+They bypass the command queues into a latest-state slot, so bursts are never
+dropped; motion accumulates and is split into 127-count reports. While anything
+is held the host resends its state at least every 200 ms. Half a second of
+silence, DTR loss, `host end` or host lease expiry releases every key and
+button. Source: [`main/bridge_hid_output.h`](main/bridge_hid_output.h).
+
 ## CDC commands
 
 ```text
@@ -107,6 +136,7 @@ rumble status
 rumble reset
 mode standalone_hid
 mode bridge
+bridge_hid on|off|status
 restart
 ```
 
