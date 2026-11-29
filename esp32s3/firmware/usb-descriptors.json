@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "evidence": "compiled ELF descriptor bytes; hardware enumeration pending",
-  "application_sha256": "4fdab3b2fba36fd41bb0ac01c969f4df39e7a461d142cd8a9c6cdf0321a86577",
+  "application_sha256": "e76107705051069914fe939cee2930c3c389029def956c5d467d46216ca794e5",
   "personalities": {
     "bridge": {
       "vid_pid": "303A:4001",

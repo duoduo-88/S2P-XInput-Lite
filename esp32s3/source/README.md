@@ -14,8 +14,8 @@ Switch2Connect. The historical source reference records provenance.
 
 ## USB modes and runtime
 
-Bridge exposes CDC as `303A:4001`, product `S2P ESP32 Bridge`; with the optional
-`bridge_hid on` it also exposes a USB keyboard and mouse under the same identity
+Bridge exposes CDC as `303A:4001`, product `S2P ESP32 Bridge`, and by default
+also an idle USB keyboard and mouse under the same identity
 (see the [firmware README](esp32s3_usb_bridge_bluedroid/README.md)). Android standalone
 exposes CDC + standard HID as `303A:4005`, product `S2P Mobile Gamepad`.
 These are Espressif/TinyUSB shared defaults, not dedicated PID allocations or

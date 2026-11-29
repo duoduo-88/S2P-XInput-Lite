@@ -163,14 +163,14 @@ JSON。單則訊息上限 4096 bytes。
 
 `hardware_output` 預設關閉，要在擴充工具視窗逐一允許（**允許實體鍵鼠輸出**）。它讓工具把 S2P 的鍵盤／滑鼠
 映射，從 `keybd_event`／`mouse_event` 的軟體模擬，改由 ESP32 自己的 USB 鍵盤與滑鼠送出。需要 ESP32 橋接
-連線，以及開啟 `bridge_hid` 的 S2P-FW 1.0.10 以上版本。按住重複由 Windows 鍵盤設定產生，跟一般 USB 鍵盤
+連線，以及 S2P-FW 1.0.10 以上版本（鍵盤與滑鼠預設開啟）。按住重複由 Windows 鍵盤設定產生，跟一般 USB 鍵盤
 相同。媒體與音量鍵沒有 USB 鍵盤代碼，仍維持軟體模擬。
 
 | 請求 | 效果 |
 |---|---|
 | `{"type": "get_hardware_output"}` | 只回覆狀態。 |
 | `{"type": "set_hardware_output", "enable": true}` | 把 S2P 的鍵鼠輸出切到 ESP32（`false` 切回）。 |
-| `{"type": "set_bridge_hid", "enable": true}` | 寫入韌體開關；ESP32 重新啟動（重新插拔）後介面才會出現。 |
+| `{"type": "set_bridge_hid", "enable": true}` | 寫入韌體開關（預設開啟）；變更要在 ESP32 重新啟動（重新插拔）後才生效。 |
 | `{"type": "get_desktop_mappings"}` | 擁有 `read` 也可使用。 |
 
 前三項都回覆目前狀態：

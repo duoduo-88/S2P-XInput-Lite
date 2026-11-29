@@ -197,18 +197,18 @@ static void test_bridge_hid_protocol(void) {
 }
 static void test_bridge_hid_storage(void) {
     reset();
-    assert(!standalone_bridge_hid_load());          /* missing key: off */
+    assert(standalone_bridge_hid_load());           /* missing key: on by default */
+    assert(standalone_bridge_hid_store(false)==ESP_OK && durable[4]==0);
+    assert(!standalone_bridge_hid_load());          /* only an explicit off */
     assert(standalone_bridge_hid_store(true)==ESP_OK && durable[4]==1);
     assert(standalone_bridge_hid_load());
-    durable[4]=2;                                   /* unknown value: off */
-    assert(!standalone_bridge_hid_load());
-    assert(standalone_bridge_hid_store(false)==ESP_OK && durable[4]==0);
-    assert(!standalone_bridge_hid_load());
-    durable[4]=1; open_error=ESP_FAIL;
-    assert(!standalone_bridge_hid_load());
-    assert(standalone_bridge_hid_store(false)==ESP_FAIL && durable[4]==1);
+    durable[4]=2;                                   /* unknown value: on */
+    assert(standalone_bridge_hid_load());
+    durable[4]=0; open_error=ESP_FAIL;              /* unreadable: on */
+    assert(standalone_bridge_hid_load());
+    assert(standalone_bridge_hid_store(true)==ESP_FAIL && durable[4]==0);
     open_error=0; read_error=ESP_FAIL;
-    assert(!standalone_bridge_hid_load());
+    assert(standalone_bridge_hid_load());
     reset();
 }
 static void reset(void) {

@@ -200,7 +200,8 @@ The snapshot is captured only while a connected tool holds `read`.
 Extensions window (**Allow hardware keyboard/mouse output**). It lets a tool
 switch S2P's keyboard and mouse mappings from injected `keybd_event` /
 `mouse_event` output to the ESP32's own USB keyboard and mouse. This needs the
-ESP32 Bridge connection and S2P-FW 1.0.10 or later with `bridge_hid` enabled.
+ESP32 Bridge connection and S2P-FW 1.0.10 or later, where the keyboard and
+mouse are on by default.
 Key repeat then comes from Windows' keyboard settings, as with any USB
 keyboard. Media and volume keys have no USB keyboard usage and stay injected.
 
@@ -208,7 +209,7 @@ keyboard. Media and volume keys have no USB keyboard usage and stay injected.
 |---|---|
 | `{"type": "get_hardware_output"}` | Reply only. |
 | `{"type": "set_hardware_output", "enable": true}` | Switch S2P's keyboard/mouse output to the ESP32 (`false` switches back). |
-| `{"type": "set_bridge_hid", "enable": true}` | Store the firmware switch. The interface appears after the ESP32 restarts (replug it). |
+| `{"type": "set_bridge_hid", "enable": true}` | Store the firmware switch (on by default). A change applies after the ESP32 restarts (replug it). |
 | `{"type": "get_desktop_mappings"}` | Also allowed with `read`. |
 
 The first three reply with the current status:

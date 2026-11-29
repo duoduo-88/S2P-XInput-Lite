@@ -141,7 +141,7 @@ class ReleaseBaselineTests(unittest.TestCase):
                 "7f00b6c042a89b15b0cac534f82ed988caf29278ff5700b0c511eb1b5bb7c820"
             ),
             "esp32s3_bluedroid_bridge.bin": (
-                "4fdab3b2fba36fd41bb0ac01c969f4df39e7a461d142cd8a9c6cdf0321a86577"
+                "e76107705051069914fe939cee2930c3c389029def956c5d467d46216ca794e5"
             ),
         }
         firmware_dir = ROOT / "esp32s3" / "firmware"

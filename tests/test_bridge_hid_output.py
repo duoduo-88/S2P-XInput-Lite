@@ -15,7 +15,7 @@ class BridgeHidOutputTests(unittest.TestCase):
         host_tests.BridgeFirmwareWatchdogTests.compile_and_run(
             self, ROOT / "tests/bridge_hid_output_test.c", "bridge_hid_output")
 
-    def test_bridge_descriptor_stays_cdc_only_unless_enabled(self):
+    def test_bridge_has_plain_and_keyboard_mouse_descriptors(self):
         source = (MAIN / "standalone_xinput.c").read_text(encoding="utf-8")
         bridge = re.search(
             r"s_bridge_configuration_descriptor\[\] = \{(.*?)\n\};", source, re.S

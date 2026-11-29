@@ -205,7 +205,7 @@ static const uint8_t s_bridge_configuration_descriptor[] = {
     ),
 };
 
-/* Optional Bridge keyboard/mouse (NVS bridge_hid=1). Same device identity as
+/* Bridge keyboard/mouse (on unless NVS bridge_hid=0). Same device identity as
  * plain Bridge; the CDC interface keeps its number so the COM port binding is
  * unchanged. Report layouts match bridge_hid_output.h. */
 static const uint8_t s_bridge_hid_report_descriptor[] = {
@@ -3473,14 +3473,17 @@ esp_err_t standalone_output_mode_store(standalone_output_mode_t mode) {
     return err;
 }
 
+/* On by default: Bridge always offers the keyboard/mouse, which stays idle
+ * until the desktop switches its output to it. Only an explicit stored 0
+ * (bridge_hid off) removes the interface. */
 bool standalone_bridge_hid_load(void) {
     nvs_handle_t nvs;
     if (nvs_open(STANDALONE_NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK)
-        return false;
-    uint8_t value = 0;
+        return true;
+    uint8_t value = 1;
     esp_err_t err = nvs_get_u8(nvs, STANDALONE_BRIDGE_HID_KEY, &value);
     nvs_close(nvs);
-    return err == ESP_OK && value == 1;
+    return !(err == ESP_OK && value == 0);
 }
 
 esp_err_t standalone_bridge_hid_store(bool enabled) {
