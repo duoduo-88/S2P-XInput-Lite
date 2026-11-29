@@ -136,6 +136,12 @@ class ESP32Bridge:
         self._bridge_hid_lock = threading.Lock()
         self._bridge_hid_event = threading.Event()
         self._bridge_hid_response = None
+        # Replies carry no request id. Each query that timed out leaves its
+        # time here; one late reply per entry is dropped so it can never be
+        # taken for the next query's answer.  Entries expire, so a reply that
+        # was really lost cannot block later queries.
+        self._bridge_hid_orphans = deque()
+        self._bridge_hid_orphan_lock = threading.Lock()
 
     @property
     def is_ready(self):
@@ -169,6 +175,8 @@ class ESP32Bridge:
         self._host_session_ready = False
         self._host_session_supported = False
         self._host_session_event.clear()
+        with self._bridge_hid_orphan_lock:
+            self._bridge_hid_orphans.clear()  # a new port has no late replies
         self._host_released_event.clear()
         self._bridge_failure_reported = False
         self._status_misses = 0
@@ -394,10 +402,28 @@ class ESP32Bridge:
             if not self.send(f"bridge_hid {argument}"):
                 return None
             if not self._bridge_hid_event.wait(timeout):
+                with self._bridge_hid_orphan_lock:
+                    self._bridge_hid_orphans.append(time.monotonic())
                 return None
             response = self._bridge_hid_response
             self._bridge_hid_response = None
             return response
+
+    BRIDGE_HID_ORPHAN_SECONDS = 3.0
+
+    def _accept_bridge_hid_reply(self, reply):
+        """Reader thread: hand a reply to the waiting query, or drop a late one."""
+        with self._bridge_hid_orphan_lock:
+            now = time.monotonic()
+            orphans = self._bridge_hid_orphans
+            while orphans and now - orphans[0] > self.BRIDGE_HID_ORPHAN_SECONDS:
+                orphans.popleft()
+            if orphans:
+                orphans.popleft()
+                return False
+        self._bridge_hid_response = reply
+        self._bridge_hid_event.set()
+        return True
 
     @staticmethod
     def _encode_vibration(lf_freq, lf_amp, hf_freq, hf_amp):
@@ -1939,8 +1965,7 @@ class ESP32Bridge:
                         print(_tr("ESP32 已接受斷線要求，正在釋放 BLE 連線。",
                                   "ESP32 accepted release; BLE teardown is in progress."))
             elif cmd == "bridge_hid":
-                self._bridge_hid_response = obj
-                self._bridge_hid_event.set()
+                self._accept_bridge_hid_reply(obj)
             elif cmd == "host_released":
                 if obj.get("session") == self._host_session and self._closing:
                     self._host_released_event.set()

@@ -392,5 +392,58 @@ class ExtensionTests(unittest.TestCase):
                 instance._handle({"type": kind, "enable": True})
 
 
+class BridgeHidQueryTests(unittest.TestCase):
+    """ESP32Bridge.bridge_hid_command: a late reply is never the next answer."""
+
+    def make(self):
+        import threading
+        from esp32_bridge import ESP32Bridge
+
+        bridge = ESP32Bridge("test")
+        sent = []
+        self.replies = []  # replies to deliver, one per command, or None
+
+        def send(line):
+            sent.append(line)
+            replies = self.replies.pop(0) if self.replies else None
+            # One reply, None (no reply), or a list delivered in that order.
+            for delay, reply in enumerate(replies if isinstance(replies, list) else [replies]):
+                if reply is not None:
+                    threading.Timer(0.01 * (delay + 1), bridge._handle_text, args=(reply,)).start()
+            return True
+
+        bridge.send = send
+        return bridge, sent
+
+    @staticmethod
+    def reply(enabled):
+        return ('{"cmd":"bridge_hid","ok":1,"bridge_hid_enabled":%d,'
+                '"bridge_hid_active":1,"restart_required":0}' % enabled).encode()
+
+    def test_reply_is_returned(self):
+        bridge, sent = self.make()
+        self.replies.append(self.reply(1))
+        self.assertEqual(bridge.bridge_hid_command("status")["bridge_hid_enabled"], 1)
+        self.assertEqual(sent, ["bridge_hid status"])
+
+    def test_late_reply_of_a_timed_out_query_is_dropped(self):
+        bridge, _ = self.make()
+        self.replies.append(None)                    # the "off" reply is late...
+        self.assertIsNone(bridge.bridge_hid_command("off", timeout=0.05))
+        # ...and arrives right after the next query went out, before its answer.
+        self.replies.append([self.reply(0), self.reply(1)])
+        reply = bridge.bridge_hid_command("status", timeout=1.0)
+        self.assertEqual(reply["bridge_hid_enabled"], 1)  # its own answer
+
+    def test_a_lost_reply_stops_mattering_after_a_while(self):
+        bridge, _ = self.make()
+        self.replies.append(None)
+        self.assertIsNone(bridge.bridge_hid_command("status", timeout=0.05))
+        bridge._bridge_hid_orphans[0] -= bridge.BRIDGE_HID_ORPHAN_SECONDS + 1  # long ago
+        self.replies.append(self.reply(1))
+        self.assertIsNotNone(bridge.bridge_hid_command("status", timeout=1.0))
+        self.assertFalse(bridge._bridge_hid_orphans)
+
+
 if __name__ == "__main__":
     unittest.main()
