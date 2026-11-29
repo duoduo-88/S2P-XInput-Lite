@@ -134,14 +134,14 @@ message is limited to 4096 bytes.
 
 | Field | Meaning |
 |---|---|
-| `capabilities` | Requested permissions: `input`, `read`. Defaults to `["input"]` when omitted. |
+| `capabilities` | Requested permissions: `input`, `read`, `hardware_output`. Defaults to `["input"]` when omitted. |
 | `sticks` | Sticks to control exclusively: `left`, `right`. Omit when the tool does not move sticks. |
 | `token` | Token provided when S2P started the tool; not needed for an EXE started by the user. |
 
 Success:
 
 ```json
-{"type": "welcome", "protocol": 1, "server": "S2P-XInput-Lite", "server_version": "0.8.3",
+{"type": "welcome", "protocol": 1, "server": "S2P-XInput-Lite", "server_version": "0.8.4",
  "capabilities": ["input"], "sticks": ["left"], "input_timeout_ms": 1000, "host_pid": 12345}
 ```
 
@@ -194,7 +194,54 @@ input may stay silent.
 input or another tool's. `frame` increases by 1 with each physical report.
 The snapshot is captured only while a connected tool holds `read`.
 
-### 4. Other messages
+### 4. Hardware keyboard/mouse (needs `hardware_output`)
+
+`hardware_output` is off by default and is allowed per tool in the
+Extensions window (**Allow hardware keyboard/mouse output**). It lets a tool
+switch S2P's keyboard and mouse mappings from injected `keybd_event` /
+`mouse_event` output to the ESP32's own USB keyboard and mouse. This needs the
+ESP32 Bridge connection and S2P-FW 1.0.10 or later with `bridge_hid` enabled.
+Key repeat then comes from Windows' keyboard settings, as with any USB
+keyboard. Media and volume keys have no USB keyboard usage and stay injected.
+
+| Request | Effect |
+|---|---|
+| `{"type": "get_hardware_output"}` | Reply only. |
+| `{"type": "set_hardware_output", "enable": true}` | Switch S2P's keyboard/mouse output to the ESP32 (`false` switches back). |
+| `{"type": "set_bridge_hid", "enable": true}` | Store the firmware switch. The interface appears after the ESP32 restarts (replug it). |
+| `{"type": "get_desktop_mappings"}` | Also allowed with `read`. |
+
+The first three reply with the current status:
+
+```json
+{"type": "hardware_output", "available": true, "firmware_supported": true,
+ "firmware_enabled": true, "firmware_active": true, "restart_required": false,
+ "active": true, "owned": true, "reason": ""}
+```
+
+`available` means the ESP32 currently exposes its keyboard and mouse.
+`active` means S2P's output goes through it; `owned` means this tool switched
+it on. A refused request keeps the connection and adds `error`: `no_esp32`
+(USB-wired, Bluetooth or no ESP32), `firmware_unsupported` (older firmware),
+`firmware_disabled`, `restart_required`, `in_use` (another tool owns it),
+`firmware_write_failed`. `reason` explains a fallback, for example
+`transport_failed` or `transport_lost`.
+
+Hardware output lasts only while the tool that enabled it stays connected.
+When it disconnects, the ESP32 link fails or S2P closes, held keys move back
+to injected output and the ESP32 releases everything. Held keys never get
+stuck: the firmware releases them after 0.5 s without an update from S2P.
+
+`get_desktop_mappings` lists the buttons the active profile and mapping
+layer map to the keyboard or mouse:
+
+```json
+{"type": "desktop_mappings", "buttons": [
+  {"button": "A", "kind": "keyboard", "target": "SPACE"},
+  {"button": "ZR", "kind": "mouse", "target": "LEFT"}]}
+```
+
+### 5. Other messages
 
 | Message | Action |
 |---|---|

@@ -400,10 +400,12 @@ def open_extensions_window(gui):
     text_widget(ttk.Label, options, "權限").pack(side="left", padx=(0, 8))
     allow_input_var = tk.BooleanVar(value=False)
     allow_read_var = tk.BooleanVar(value=False)
+    allow_hardware_var = tk.BooleanVar(value=False)
     option_boxes = []
     for source, variable, key in (
         ("允許提交輸入", allow_input_var, "allow_input"),
         ("允許讀取控制器狀態", allow_read_var, "allow_read"),
+        ("允許實體鍵鼠輸出", allow_hardware_var, "allow_hardware"),
     ):
         box = text_widget(
             ttk.Checkbutton, options, source, variable=variable,
@@ -411,7 +413,7 @@ def open_extensions_window(gui):
         )
         box.pack(side="left", padx=(0, 12))
         option_boxes.append(box)
-    window._s2p_options = dict(zip(("allow_input", "allow_read"), option_boxes))
+    window._s2p_options = dict(zip(("allow_input", "allow_read", "allow_hardware"), option_boxes))
 
     # -- conflict check ------------------------------------------------------
     check_row = ttk.Frame(frame)
@@ -546,7 +548,7 @@ def open_extensions_window(gui):
         if tool is None:
             return
         updated = replace(tool, **changes)
-        if not (updated.allow_input or updated.allow_read):
+        if not (updated.allow_input or updated.allow_read or updated.allow_hardware):
             messagebox.showwarning(
                 tr("擴充工具"),
                 tr("工具至少需要一項權限才能連線。"),
@@ -618,6 +620,7 @@ def open_extensions_window(gui):
         for box, value, variable in (
             (option_boxes[0], tool.allow_input if tool else False, allow_input_var),
             (option_boxes[1], tool.allow_read if tool else False, allow_read_var),
+            (option_boxes[2], tool.allow_hardware if tool else False, allow_hardware_var),
         ):
             variable.set(value)
             box.state(["!disabled"] if tool else ["disabled"])
@@ -649,7 +652,10 @@ def open_extensions_window(gui):
             if result not in (None, "checking") and result.state == UPDATE_AVAILABLE:
                 state = UPDATE_AVAILABLE
             permissions = " / ".join(
-                tr(label) for label, allowed in (("輸入", tool.allow_input), ("讀取", tool.allow_read))
+                tr(label) for label, allowed in (
+                    ("輸入", tool.allow_input), ("讀取", tool.allow_read),
+                    ("實體鍵鼠", tool.allow_hardware),
+                )
                 if allowed
             ) or "—"
             values = ("✓" if tool.enabled else "—", tool_name(tool, connector), permissions, text)

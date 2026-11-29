@@ -191,6 +191,7 @@ class BridgeHostShutdownTests(unittest.TestCase):
             bridge.close = lambda: events.append("transport") or True
             context = dict(cleanup_complete=False, controller=bridge, ESP32Bridge=ESP32Bridge,
                            extensions=Mock(close=lambda: events.append("extensions")),
+                           hardware_output=Mock(close=lambda: events.append("hardware")),
                            audio_haptics=Mock(close=lambda: events.append("audio")),
                            set_input_gc_suppressed=Mock(), close_xinput_after_dispatcher=Mock(return_value=True),
                            input_dispatcher=None, xinput=Mock(), test_telemetry=None,
@@ -198,11 +199,12 @@ class BridgeHostShutdownTests(unittest.TestCase):
             exec(compile(module, "main.cleanup", "exec"), context)
             context["cleanup"]()
             context["cleanup"]()  # idempotent
-            # Extension input stops before any transport or audio teardown.
+            # Extension input stops, then ESP32 keyboard/mouse keys are
+            # released, before any transport or audio teardown.
             self.assertEqual(
                 events,
-                ["extensions", "transport", "audio"] if bridge_mode
-                else ["extensions", "audio", "transport"],
+                ["extensions", "hardware", "transport", "audio"] if bridge_mode
+                else ["extensions", "hardware", "audio", "transport"],
             )
 
     def test_open_establishes_session_before_scanning_and_legacy_still_opens(self):

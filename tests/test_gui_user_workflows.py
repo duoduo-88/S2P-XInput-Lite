@@ -368,6 +368,13 @@ class GUIUserWorkflowTests(unittest.TestCase):
         window._s2p_options["allow_read"].invoke()
         self.assertTrue(saved().tool(macro_id).allow_read)
         self.assertEqual(tree.set(macro_id, "permissions"), "Input / Read")
+        # Hardware keyboard/mouse output is a separate opt-in permission.
+        hardware_box = window._s2p_options["allow_hardware"]
+        hardware_box.invoke()
+        self.assertTrue(saved().tool(macro_id).allow_hardware)
+        self.assertEqual(tree.set(macro_id, "permissions"), "Input / Read / Hardware KB/M")
+        hardware_box.invoke()
+        self.assertFalse(saved().tool(macro_id).allow_hardware)
 
         status_path.write_text(json.dumps({
             "state": "connected", "updated_at": time_module.time(),

@@ -22,6 +22,7 @@ from xinput_controller import (
 from audio_haptics import AudioHaptics
 from input_dispatcher import InputDispatcher
 from extension_bridge import ExtensionManager, describe_tool_changes, load_extension_settings
+from hardware_desktop_output import HardwareOutputController
 import serial
 from version import APP_TITLE, VERSION
 from config_utils import (
@@ -456,6 +457,7 @@ def _run_connector():
     cleanup_complete = False
     input_dispatcher = None
     extensions = None
+    hardware_output = None
     gc_was_enabled = gc.isenabled()
 
     def set_input_gc_suppressed(active):
@@ -481,6 +483,13 @@ def _run_connector():
                 extensions.close()
             except Exception as exc:
                 print(tr(f"擴充工具清理失敗：{exc}", f"Extensions cleanup failed: {exc}"))
+        if hardware_output is not None:
+            # Release ESP32 keyboard/mouse keys while the bridge is still open.
+            try:
+                hardware_output.close()
+            except Exception as exc:
+                print(tr(f"實體鍵鼠輸出清理失敗：{exc}",
+                         f"Hardware keyboard/mouse cleanup failed: {exc}"))
 
         def close_transport():
             try:
@@ -991,6 +1000,8 @@ def _run_connector():
         nonlocal gyro_initialization_tracking
         nonlocal gyro_initialization_announced
         nonlocal active_connection
+        if hardware_output is not None:
+            hardware_output.transport_lost()
         active_connection = None
         transport_lost = True
         stop_requested = True
@@ -1216,10 +1227,19 @@ def _run_connector():
         extension_tools_seen = current
         return status
 
+    # Optional ESP32 USB keyboard/mouse; an extension tool switches to it.
+    desktop_backend = getattr(xinput, "desktop_output_backend", None)
+    if desktop_backend is not None:
+        hardware_output = HardwareOutputController(
+            desktop_backend,
+            transport=controller if isinstance(controller, ESP32Bridge) else None,
+        )
+
     # Nothing runs for Extensions unless the user enabled it.
     extensions = ExtensionManager(
         xinput, server_version=VERSION, controller_info=extension_controller_info,
         host_pid=gui_pid,  # tools close together with the S2P window
+        hardware_output=hardware_output,
     )
     try:
         extension_settings = apply_extension_settings(startup=True)

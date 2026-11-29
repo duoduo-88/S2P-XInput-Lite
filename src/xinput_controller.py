@@ -56,7 +56,9 @@ from desktop_output import (
     DesktopOutputManager,
     MOUSE_BUTTON_FLAGS,
     accumulate_wheel_detents,
+    _resolve_user32,
 )
+from hardware_desktop_output import SwitchableDesktopBackend
 from mapping_runtime import (
     MAP_BUTTON,
     MAP_COMBO,
@@ -391,7 +393,12 @@ class XInputController:
         # All Windows keyboard/mouse source tracking is owned by one manager.
         # It emits only the first KeyDown/MouseDown and the final KeyUp/MouseUp
         # when multiple mappings share the same physical output.
-        self._desktop_output = DesktopOutputManager()
+        # The backend starts as injected user32 output; the optional ESP32
+        # hardware keyboard/mouse can take its place while S2P runs.
+        self.desktop_output_backend = SwitchableDesktopBackend(_resolve_user32())
+        self._desktop_output = DesktopOutputManager(
+            backend=self.desktop_output_backend
+        )
 
         # =========================
         # 搖桿方向映射設定
@@ -1149,6 +1156,20 @@ class XInputController:
 
     def release_all_mouse_buttons(self):
         self._desktop_output.release_all_mouse_buttons()
+
+    def desktop_mapping_snapshot(self):
+        """Buttons currently mapped to keyboard or mouse output.
+
+        Safe from another thread: the compiled mapping is replaced as a whole
+        when a profile or mapping layer changes, never edited in place.
+        """
+        kinds = {MAP_KEYBOARD: "keyboard", MAP_MOUSE: "mouse"}
+        return [
+            {"button": switch_name, "kind": kinds[kind], "target": value}
+            for switch_name, mask, kind, value, _source in self._compiled_mapping
+            # A target that compiled to no output (value None) does nothing.
+            if mask is not None and kind in kinds and value
+        ]
 
     def reset_output_state(self):
         """Immediately release every virtual gamepad and keyboard output."""

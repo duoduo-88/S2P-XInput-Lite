@@ -27,6 +27,8 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from hardware_desktop_output import HardwareOutputError
+
 try:
     from ctypes import wintypes
 except (ImportError, ValueError):  # pragma: no cover - non-Windows
@@ -52,7 +54,9 @@ FLOOD_WINDOW_MESSAGES = 100
 INPUT_TIMEOUT_MS = 1000
 CAPABILITY_INPUT = "input"   # submit controller input (write)
 CAPABILITY_READ = "read"     # read controller information and S2P's output
-KNOWN_CAPABILITIES = (CAPABILITY_INPUT, CAPABILITY_READ)
+# Switch S2P's keyboard/mouse mappings to the ESP32's USB keyboard and mouse.
+CAPABILITY_HARDWARE = "hardware_output"
+KNOWN_CAPABILITIES = (CAPABILITY_INPUT, CAPABILITY_READ, CAPABILITY_HARDWARE)
 # Sticks are exclusive: two tools steering one stick would fight each other.
 # Buttons (OR) and triggers (max) merge without conflict.
 STICKS = ("left", "right")
@@ -115,6 +119,7 @@ class ToolSettings:
     auto_launch: bool = False
     allow_input: bool = True
     allow_read: bool = False
+    allow_hardware: bool = False
 
 
 @dataclass(frozen=True)
@@ -200,6 +205,7 @@ def load_extension_settings(config) -> ExtensionSettings:
             auto_launch=flag(section, "auto_launch"),
             allow_input=flag(section, "allow_input", True),
             allow_read=flag(section, "allow_read"),
+            allow_hardware=flag(section, "allow_hardware"),
         )))
     entries.sort(key=lambda item: item[0])
     legacy_path = str(config.get(SETTINGS_SECTION, "tool_path", fallback="")).strip()
@@ -240,7 +246,7 @@ def store_extension_settings(config, settings: ExtensionSettings):
         config.add_section(section)
         config.set(section, "order", str(order))
         config.set(section, "path", tool.path)
-        for key in ("enabled", "auto_launch", "allow_input", "allow_read"):
+        for key in ("enabled", "auto_launch", "allow_input", "allow_read", "allow_hardware"):
             config.set(section, key, "true" if getattr(tool, key) else "false")
 
 
@@ -934,6 +940,16 @@ class _PipeInstance:
         elif kind == "get_input":
             self._require(CAPABILITY_READ)
             self.write(self._input_reply())
+        elif kind in ("get_hardware_output", "set_hardware_output", "set_bridge_hid"):
+            self._require(CAPABILITY_HARDWARE)
+            self.write(self.server.owner.hardware_request(self.session, kind, message))
+        elif kind == "get_desktop_mappings":
+            if not ({CAPABILITY_READ, CAPABILITY_HARDWARE} & set(self.session.granted)):
+                raise ProtocolError("permission_denied", CAPABILITY_READ)
+            self.write({
+                "type": "desktop_mappings",
+                "buttons": self.server.owner.desktop_mappings(),
+            })
         elif kind == "bye":
             raise _ClientGone()
         elif kind == "ping":
@@ -1168,7 +1184,11 @@ _CONSOLE_REASONS = {
     "pipe_failed": ("通訊管道發生錯誤", "pipe error"),
     "input_timeout": ("輸入逾時，已清除工具輸入", "input timed out and was cleared"),
 }
-_CONSOLE_PERMISSIONS = {"input": ("輸入", "input"), "read": ("讀取", "read")}
+_CONSOLE_PERMISSIONS = {
+    "input": ("輸入", "input"),
+    "read": ("讀取", "read"),
+    "hardware_output": ("實體鍵鼠", "hardware keyboard/mouse"),
+}
 
 
 def describe_tool_changes(previous, current, settings=None):
@@ -1240,9 +1260,11 @@ class ExtensionManager:
 
     def __init__(
         self, xinput, *, pipe_name=PIPE_NAME, server_version="", server_factory=None,
-        controller_info=None, host_pid=0,
+        controller_info=None, host_pid=0, hardware_output=None,
     ):
         self._xinput = xinput
+        # HardwareOutputController, or None when no ESP32 Bridge is in use.
+        self._hardware_output = hardware_output
         self.host_pid = int(host_pid or 0)
         self._pipe_name = pipe_name
         self._server_version = server_version
@@ -1376,7 +1398,11 @@ class ExtensionManager:
             refuse("bad_message", "capabilities must be a list")
         if not isinstance(sticks, list) or any(item not in STICKS for item in sticks):
             refuse("bad_message", "sticks must list left/right")
-        allowed = {CAPABILITY_INPUT: tool.allow_input, CAPABILITY_READ: tool.allow_read}
+        allowed = {
+            CAPABILITY_INPUT: tool.allow_input,
+            CAPABILITY_READ: tool.allow_read,
+            CAPABILITY_HARDWARE: tool.allow_hardware,
+        }
         granted = tuple(item for item in KNOWN_CAPABILITIES if item in requested and allowed[item])
         denied = tuple(item for item in KNOWN_CAPABILITIES if item in requested and not allowed[item])
         if not granted:
@@ -1439,6 +1465,9 @@ class ExtensionManager:
         if hub is not None:
             hub.remove(session.mixer, reader=CAPABILITY_READ in session.granted)
         session.mixer.clear()
+        if self._hardware_output is not None:
+            # Hardware output lasts only while the tool that chose it is here.
+            self._hardware_output.disable(session.tool_id)
         with self._lock:
             if self._sessions.get(session.tool_id) is session:
                 del self._sessions[session.tool_id]
@@ -1452,6 +1481,46 @@ class ExtensionManager:
             # The tool reconnects by itself and gets the new permissions.
             state = STATE_WAITING
         self._set_tool(session.tool_id, state, code, name=session.name)
+
+    # hardware keyboard/mouse ------------------------------------------------
+
+    def desktop_mappings(self):
+        snapshot = getattr(self._xinput, "desktop_mapping_snapshot", None)
+        return list(snapshot()) if snapshot is not None else []
+
+    def hardware_request(self, session, kind, message):
+        """Reply to get/set_hardware_output and set_bridge_hid.
+
+        Refusals (no ESP32, old firmware, another tool owns the output) are
+        answered in ``error`` and keep the connection open.
+        """
+        hardware = self._hardware_output
+        if kind != "get_hardware_output" and not isinstance(message.get("enable"), bool):
+            raise ProtocolError("bad_message", "enable must be true or false")
+        if hardware is None:
+            reply = {
+                "available": False, "firmware_supported": False, "firmware_enabled": False,
+                "firmware_active": False, "restart_required": False, "active": False,
+                "owned": False, "reason": "no_esp32",
+            }
+            if kind != "get_hardware_output":
+                reply["error"] = "no_esp32"
+            return {"type": "hardware_output", **reply}
+        owner = session.tool_id
+        try:
+            if kind == "set_hardware_output":
+                if message["enable"]:
+                    reply = hardware.enable(owner)
+                else:
+                    hardware.disable(owner)
+                    reply = hardware.status(owner)
+            elif kind == "set_bridge_hid":
+                reply = hardware.set_firmware(message["enable"], owner)
+            else:
+                reply = hardware.status(owner)
+        except HardwareOutputError as exc:
+            reply = dict(hardware.status(owner), error=exc.code)
+        return {"type": "hardware_output", **reply}
 
     def session_event(self, session, code):
         self._set_tool(
@@ -1600,6 +1669,8 @@ class ExtensionManager:
         with self._lock:
             self._sessions.clear()
             self._stick_owner.clear()
+        if self._hardware_output is not None:
+            self._hardware_output.disable(None)
 
     def launch_tool(self, tool_id, reopen=False, background=False):
         """Start a tool.  ``reopen`` (the Open button) starts it even when it is

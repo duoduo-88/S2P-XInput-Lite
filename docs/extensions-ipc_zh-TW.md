@@ -109,14 +109,14 @@ JSON。單則訊息上限 4096 bytes。
 
 | 欄位 | 說明 |
 |---|---|
-| `capabilities` | 要求的權限：`input`、`read`。省略時視為 `["input"]`。 |
+| `capabilities` | 要求的權限：`input`、`read`、`hardware_output`。省略時視為 `["input"]`。 |
 | `sticks` | 要獨占控制的搖桿：`left`、`right`。不控制搖桿可省略。 |
 | `token` | S2P 啟動工具時提供的權杖；自行啟動的 EXE 不需要。 |
 
 成功：
 
 ```json
-{"type": "welcome", "protocol": 1, "server": "S2P-XInput-Lite", "server_version": "0.8.3",
+{"type": "welcome", "protocol": 1, "server": "S2P-XInput-Lite", "server_version": "0.8.4",
  "capabilities": ["input"], "sticks": ["left"], "input_timeout_ms": 1000, "host_pid": 12345}
 ```
 
@@ -159,7 +159,45 @@ JSON。單則訊息上限 4096 bytes。
 `get_input` 回傳 S2P 在合併任何擴充工具「之前」的輸出（已套用曲線、陀螺儀與映射），所以工具不會讀回
 自己或其他工具送出的輸入；`frame` 每份實體報告加 1。只有連線中且擁有 `read` 的工具存在時才會擷取。
 
-### 4. 其他
+### 4. 實體鍵鼠（需要 `hardware_output`）
+
+`hardware_output` 預設關閉，要在擴充工具視窗逐一允許（**允許實體鍵鼠輸出**）。它讓工具把 S2P 的鍵盤／滑鼠
+映射，從 `keybd_event`／`mouse_event` 的軟體模擬，改由 ESP32 自己的 USB 鍵盤與滑鼠送出。需要 ESP32 橋接
+連線，以及開啟 `bridge_hid` 的 S2P-FW 1.0.10 以上版本。按住重複由 Windows 鍵盤設定產生，跟一般 USB 鍵盤
+相同。媒體與音量鍵沒有 USB 鍵盤代碼，仍維持軟體模擬。
+
+| 請求 | 效果 |
+|---|---|
+| `{"type": "get_hardware_output"}` | 只回覆狀態。 |
+| `{"type": "set_hardware_output", "enable": true}` | 把 S2P 的鍵鼠輸出切到 ESP32（`false` 切回）。 |
+| `{"type": "set_bridge_hid", "enable": true}` | 寫入韌體開關；ESP32 重新啟動（重新插拔）後介面才會出現。 |
+| `{"type": "get_desktop_mappings"}` | 擁有 `read` 也可使用。 |
+
+前三項都回覆目前狀態：
+
+```json
+{"type": "hardware_output", "available": true, "firmware_supported": true,
+ "firmware_enabled": true, "firmware_active": true, "restart_required": false,
+ "active": true, "owned": true, "reason": ""}
+```
+
+`available` 表示 ESP32 目前提供鍵盤與滑鼠；`active` 表示 S2P 的輸出正經過它；`owned` 表示是這個工具開啟的。
+被拒絕時連線保持，並多一個 `error`：`no_esp32`（USB 有線、藍牙或沒有 ESP32）、`firmware_unsupported`（舊韌體）、
+`firmware_disabled`、`restart_required`、`in_use`（其他工具已開啟）、`firmware_write_failed`。`reason` 說明為何退回
+軟體模擬，例如 `transport_failed`、`transport_lost`。
+
+實體輸出只在開啟它的工具連線期間有效。工具中斷、ESP32 連線失敗或 S2P 關閉時，按住的鍵會移回軟體模擬，
+ESP32 全部放開。按鍵不會卡住：韌體 0.5 秒沒收到 S2P 更新就自動全部放開。
+
+`get_desktop_mappings` 列出目前方案與映射層中，映射到鍵盤或滑鼠的按鍵：
+
+```json
+{"type": "desktop_mappings", "buttons": [
+  {"button": "A", "kind": "keyboard", "target": "SPACE"},
+  {"button": "ZR", "kind": "mouse", "target": "LEFT"}]}
+```
+
+### 5. 其他
 
 | 訊息 | 動作 |
 |---|---|

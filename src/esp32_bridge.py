@@ -132,6 +132,10 @@ class ESP32Bridge:
         self._diagnostic_lock = threading.Lock()
         self._diagnostic_snapshot = {}
         self._diagnostic_last_poll = 0.0
+        # Optional USB keyboard/mouse (firmware "bridge_hid" command).
+        self._bridge_hid_lock = threading.Lock()
+        self._bridge_hid_event = threading.Event()
+        self._bridge_hid_response = None
 
     @property
     def is_ready(self):
@@ -366,6 +370,35 @@ class ESP32Bridge:
             OSError
         ):
             return False
+    def send_hid_line(self, line):
+        """Send one "hid ..." keyboard/mouse state line to the firmware.
+
+        Only an acknowledged host session may drive the USB keyboard; the
+        firmware ignores the lines otherwise, so refuse them here as well.
+        """
+        if not self._host_session_ready or self._closing:
+            return False
+        return self.send(line)
+
+    def bridge_hid_command(self, argument="status", timeout=1.5):
+        """Run "bridge_hid on|off|status"; ``None`` when unsupported.
+
+        Firmware older than S2P-FW 1.0.10 ignores the command, so a timeout
+        means the optional keyboard/mouse is not available.
+        """
+        if argument not in ("on", "off", "status"):
+            raise ValueError(argument)
+        with self._bridge_hid_lock:
+            self._bridge_hid_event.clear()
+            self._bridge_hid_response = None
+            if not self.send(f"bridge_hid {argument}"):
+                return None
+            if not self._bridge_hid_event.wait(timeout):
+                return None
+            response = self._bridge_hid_response
+            self._bridge_hid_response = None
+            return response
+
     @staticmethod
     def _encode_vibration(lf_freq, lf_amp, hf_freq, hf_amp):
         """Encode one HD Rumble 2 VibrationData frame (5 bytes)."""
@@ -1905,6 +1938,9 @@ class ESP32Bridge:
                     elif obj.get("state") == "stopping" and self._closing:
                         print(_tr("ESP32 已接受斷線要求，正在釋放 BLE 連線。",
                                   "ESP32 accepted release; BLE teardown is in progress."))
+            elif cmd == "bridge_hid":
+                self._bridge_hid_response = obj
+                self._bridge_hid_event.set()
             elif cmd == "host_released":
                 if obj.get("session") == self._host_session and self._closing:
                     self._host_released_event.set()
