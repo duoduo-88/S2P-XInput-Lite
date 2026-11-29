@@ -246,6 +246,7 @@ class XInputController:
     def __init__(
         self, config, calibration, pad=None, activate_runtime=True,
         layer_state_config_path=None, *, mapping_layers=None,
+        desktop_output_backend=None,
     ):
         # Parsing a profile/snapshot is read-only unless the real connector
         # explicitly grants the path used to reconcile missing layer IDs.
@@ -394,8 +395,14 @@ class XInputController:
         # It emits only the first KeyDown/MouseDown and the final KeyUp/MouseUp
         # when multiple mappings share the same physical output.
         # The backend starts as injected user32 output; the optional ESP32
-        # hardware keyboard/mouse can take its place while S2P runs.
-        self.desktop_output_backend = SwitchableDesktopBackend(_resolve_user32())
+        # hardware keyboard/mouse can take its place while S2P runs.  A live
+        # settings reload passes the running backend in, so a switch to the
+        # ESP32 survives it.
+        self.desktop_output_backend = (
+            desktop_output_backend
+            if desktop_output_backend is not None
+            else SwitchableDesktopBackend(_resolve_user32())
+        )
         self._desktop_output = DesktopOutputManager(
             backend=self.desktop_output_backend
         )
@@ -766,6 +773,8 @@ class XInputController:
             activate_runtime=False,
             layer_state_config_path=self._layer_state_config_path,
             mapping_layers=mapping_layers,
+            # The hardware output controller holds this backend: keep it.
+            desktop_output_backend=self.desktop_output_backend,
         )
 
         # Release outputs under the old mapping before its transient tracking
@@ -796,6 +805,7 @@ class XInputController:
                 "_rumble_input_count": self._rumble_input_count,
                 "_rumble_peak_input": self._rumble_peak_input,
                 "_rumble_peak_output": self._rumble_peak_output,
+                "desktop_output_backend": self.desktop_output_backend,
             }
             replacement_state = dict(snapshot.__dict__)
             replacement_state.update(preserved)

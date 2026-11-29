@@ -1228,11 +1228,24 @@ def _run_connector():
         return status
 
     # Optional ESP32 USB keyboard/mouse; an extension tool switches to it.
+    def report_hardware_output(active, reason):
+        if active:
+            print(tr(
+                "實體鍵鼠輸出已開啟：鍵盤／滑鼠映射改由 ESP32 的 USB 鍵盤與滑鼠送出。",
+                "Hardware keyboard/mouse output is on: mappings leave the ESP32's USB keyboard and mouse.",
+            ))
+        else:
+            print(tr(
+                f"實體鍵鼠輸出已關閉，改回軟體模擬（{reason}）。",
+                f"Hardware keyboard/mouse output is off; back to injected output ({reason}).",
+            ))
+
     desktop_backend = getattr(xinput, "desktop_output_backend", None)
     if desktop_backend is not None:
         hardware_output = HardwareOutputController(
             desktop_backend,
             transport=controller if isinstance(controller, ESP32Bridge) else None,
+            log=report_hardware_output,
         )
 
     # Nothing runs for Extensions unless the user enabled it.

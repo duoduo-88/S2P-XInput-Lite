@@ -255,6 +255,30 @@ class ControllerIntegrationTests(unittest.TestCase):
         self.controller.reconfigure(self.controller.config, self.controller.cal)
         self.assertIs(self.controller._extension_input, mixer)
 
+    def test_reconfigure_keeps_the_hardware_keyboard_output(self):
+        # A live settings reload must not drop a switch to the ESP32 keyboard:
+        # the hardware output controller holds this very backend.
+        class Target:
+            def __init__(self):
+                self.keys = []
+
+            def keybd_event(self, vk, scan, flags, extra):
+                self.keys.append((vk, flags))
+
+            def mouse_event(self, *args):
+                pass
+
+        self.controller.config.set("buttons", "a", "KEYBOARD:A")
+        self.controller.pad.reset = lambda: None
+        backend = self.controller.desktop_output_backend
+        hardware = Target()
+        backend.switch_to(hardware)
+        self.controller.reconfigure(self.controller.config, self.controller.cal)
+        self.assertIs(self.controller.desktop_output_backend, backend)
+        self.controller.update(self._state(SWITCH_BUTTONS["A"]))
+        self.controller.update(self._state(0))
+        self.assertEqual(hardware.keys, [(0x41, 0), (0x41, 0x0002)])
+
 
 class HubTests(unittest.TestCase):
     def test_several_tools_combine_buttons_and_triggers(self):
@@ -1018,6 +1042,7 @@ class GuiStatusTextTests(unittest.TestCase):
             {"kind": "stick", "tool": "x", "name": "Multi", "stick": "left", "with_id": "m",
              "with_tool": "Macro"},
             {"kind": "permission", "tool": "m", "name": "Macro", "denied": ["read"]},
+            {"kind": "permission", "tool": "x", "name": "Multi", "denied": ["hardware_output"]},
             {"kind": "second_copy", "tool": "m", "name": "Macro"},
             {"kind": "unauthorized", "program": "Spy.exe"},
             {"kind": "unknown-later-kind"}, "not a dict",
@@ -1028,6 +1053,7 @@ class GuiStatusTextTests(unittest.TestCase):
             "通訊管道已被其他程式占用（可能有另一個 S2P 正在執行），工具都無法連線",
             "「Multi」要求控制左搖桿被拒絕：目前由「Macro」控制",
             "「Macro」要求「允許讀取控制器狀態」權限，但未允許",
+            "「Multi」要求「允許實體鍵鼠輸出」權限，但未允許",
             "「Macro」有另一份正在執行，第二份無法連線",
             "不在清單中的程式「Spy.exe」嘗試連線，已拒絕",
         ])

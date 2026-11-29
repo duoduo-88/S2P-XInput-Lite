@@ -80,7 +80,11 @@ UPDATE_TEXT = {
     CHECK_FAILED: "更新檢查失敗",
 }
 STICK_TEXT = {"left": "左搖桿", "right": "右搖桿"}
-PERMISSION_TEXT = {"input": "允許提交輸入", "read": "允許讀取控制器狀態"}
+PERMISSION_TEXT = {
+    "input": "允許提交輸入",
+    "read": "允許讀取控制器狀態",
+    "hardware_output": "允許實體鍵鼠輸出",
+}
 
 
 def read_connector_status(path=None, now=None):

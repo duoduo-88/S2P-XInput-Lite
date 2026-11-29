@@ -269,8 +269,10 @@ class HardwareOutputController:
     """
 
     def __init__(self, backend, transport=None, *, keepalive_interval=0.1,
-                 clock=time.monotonic, start_threads=True):
+                 clock=time.monotonic, start_threads=True, log=None):
         self._backend = backend
+        # log(active, reason): called after every switch, for the console.
+        self._log = log or (lambda active, reason: None)
         self._software = backend.target
         self._transport = transport
         self._clock = clock
@@ -315,6 +317,9 @@ class HardwareOutputController:
             "active": active,
             "owned": active and owner is not None and current_owner == owner,
             "reason": reason,
+            # Diagnostics: keys the ESP32 released because S2P went silent.
+            "timeout_releases": int(firmware.get("timeout_releases", 0)) if supported else 0,
+            "invalid_commands": int(firmware.get("invalid_commands", 0)) if supported else 0,
         }
 
     def set_firmware(self, enabled, owner=None):
@@ -350,14 +355,17 @@ class HardwareOutputController:
             self._hardware = hardware
             self._owner = owner
             self._reason = ""
-            self._stop.clear()
+            # A fresh stop event per switch: a keepalive thread of an earlier
+            # switch can never keep running for (or act on) this one.
+            self._stop = threading.Event()
             self._backend.switch_to(hardware)
             if self._start_threads:
                 self._thread = threading.Thread(
-                    target=self._keepalive_loop, args=(hardware,),
+                    target=self._keepalive_loop, args=(hardware, self._stop),
                     daemon=True, name="HardwareOutputKeepalive",
                 )
                 self._thread.start()
+        self._log(True, "")
         return self.status(owner, firmware)
 
     def _status_after(self, owner, firmware):
@@ -368,13 +376,21 @@ class HardwareOutputController:
             "firmware_active": True,
             "restart_required": bool(firmware.get("restart_required")),
             "active": True, "owned": self._owner == owner, "reason": "",
+            "timeout_releases": int(firmware.get("timeout_releases", 0)),
+            "invalid_commands": int(firmware.get("invalid_commands", 0)),
         }
 
-    def disable(self, owner=None, reason=""):
-        """Return to injected output. ``owner=None`` forces it."""
+    def disable(self, owner=None, reason="", expected=None):
+        """Return to injected output. ``owner=None`` forces it.
+
+        ``expected`` limits it to that hardware target, so a check made on an
+        older target cannot turn off a newer one.
+        """
         with self._lock:
             hardware = self._hardware
             if hardware is None or (owner is not None and self._owner != owner):
+                return False
+            if expected is not None and hardware is not expected:
                 return False
             self._hardware = None
             self._owner = None
@@ -387,20 +403,26 @@ class HardwareOutputController:
             hardware.release_all()
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=1.0)
+        self._log(False, reason or "disabled")
         return True
 
     def keepalive_once(self, hardware=None):
         with self._lock:
-            hardware = hardware or self._hardware
-        if hardware is None:
-            return
+            current = self._hardware
+        hardware = hardware or current
+        if hardware is None or hardware is not current:
+            return  # an older target: it has nothing left to keep alive
         hardware.keepalive()
         if hardware.send_failures:
-            self.disable(None, reason="transport_failed")
+            self.disable(None, reason="transport_failed", expected=hardware)
 
-    def _keepalive_loop(self, hardware):
-        while not self._stop.wait(self._interval):
-            self.keepalive_once(hardware)
+    def _keepalive_loop(self, hardware, stop):
+        while not stop.wait(self._interval):
+            try:
+                self.keepalive_once(hardware)
+            except Exception:  # never let a surprise end the keepalive
+                self.disable(None, reason="keepalive_failed", expected=hardware)
+                return
             with self._lock:
                 if self._hardware is not hardware:
                     return

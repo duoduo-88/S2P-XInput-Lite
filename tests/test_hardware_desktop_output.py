@@ -224,6 +224,50 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(transport.lines[-1], "hid release")
         self.assertFalse(controller.status("tool")["active"])
 
+    def test_switches_are_logged_and_counters_reported(self):
+        transport = FakeTransport()
+        transport.firmware.update(timeout_releases=3, invalid_commands=1)
+        log = []
+        controller = HardwareOutputController(
+            SwitchableDesktopBackend(FakeUser32()), transport, start_threads=False,
+            log=lambda active, reason: log.append((active, reason)),
+        )
+        status = controller.enable("tool")
+        self.assertEqual((status["timeout_releases"], status["invalid_commands"]), (3, 1))
+        controller.transport_lost()
+        self.assertEqual(log, [(True, ""), (False, "transport_lost")])
+
+    def test_a_failing_keepalive_falls_back_instead_of_dying_silently(self):
+        controller, backend, software = self.make(FakeTransport())
+        controller.enable("tool")
+        controller._interval = 0.001
+
+        def broken(hardware=None):
+            raise RuntimeError("boom")
+
+        controller.keepalive_once = broken
+        controller._keepalive_loop(backend.target, controller._stop)
+        self.assertIs(backend.target, software)
+        self.assertEqual(controller.status()["reason"], "keepalive_failed")
+
+    def test_an_older_target_never_turns_off_a_newer_one(self):
+        transport = FakeTransport()
+        controller, backend, _ = self.make(transport)
+        controller.enable("tool")
+        first = backend.target
+        first_stop = controller._stop
+        controller.disable("tool")
+        first.send_failures = 1          # e.g. its final release was lost
+        controller.enable("tool")
+        second = backend.target
+        self.assertIsNot(first, second)
+        self.assertIsNot(first_stop, controller._stop)
+        self.assertTrue(first_stop.is_set() and not controller._stop.is_set())
+        controller.keepalive_once(first)  # a late tick of the old thread
+        self.assertIs(backend.target, second)
+        self.assertFalse(controller.disable("tool", expected=first))
+        self.assertIs(backend.target, second)
+
     def test_refusals_explain_why(self):
         cases = (
             (None, "no_esp32"),
