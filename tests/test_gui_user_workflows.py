@@ -375,6 +375,12 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertEqual(tree.set(macro_id, "permissions"), "Input / Read / Hardware KB/M")
         hardware_box.invoke()
         self.assertFalse(saved().tool(macro_id).allow_hardware)
+        desktop_box = window._s2p_options["allow_desktop"]
+        desktop_box.invoke()
+        self.assertTrue(saved().tool(macro_id).allow_desktop)
+        self.assertEqual(tree.set(macro_id, "permissions"), "Input / Read / KB/M input")
+        desktop_box.invoke()
+        self.assertFalse(saved().tool(macro_id).allow_desktop)
 
         status_path.write_text(json.dumps({
             "state": "connected", "updated_at": time_module.time(),
@@ -412,6 +418,30 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertTrue(buttons["open"].instate(["disabled"]))
         buttons["remove"].invoke()
         self.assertEqual([tool.tool_id for tool in saved().tools], [macro_id])
+
+        # One click grants everything a running tool asked for, so it
+        # reconnects once instead of once per checkbox.
+        tree.selection_set(macro_id)
+        self.root.update()
+        self.assertTrue(buttons["grant"].instate(["disabled"]))
+        status_path.write_text(json.dumps({
+            "state": "connected", "updated_at": time_module.time(),
+            "extensions": {"state": "waiting", "tools": {
+                macro_id: {"state": "error", "code": "permission_denied", "name": "Macro Tool"},
+            }, "conflicts": [{
+                "kind": "permission", "tool": macro_id, "name": "Macro Tool",
+                "denied": ["read", "desktop_input"],
+            }]},
+        }), encoding="utf-8")
+        window._s2p_refresh()
+        self.assertFalse(buttons["grant"].instate(["disabled"]))
+        applied = len(commands)
+        buttons["grant"].invoke()
+        granted = saved().tool(macro_id)
+        self.assertTrue(granted.allow_read and granted.allow_desktop)
+        self.assertFalse(granted.allow_hardware)
+        self.assertEqual(commands[applied:], ["extensions_apply"])
+        self.assertTrue(buttons["grant"].instate(["disabled"]))
         window.destroy()
         self.assertIsNone(self.gui._extensions_window)
 

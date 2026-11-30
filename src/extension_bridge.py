@@ -27,7 +27,9 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from desktop_output import VK_KEYS
 from hardware_desktop_output import HardwareOutputError
+from switch2_input import SWITCH_BUTTONS
 
 try:
     from ctypes import wintypes
@@ -56,7 +58,12 @@ CAPABILITY_INPUT = "input"   # submit controller input (write)
 CAPABILITY_READ = "read"     # read controller information and S2P's output
 # Switch S2P's keyboard/mouse mappings to the ESP32's USB keyboard and mouse.
 CAPABILITY_HARDWARE = "hardware_output"
-KNOWN_CAPABILITIES = (CAPABILITY_INPUT, CAPABILITY_READ, CAPABILITY_HARDWARE)
+# Press S2P keyboard keys and mouse buttons (sent through S2P's own output).
+CAPABILITY_DESKTOP = "desktop_input"
+KNOWN_CAPABILITIES = (CAPABILITY_INPUT, CAPABILITY_READ, CAPABILITY_HARDWARE, CAPABILITY_DESKTOP)
+DESKTOP_MOUSE_BUTTONS = ("LEFT", "RIGHT", "MIDDLE")
+MAX_DESKTOP_KEYS = 16
+EMPTY_DESKTOP = (frozenset(), frozenset())
 # Sticks are exclusive: two tools steering one stick would fight each other.
 # Buttons (OR) and triggers (max) merge without conflict.
 STICKS = ("left", "right")
@@ -120,6 +127,7 @@ class ToolSettings:
     allow_input: bool = True
     allow_read: bool = False
     allow_hardware: bool = False
+    allow_desktop: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,7 +178,7 @@ def settings_problems(settings: ExtensionSettings):
         enabled += 1
         if enabled > MAX_TOOLS:
             problems.append(("too_many_tools", tool.tool_id))
-        if not (tool.allow_input or tool.allow_read):
+        if not (tool.allow_input or tool.allow_read or tool.allow_hardware or tool.allow_desktop):
             problems.append(("no_permission", tool.tool_id))
     return problems
 
@@ -206,6 +214,7 @@ def load_extension_settings(config) -> ExtensionSettings:
             allow_input=flag(section, "allow_input", True),
             allow_read=flag(section, "allow_read"),
             allow_hardware=flag(section, "allow_hardware"),
+            allow_desktop=flag(section, "allow_desktop"),
         )))
     entries.sort(key=lambda item: item[0])
     legacy_path = str(config.get(SETTINGS_SECTION, "tool_path", fallback="")).strip()
@@ -246,7 +255,8 @@ def store_extension_settings(config, settings: ExtensionSettings):
         config.add_section(section)
         config.set(section, "order", str(order))
         config.set(section, "path", tool.path)
-        for key in ("enabled", "auto_launch", "allow_input", "allow_read", "allow_hardware"):
+        for key in ("enabled", "auto_launch", "allow_input", "allow_read", "allow_hardware",
+                    "allow_desktop"):
             config.set(section, key, "true" if getattr(tool, key) else "false")
 
 
@@ -322,6 +332,32 @@ def decode_state(message: dict) -> ExternalState:
         left_stick=_stick(message, "lx", "ly"),
         right_stick=_stick(message, "rx", "ry"),
     )
+
+
+def decode_desktop_state(message: dict):
+    """(keys, mouse buttons) from a desktop_state message, as frozensets."""
+    keys, mouse = message.get("keys", []), message.get("mouse", [])
+    if not isinstance(keys, list) or not isinstance(mouse, list):
+        raise ProtocolError("bad_message", "keys and mouse must be lists")
+    if len(keys) > MAX_DESKTOP_KEYS or len(mouse) > len(DESKTOP_MOUSE_BUTTONS):
+        raise ProtocolError("bad_message", "too many keys")
+    names = set()
+    for key in keys:
+        name = key.strip().upper() if isinstance(key, str) else None
+        if name not in VK_KEYS:
+            raise ProtocolError("bad_message", f"unknown key {key!r}")
+        names.add(name)
+    buttons = set()
+    for button in mouse:
+        name = button.strip().upper() if isinstance(button, str) else None
+        if name not in DESKTOP_MOUSE_BUTTONS:
+            raise ProtocolError("bad_message", f"unknown mouse button {button!r}")
+        buttons.add(name)
+    return frozenset(names), frozenset(buttons)
+
+
+def switch_button_names(mask):
+    return [name for name, bit in SWITCH_BUTTONS.items() if mask & bit]
 
 
 def decode_message(raw: bytes) -> list[dict]:
@@ -421,8 +457,9 @@ class ExtensionInputMixer:
             return False
         return True
 
-    def merge_into(self, report):
+    def merge_into(self, report, physical_buttons=0):
         """Called by the input thread right before the one pad.update()."""
+        del physical_buttons  # same call shape as the hub; one tool ignores it
         with self._lock:
             state = self._state
             latched = self._latched
@@ -703,8 +740,12 @@ class ExtensionInputHub:
                     self.physical_snapshot = None
         mixer.clear()
 
-    def merge_into(self, report):
-        """Called by the input thread right before the one pad.update()."""
+    def merge_into(self, report, physical_buttons=0):
+        """Called by the input thread right before the one pad.update().
+
+        ``physical_buttons`` is the controller's own Switch button mask from
+        before any S2P mapping.
+        """
         if self._readers:
             self._frame += 1
             # S2P's own output from before any tool merge; one tuple
@@ -714,6 +755,7 @@ class ExtensionInputHub:
                 int(report.bLeftTrigger), int(report.bRightTrigger),
                 int(report.sThumbLX), int(report.sThumbLY),
                 int(report.sThumbRX), int(report.sThumbRY),
+                int(physical_buttons),
             )
         for mixer in self._mixers:
             mixer.merge_into(report)
@@ -727,6 +769,12 @@ class ExtensionSession:
     sticks: tuple
     denied: tuple = ()  # capabilities the tool asked for but may not use
     mixer: ExtensionInputMixer = field(default_factory=ExtensionInputMixer)
+    # Keyboard keys and mouse buttons this tool holds through S2P's output.
+    desktop: tuple = EMPTY_DESKTOP
+
+    @property
+    def desktop_holding(self):
+        return bool(self.desktop[0] or self.desktop[1])
 
 
 class _Dropped(Exception):
@@ -912,13 +960,15 @@ class _PipeInstance:
         snapshot = self.server.hub.physical_snapshot
         if snapshot is None:
             return {"type": "input", "frame": 0}
-        frame, stamp, buttons, lt, rt, lx, ly, rx, ry = snapshot
+        frame, stamp, buttons, lt, rt, lx, ly, rx, ry, physical = snapshot
         return {
             "type": "input",
             "frame": frame,
             "age_ms": round((time.perf_counter() - stamp) * 1000.0, 2),
             "buttons": button_names(buttons),
             "lt": lt, "rt": rt, "lx": lx, "ly": ly, "rx": rx, "ry": ry,
+            # The controller's own buttons before any S2P mapping.
+            "switch_buttons": switch_button_names(physical),
         }
 
     def _handle(self, message):
@@ -932,6 +982,11 @@ class _PipeInstance:
             self.session.mixer.submit(state)
         elif kind == "release_all":
             self.session.mixer.clear()
+            if CAPABILITY_DESKTOP in self.session.granted:
+                self.server.owner.set_desktop_state(self.session, *EMPTY_DESKTOP)
+        elif kind == "desktop_state":
+            self._require(CAPABILITY_DESKTOP)
+            self.server.owner.set_desktop_state(self.session, *decode_desktop_state(message))
         elif kind == "get_controller":
             self._require(CAPABILITY_READ)
             info = dict(self.server.controller_info() or {})
@@ -969,11 +1024,13 @@ class _PipeInstance:
             # Heartbeat: while the tool holds input, silence longer than
             # INPUT_TIMEOUT_MS (a hung tool) clears that input.  An idle tool
             # may stay connected without sending anything.
-            timeout = INPUT_TIMEOUT_MS if mixer.has_input else INFINITE
+            holding = mixer.has_input or self.session.desktop_holding
+            timeout = INPUT_TIMEOUT_MS if holding else INFINITE
             try:
                 raw = self._read(timeout)
             except _Timeout:
                 mixer.clear()
+                self.server.owner.set_desktop_state(self.session, *EMPTY_DESKTOP)
                 timed_out = True
                 self.server.session_event(self.session, "input_timeout")
                 continue
@@ -1188,6 +1245,7 @@ _CONSOLE_PERMISSIONS = {
     "input": ("輸入", "input"),
     "read": ("讀取", "read"),
     "hardware_output": ("實體鍵鼠", "hardware keyboard/mouse"),
+    "desktop_input": ("送出鍵鼠", "keyboard/mouse input"),
 }
 
 
@@ -1402,6 +1460,7 @@ class ExtensionManager:
             CAPABILITY_INPUT: tool.allow_input,
             CAPABILITY_READ: tool.allow_read,
             CAPABILITY_HARDWARE: tool.allow_hardware,
+            CAPABILITY_DESKTOP: tool.allow_desktop,
         }
         granted = tuple(item for item in KNOWN_CAPABILITIES if item in requested and allowed[item])
         denied = tuple(item for item in KNOWN_CAPABILITIES if item in requested and not allowed[item])
@@ -1465,6 +1524,7 @@ class ExtensionManager:
         if hub is not None:
             hub.remove(session.mixer, reader=CAPABILITY_READ in session.granted)
         session.mixer.clear()
+        self.set_desktop_state(session, *EMPTY_DESKTOP)
         if self._hardware_output is not None:
             # Hardware output lasts only while the tool that chose it is here.
             self._hardware_output.disable(session.tool_id)
@@ -1481,6 +1541,20 @@ class ExtensionManager:
             # The tool reconnects by itself and gets the new permissions.
             state = STATE_WAITING
         self._set_tool(session.tool_id, state, code, name=session.name)
+
+    # keyboard/mouse input from tools --------------------------------------------
+
+    def set_desktop_state(self, session, keys, mouse):
+        """Hold exactly ``keys`` and ``mouse`` for this tool through S2P's output.
+
+        Pressing is repeated on every state (it is a no-op while still held),
+        so keys come back by themselves after a live settings reload replaced
+        S2P's output manager and released everything.
+        """
+        apply = getattr(self._xinput, "apply_extension_desktop", None)
+        previous, session.desktop = session.desktop, (frozenset(keys), frozenset(mouse))
+        if apply is not None and (previous != EMPTY_DESKTOP or session.desktop != EMPTY_DESKTOP):
+            apply(f"extension:{session.tool_id}", previous, session.desktop)
 
     # hardware keyboard/mouse ------------------------------------------------
 
@@ -1667,8 +1741,11 @@ class ExtensionManager:
         if server is not None:
             server.stop()
         with self._lock:
+            sessions = list(self._sessions.values())
             self._sessions.clear()
             self._stick_owner.clear()
+        for session in sessions:
+            self.set_desktop_state(session, *EMPTY_DESKTOP)
         if self._hardware_output is not None:
             self._hardware_output.disable(None)
 

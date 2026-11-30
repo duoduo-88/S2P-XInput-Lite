@@ -84,6 +84,14 @@ PERMISSION_TEXT = {
     "input": "允許提交輸入",
     "read": "允許讀取控制器狀態",
     "hardware_output": "允許實體鍵鼠輸出",
+    "desktop_input": "允許送出鍵盤／滑鼠",
+}
+# Capability name -> ToolSettings field.
+PERMISSION_FIELDS = {
+    "input": "allow_input",
+    "read": "allow_read",
+    "hardware_output": "allow_hardware",
+    "desktop_input": "allow_desktop",
 }
 
 
@@ -105,6 +113,16 @@ def read_connector_status(path=None, now=None):
 def _runtime(connector_status):
     status = (connector_status or {}).get("extensions")
     return status if isinstance(status, dict) else {}
+
+
+def denied_permissions(connector_status, tool_id):
+    """Settings fields a running tool asked for but is not allowed, in order."""
+    denied = set()
+    for conflict in _runtime(connector_status).get("conflicts") or ():
+        if (isinstance(conflict, dict) and conflict.get("kind") == "permission"
+                and conflict.get("tool") == tool_id):
+            denied.update(item for item in conflict.get("denied") or () if item in PERMISSION_FIELDS)
+    return tuple(field for item, field in PERMISSION_FIELDS.items() if item in denied)
 
 
 def tool_name(tool, connector_status=None):
@@ -401,23 +419,35 @@ def open_extensions_window(gui):
     # -- permissions of the selected tool ----------------------------------------
     options = ttk.Frame(frame)
     options.grid(row=3, column=0, sticky="w", pady=(8, 0))
-    text_widget(ttk.Label, options, "權限").pack(side="left", padx=(0, 8))
+    text_widget(ttk.Label, options, "權限").grid(row=0, column=0, sticky="nw", padx=(0, 8))
     allow_input_var = tk.BooleanVar(value=False)
     allow_read_var = tk.BooleanVar(value=False)
     allow_hardware_var = tk.BooleanVar(value=False)
+    allow_desktop_var = tk.BooleanVar(value=False)
     option_boxes = []
     for source, variable, key in (
         ("允許提交輸入", allow_input_var, "allow_input"),
         ("允許讀取控制器狀態", allow_read_var, "allow_read"),
         ("允許實體鍵鼠輸出", allow_hardware_var, "allow_hardware"),
+        ("允許送出鍵盤／滑鼠", allow_desktop_var, "allow_desktop"),
     ):
         box = text_widget(
             ttk.Checkbutton, options, source, variable=variable,
             command=lambda key=key, variable=variable: update_selected(**{key: bool(variable.get())}),
         )
-        box.pack(side="left", padx=(0, 12))
+        # Two per row: four permissions side by side are too wide in English.
+        index = len(option_boxes)
+        box.grid(row=index // 2, column=1 + index % 2, sticky="w", padx=(0, 12))
         option_boxes.append(box)
-    window._s2p_options = dict(zip(("allow_input", "allow_read", "allow_hardware"), option_boxes))
+    window._s2p_options = dict(zip(
+        ("allow_input", "allow_read", "allow_hardware", "allow_desktop"), option_boxes))
+    # Grants everything the running tool asked for in one change, so the tool
+    # reconnects once instead of once per checkbox.
+    grant_button = text_widget(
+        ttk.Button, options, "一次允許工具要求的權限", command=lambda: grant_requested(),
+    )
+    grant_button.grid(row=2, column=1, columnspan=2, sticky="w", pady=(4, 0))
+    window._s2p_buttons["grant"] = grant_button
 
     # -- conflict check ------------------------------------------------------
     check_row = ttk.Frame(frame)
@@ -552,7 +582,8 @@ def open_extensions_window(gui):
         if tool is None:
             return
         updated = replace(tool, **changes)
-        if not (updated.allow_input or updated.allow_read or updated.allow_hardware):
+        if not (updated.allow_input or updated.allow_read or updated.allow_hardware
+                or updated.allow_desktop):
             messagebox.showwarning(
                 tr("擴充工具"),
                 tr("工具至少需要一項權限才能連線。"),
@@ -561,6 +592,14 @@ def open_extensions_window(gui):
             refresh_options()
             return
         replace_tool(updated)
+
+    def grant_requested():
+        tool = selected_tool()
+        if tool is None:
+            return
+        fields = denied_permissions(model.get("connector"), tool.tool_id)
+        if fields:
+            update_selected(**{field: True for field in fields})
 
     def can_open(tool_id):
         if tool_id is None:
@@ -625,9 +664,15 @@ def open_extensions_window(gui):
             (option_boxes[0], tool.allow_input if tool else False, allow_input_var),
             (option_boxes[1], tool.allow_read if tool else False, allow_read_var),
             (option_boxes[2], tool.allow_hardware if tool else False, allow_hardware_var),
+            (option_boxes[3], tool.allow_desktop if tool else False, allow_desktop_var),
         ):
             variable.set(value)
             box.state(["!disabled"] if tool else ["disabled"])
+        missing = tool is not None and any(
+            not getattr(tool, field)
+            for field in denied_permissions(model.get("connector"), tool.tool_id)
+        )
+        grant_button.state(["!disabled"] if missing else ["disabled"])
         for key in ("remove", "toggle"):
             window._s2p_buttons[key].state(["!disabled"] if tool else ["disabled"])
         window._s2p_buttons["open"].state(["!disabled"] if can_open(selected_id()) else ["disabled"])
@@ -640,6 +685,7 @@ def open_extensions_window(gui):
             return
         settings = model["settings"]
         connector = read_connector_status()
+        model["connector"] = connector
         rows = []
         for key, label, _method in BUILTIN_TOOLS:
             rows.append((key, ("✓", tr(label), tr("內建"), tr("內建工具，隨 S2P 提供")), STATE_CONNECTED))
@@ -658,7 +704,7 @@ def open_extensions_window(gui):
             permissions = " / ".join(
                 tr(label) for label, allowed in (
                     ("輸入", tool.allow_input), ("讀取", tool.allow_read),
-                    ("實體鍵鼠", tool.allow_hardware),
+                    ("實體鍵鼠", tool.allow_hardware), ("送出鍵鼠", tool.allow_desktop),
                 )
                 if allowed
             ) or "—"
@@ -703,6 +749,7 @@ def open_extensions_window(gui):
 
     window.bind("<Destroy>", on_destroy)
     window._s2p_model = model
+    window._s2p_refresh = lambda: refresh(schedule=False)
     refresh()
     gui._center_child_window(window)
     gui._bring_child_to_front(window)

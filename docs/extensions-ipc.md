@@ -134,7 +134,7 @@ message is limited to 4096 bytes.
 
 | Field | Meaning |
 |---|---|
-| `capabilities` | Requested permissions: `input`, `read`, `hardware_output`. Defaults to `["input"]` when omitted. |
+| `capabilities` | Requested permissions: `input`, `read`, `hardware_output`, `desktop_input`. Defaults to `["input"]` when omitted. |
 | `sticks` | Sticks to control exclusively: `left`, `right`. Omit when the tool does not move sticks. |
 | `token` | Token provided when S2P started the tool; not needed for an EXE started by the user. |
 
@@ -187,11 +187,14 @@ input may stay silent.
 | Request | Reply |
 |---|---|
 | `{"type": "get_controller"}` | `{"type": "controller", "connected": true, "mode": "bluetooth", "battery_percent": 80}` |
-| `{"type": "get_input"}` | `{"type": "input", "frame": 1234, "age_ms": 1.8, "buttons": ["A"], "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0}` |
+| `{"type": "get_input"}` | `{"type": "input", "frame": 1234, "age_ms": 1.8, "buttons": ["A"], "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0, "switch_buttons": ["B"]}` |
 
 `get_input` returns S2P's output from *before* any extension tool is merged
 (with curves, gyro and mapping applied), so a tool never reads back its own
-input or another tool's. `frame` increases by 1 with each physical report.
+input or another tool's. `switch_buttons` lists the controller's own buttons
+before any S2P mapping (`A B X Y L R ZL ZR MINUS PLUS L_STK R_STK HOME CAPT C
+UP DOWN LEFT RIGHT GL GR SL_L SR_L SL_R SR_R`), so a button mapped to nothing
+in S2P can still trigger a tool. `frame` increases by 1 with each physical report.
 The snapshot is captured only while a connected tool holds `read`.
 
 ### 4. Hardware keyboard/mouse (needs `hardware_output`)
@@ -242,7 +245,29 @@ layer map to the keyboard or mouse:
   {"button": "ZR", "kind": "mouse", "target": "LEFT"}]}
 ```
 
-### 5. Other messages
+### 5. Keyboard/mouse input (needs `desktop_input`)
+
+`desktop_input` is off by default and is allowed per tool (**Allow
+keyboard/mouse input**). It lets a tool press keyboard keys and mouse buttons
+through S2P's own keyboard/mouse output, so they go through the ESP32 whenever
+hardware output is on.
+
+```json
+{"type": "desktop_state", "keys": ["CTRL", "C"], "mouse": ["LEFT"]}
+```
+
+Full state, like `state`: each message replaces the tool's previous keys and
+buttons; `"keys": []` (or `release_all`) releases them. `keys` uses S2P's
+keyboard mapping names (`A`-`Z`, `0`-`9`, `F1`-`F12`, `CTRL`, `SHIFT`, `ALT`,
+`WIN`, `ENTER`, `ESC`, `SPACE`, `TAB`, `BACKSPACE`, `DELETE`, `INSERT`,
+`HOME`, `END`, `PAGEUP`, `PAGEDOWN`, `UP`, `DOWN`, `LEFT`, `RIGHT` and the
+media and volume keys), at most 16; `mouse` takes `LEFT`, `RIGHT`, `MIDDLE`.
+Modifiers go down first and come up last. A key S2P's own mapping also holds
+stays down until both release it. While anything is held the heartbeat rule of
+`state` applies: silence longer than `input_timeout_ms` releases the tool's
+keys and buttons, and so does disconnecting.
+
+### 6. Other messages
 
 | Message | Action |
 |---|---|

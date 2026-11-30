@@ -1167,6 +1167,30 @@ class XInputController:
     def release_all_mouse_buttons(self):
         self._desktop_output.release_all_mouse_buttons()
 
+    _MODIFIER_KEYS = ("CTRL", "SHIFT", "ALT", "WIN")
+
+    def apply_extension_desktop(self, source, previous, current):
+        """Move one extension tool's held keys/buttons from ``previous`` to ``current``.
+
+        Called from IPC threads; DesktopOutputManager serialises with the
+        input thread.  Modifiers go down first and come up last, so a state
+        such as {CTRL, C} reaches applications as Ctrl+C.
+        """
+        output = self._desktop_output
+        (old_keys, old_mouse), (keys, mouse) = previous, current
+
+        def order(names):
+            return sorted(names, key=lambda name: (name not in self._MODIFIER_KEYS, name))
+
+        for button in sorted(old_mouse - mouse):
+            output.release_mouse_button(button, source)
+        for key in reversed(order(old_keys - keys)):
+            output.release_keyboard_combo_source(key, source)
+        for key in order(keys):
+            output.acquire_keyboard_combo(key, source)
+        for button in sorted(mouse):
+            output.acquire_mouse_button(button, source)
+
     def desktop_mapping_snapshot(self):
         """Buttons currently mapped to keyboard or mouse output.
 
@@ -4857,7 +4881,7 @@ class XInputController:
         # the only virtual pad.  Disabled costs a single attribute check.
         extension_input = self._extension_input
         if extension_input is not None:
-            extension_input.merge_into(report)
+            extension_input.merge_into(report, state.buttons)
 
         self._publish_test_telemetry(
             state,

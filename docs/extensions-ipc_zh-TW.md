@@ -109,7 +109,7 @@ JSON。單則訊息上限 4096 bytes。
 
 | 欄位 | 說明 |
 |---|---|
-| `capabilities` | 要求的權限：`input`、`read`、`hardware_output`。省略時視為 `["input"]`。 |
+| `capabilities` | 要求的權限：`input`、`read`、`hardware_output`、`desktop_input`。省略時視為 `["input"]`。 |
 | `sticks` | 要獨占控制的搖桿：`left`、`right`。不控制搖桿可省略。 |
 | `token` | S2P 啟動工具時提供的權杖；自行啟動的 EXE 不需要。 |
 
@@ -154,10 +154,12 @@ JSON。單則訊息上限 4096 bytes。
 | 請求 | 回覆 |
 |---|---|
 | `{"type": "get_controller"}` | `{"type": "controller", "connected": true, "mode": "bluetooth", "battery_percent": 80}` |
-| `{"type": "get_input"}` | `{"type": "input", "frame": 1234, "age_ms": 1.8, "buttons": ["A"], "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0}` |
+| `{"type": "get_input"}` | `{"type": "input", "frame": 1234, "age_ms": 1.8, "buttons": ["A"], "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0, "switch_buttons": ["B"]}` |
 
 `get_input` 回傳 S2P 在合併任何擴充工具「之前」的輸出（已套用曲線、陀螺儀與映射），所以工具不會讀回
-自己或其他工具送出的輸入；`frame` 每份實體報告加 1。只有連線中且擁有 `read` 的工具存在時才會擷取。
+自己或其他工具送出的輸入；`frame` 每份實體報告加 1。`switch_buttons` 是手把映射前的實體按鍵
+（`A B X Y L R ZL ZR MINUS PLUS L_STK R_STK HOME CAPT C UP DOWN LEFT RIGHT GL GR SL_L SR_L SL_R SR_R`），
+所以在 S2P 映射成「無」的按鍵也能觸發工具。只有連線中且擁有 `read` 的工具存在時才會擷取。
 
 ### 4. 實體鍵鼠（需要 `hardware_output`）
 
@@ -197,7 +199,23 @@ ESP32 全部放開。按鍵不會卡住：韌體 0.5 秒沒收到 S2P 更新就�
   {"button": "ZR", "kind": "mouse", "target": "LEFT"}]}
 ```
 
-### 5. 其他
+### 5. 送出鍵盤／滑鼠（需要 `desktop_input`）
+
+`desktop_input` 預設關閉，要逐一允許（**允許送出鍵盤／滑鼠**）。它讓工具經由 S2P 自己的鍵鼠輸出按下鍵盤鍵與
+滑鼠鍵；實體鍵鼠輸出開啟時，就會從 ESP32 送出。
+
+```json
+{"type": "desktop_state", "keys": ["CTRL", "C"], "mouse": ["LEFT"]}
+```
+
+完整狀態，跟 `state` 一樣：每則取代該工具上一則的按鍵；`"keys": []`（或 `release_all`）全部放開。`keys` 使用
+S2P 鍵盤映射的名稱（`A`-`Z`、`0`-`9`、`F1`-`F12`、`CTRL`、`SHIFT`、`ALT`、`WIN`、`ENTER`、`ESC`、`SPACE`、
+`TAB`、`BACKSPACE`、`DELETE`、`INSERT`、`HOME`、`END`、`PAGEUP`、`PAGEDOWN`、`UP`、`DOWN`、`LEFT`、`RIGHT`
+與媒體、音量鍵），最多 16 個；`mouse` 接受 `LEFT`、`RIGHT`、`MIDDLE`。修飾鍵先按下、最後放開。S2P 自己的映射
+也按住同一個鍵時，要兩邊都放開才會放開。按住任何鍵期間沿用 `state` 的心跳規則：超過 `input_timeout_ms`
+沒有訊息就放開該工具的按鍵，中斷連線時也會放開。
+
+### 6. 其他
 
 | 訊息 | 動作 |
 |---|---|
