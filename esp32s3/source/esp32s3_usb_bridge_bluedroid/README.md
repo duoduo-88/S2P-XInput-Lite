@@ -85,7 +85,8 @@ or begin commands carrying the released session ID cannot re-arm it. Closing
 the GUI releases its connector through the existing signal path; a Windows
 process-handle wait also handles a GUI-only crash. Legacy desktop clients
 that never send `host begin` do not arm the watchdog. Use the updated desktop
-source together with the bundled 1.0.8 image for crash protection.
+source together with the bundled firmware image (1.0.8 or later) for crash
+protection.
 
 Android USB HID uses an independent lifecycle and
 retain their existing idle disconnect, button wake and reconnect behavior

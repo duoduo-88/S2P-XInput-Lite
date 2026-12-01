@@ -58,7 +58,7 @@ Earlier firmware A/B tests measured host input p50/p95 improving from
 send failures while input remained above 132 Hz. Earlier HID input measured
 131 Hz with 7.68/9.01 ms p50/p95 intervals.
 
-These are historical results, not evidence for S2P-FW 1.0.7, its shared USB IDs,
-mode migration or descriptors. No new hardware validation has occurred. Every
-hardware check in the linked checklist remains pending. This revision is prepared
-for a Draft PR and local verification, not a formal release.
+These are historical results from firmware before S2P-FW 1.0.7. They do not
+validate the shared USB IDs, mode migration or descriptors introduced since then;
+see [USB HID standardization](../../docs/usb-hid-standardization.md) for the
+current hardware checklist.

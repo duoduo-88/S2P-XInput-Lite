@@ -98,6 +98,11 @@ connection, input, and transport status. Keep it open while you play, because
 closing it ends the connection. If the ESP32 disconnects, the window stays
 open and shows the reason.
 
+When a wired controller starts, the window also warns about running programs
+that may control the same controller, such as Steam or a controller tool, and
+when HidHide does not hide the physical controller. Either can stop rumble
+from working; see [USB rumble times out](#rumble-write-timeout).
+
 Closing the settings window with **X** hides only that window in the Windows
 notification area; S2P keeps running, and the connector window and the
 connection are unaffected. Minimizing (**–**) keeps it on the taskbar as
@@ -911,7 +916,7 @@ ignores it. **Reset Defaults** restores this tab.
 | Ultra | 4000–8000 Hz | Sharp cues and very high detail |
 
 - Drag a point to set that band's gain, or double-click to restore it. `1.00` is neutral.
-- Hover over the text below the graph for the full band ranges and controls.
+- Hover over the **?** beside **LF/HF Balance** for the full band ranges and controls.
 - These settings affect Audio and Mix only, not Game.
 
 **LF/HF Balance** only changes how the middle bands are routed and does not
@@ -1706,8 +1711,8 @@ In the compensation windows, **Restore Saved** follows what was saved last:
 
 ### 10.4 Help
 
-The **?** beside a field explains it. Hover over the text below the 6-band
-graph for band ranges, what LF/HF Balance does, and the point controls.
+The **?** beside a field explains it. The 6-band ranges, what LF/HF Balance
+does, and the point controls are under the **?** beside **LF/HF Balance**.
 
 > [!WARNING]
 > Select **Save/Apply** before **Restart**. Otherwise unsaved changes on screen are not applied.

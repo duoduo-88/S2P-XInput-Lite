@@ -1,4 +1,4 @@
-# USB HID standardization — v0.8.1 / S2P-FW 1.0.8
+# USB HID standardization — v0.8.4 / S2P-FW 1.0.10
 
 This report covers the current USB behavior and records earlier validation
 for v0.7.14 separately. Hardware validation remains pending. The bridge protocol remains
@@ -147,7 +147,7 @@ firmware hash and observed results before marking any item passed.
 
 | Check | Required observation | Status |
 |---|---|---|
-| Windows Bridge enumeration | `303A:4001`, CDC only, stable serial, correct interfaces/endpoints | Pending |
+| Windows Bridge enumeration | `303A:4001`, CDC + HID keyboard/mouse by default (CDC only with `bridge_hid off`), stable serial, correct interfaces/endpoints | Pending |
 | Windows Bridge keyboard/mouse | After updating: same COM port, HID keyboard and mouse in Device Manager, key repeat, no stuck keys on unplug/exit | Key repeat verified on one Windows 11 PC |
 | Windows/Android HID enumeration | `303A:4005`, CDC + HID, correct report layout/serial | Pending |
 | Shared PID and multiple devices | Non-S2P rejected for S2P operations; CDC/HID never cross-associated | Pending |
@@ -174,4 +174,6 @@ HOME+A 長按 3 秒放開切 HID；HOME+X 長按 3 秒放開切 Bridge；HOME+Y 
 Bridge 的 CDC 傳送卡住時，仍可用手把救援。S2P-FW 1.0.8 的 Android USB HID
 獨立模式支援左右搖桿及啟用映射層的 4WAY／8WAY 逐區方向死區。
 無手把仍可用 CDC `mode bridge`，無 CDC 時依板商 BOOT／RESET 說明進 ROM 救援。
-Android 不承諾遊戲震動。上表的 v0.8.1 實機項目仍待測，歷史量測列在 v0.7.14 的驗證紀錄中。
+S2P-FW 1.0.10 起，Bridge 預設同時提供 HID 鍵盤與滑鼠（`bridge_hid off` 時只有 CDC），
+平常閒置，由擴充工具切換鍵鼠輸出後才使用。
+Android 不承諾遊戲震動。上表的實機項目仍待測，歷史量測列在 v0.7.14 的驗證紀錄中。
