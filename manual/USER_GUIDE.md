@@ -286,9 +286,12 @@ separately from S2P-XInput-Lite, and the notes below apply to it as well.
    enable a tool), S2P starts it in the background without showing a window,
    and the tool connects by itself. To use a tool's window, select it and
    choose **Open**, or click its name in the notification area menu. Use
-   **Enable/Disable** to turn one off. Closing S2P closes the tools too (a
-   tool must support this;
-   [S2P-Joystick-Macro](https://github.com/duoduo-88/S2P-Extensions) does).
+   **Enable/Disable** to turn one off. Disabling or removing a tool closes it,
+   and closing S2P closes the tools too (a tool must support this; the
+   [S2P-Extensions](https://github.com/duoduo-88/S2P-Extensions) tools do).
+   Those tools have no notification area icon of their own: closing a tool's
+   window with X leaves it running, and S2P's notification area menu or
+   **Open** shows it again.
 
 | Permission | Default | What the tool can do |
 |---|---|---|

@@ -294,10 +294,12 @@ class GUIUserWorkflowTests(unittest.TestCase):
         warnings = []
         picks = []
         opened = []
+        quits = []
         for patcher in (
             patch.object(extensions_window, "CONFIG_PATH", self.config_path),
             patch.object(extensions_window, "STATUS_PATH", status_path),
             patch.object(extensions_window, "enqueue_controller_command", commands.append),
+            patch.object(extensions_window, "request_tool_quit", quits.append),
             patch.object(
                 extensions_window.filedialog, "askopenfilename",
                 side_effect=lambda **_kwargs: picks.pop(0),
@@ -413,12 +415,16 @@ class GUIUserWorkflowTests(unittest.TestCase):
 
         tree.selection_set(multi_id)
         self.root.update()
+        self.assertEqual(quits, [])
         buttons["toggle"].invoke()
         self.assertFalse(saved().tool(multi_id).enabled)
         self.assertEqual(tree.set(multi_id, "status"), "Disabled")
         self.assertTrue(buttons["open"].instate(["disabled"]))
+        # Disabling a tool asks its running copy to quit.
+        self.assertEqual(quits, [multi])
         buttons["remove"].invoke()
         self.assertEqual([tool.tool_id for tool in saved().tools], [macro_id])
+        self.assertEqual(quits, [multi])  # it was no longer running
 
         # Unticking a box counts as an answer, so S2P will not ask about it.
         tree.selection_set(macro_id)

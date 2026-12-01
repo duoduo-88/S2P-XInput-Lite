@@ -30,6 +30,7 @@ from extension_bridge import (
     load_extension_settings,
     new_tool_id,
     normalized_path,
+    request_tool_quit,
     settings_problems,
     store_extension_settings,
 )
@@ -295,8 +296,16 @@ def save_extension_settings(settings, config_path=None):
 
 def apply_extension_settings(gui, settings):
     """Save ``settings``, hand them to a running connector and refresh the tray
-    and an open Extensions window. Raises OSError when saving fails."""
+    and an open Extensions window. Raises OSError when saving fails.
+
+    Tools that were running and are now disabled or removed are asked to quit;
+    without S2P they could only be reached through S2P's own tray menu."""
+    previous = _load_settings()
     save_extension_settings(settings)
+    still_active = {normalized_path(tool.path) for tool in settings.active_tools}
+    for tool in previous.active_tools:
+        if normalized_path(tool.path) not in still_active:
+            request_tool_quit(tool.path)
     if read_connector_status() is not None:
         # Changed tools are dropped and reconnect with the new permissions.
         try:

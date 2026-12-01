@@ -16,6 +16,7 @@ report.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import math
 import os
@@ -163,6 +164,42 @@ def normalized_path(path):
         return os.path.normcase(os.path.abspath(str(path)))
     except (OSError, ValueError):
         return str(path)
+
+
+# A running tool may wait on this named event; S2P sets it when the user
+# disables or removes the tool, and the tool quits.  The name depends only on
+# the tool's path, so S2P needs nothing from the tool to find it, and a tool
+# that does not know the event is simply left running.
+QUIT_EVENT_PREFIX = "Local\\S2P-XInput-Lite.Extension.Quit."
+EVENT_MODIFY_STATE = 0x0002
+
+
+def tool_quit_event_name(path):
+    digest = hashlib.sha256(normalized_path(path).encode("utf-8")).hexdigest()[:16]
+    return QUIT_EVENT_PREFIX + digest
+
+
+def request_tool_quit(path):
+    """Ask the running copy of the tool at ``path`` to quit.
+
+    False when no copy listens (not running, or too old to know the event)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenEventW.restype = ctypes.c_void_p
+        kernel32.OpenEventW.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_wchar_p)
+        kernel32.SetEvent.argtypes = (ctypes.c_void_p,)
+        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+        handle = kernel32.OpenEventW(EVENT_MODIFY_STATE, False, tool_quit_event_name(path))
+        if not handle:
+            return False
+        try:
+            return bool(kernel32.SetEvent(handle))
+        finally:
+            kernel32.CloseHandle(handle)
+    except (AttributeError, OSError):
+        return False
 
 
 def settings_problems(settings: ExtensionSettings):

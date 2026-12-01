@@ -128,6 +128,11 @@ JSON。單則訊息上限 4096 bytes。
 `host_pid` 是 S2P 視窗的程序 ID。要跟著 S2P 一起關閉的工具，可等待該程序結束（例如 `OpenProcess(SYNCHRONIZE)`
 加 `WaitForSingleObject`）。只重新啟動 S2P 連線時它不會改變；舊版 S2P 不會提供此欄位。
 
+使用者在擴充工具視窗停用或移除工具時，S2P 會設定具名事件 `Local\S2P-XInput-Lite.Extension.Quit.<hash>`。
+`<hash>` 是工具路徑經 `os.path.normcase(os.path.abspath(path))` 正規化、以 UTF-8 編碼後 SHA-256 的前 16 個十六進位字元
+（`extension_bridge.tool_quit_event_name`）。工具建立並等待這個事件，就能在使用者關閉它時結束。S2P 只會開啟已存在的事件，
+沒有建立事件的工具會繼續執行。S2P-Extensions SDK 的 `s2p_ext.single_instance.SingleInstance`（`on_quit`）已實作。
+
 失敗時 S2P 回覆後中斷連線（最多等 200 ms 讓工具讀到回覆）：
 
 ```json

@@ -157,6 +157,16 @@ together with S2P waits for that process to exit (for example with
 `OpenProcess(SYNCHRONIZE)` and `WaitForSingleObject`). It stays the same while
 only the S2P connection restarts. Older S2P versions omit it.
 
+When the user disables or removes a tool in the Extensions window, S2P sets
+the named event `Local\S2P-XInput-Lite.Extension.Quit.<hash>`, where `<hash>`
+is the first 16 hex digits of the SHA-256 of the tool's path, normalized with
+`os.path.normcase(os.path.abspath(path))` and encoded as UTF-8
+(`extension_bridge.tool_quit_event_name`). A tool that creates this event and
+waits on it can quit when the user turns it off. S2P only opens an event that
+already exists, so a tool that does not create it keeps running. The
+S2P-Extensions SDK does this in `s2p_ext.single_instance.SingleInstance`
+(`on_quit`).
+
 On failure S2P replies and then closes the connection (giving the tool up to
 200 ms to read the reply):
 

@@ -27,6 +27,7 @@ Flash bundled firmware** to update it.
 
 - **ESP32 USB keyboard and mouse.** With S2P-FW `1.0.10`, Bridge mode also shows up as a standard USB keyboard and mouse under the same device. It stays idle until a tool such as [S2P-Sim-Hardware](https://github.com/duoduo-88/S2P-Extensions) switches S2P's keyboard and mouse mappings to it. The keys then come from a real USB device instead of software input, so Windows repeats a held key by itself. Media and volume keys stay as software input. Held keys are released when the connection stops or the PC stops answering for half a second.
 - **Permission prompt for extension tools.** When a running tool asks for a permission you have not decided on, S2P asks once in a small window. Every permission it asks for is ticked; untick any you do not want and select **Allow**, or select **Don't Allow**. S2P remembers the answer, and you can change it in the Extensions window at any time. Closing the window without answering asks again the next time S2P starts. The prompt replaces the **Allow everything the tool asks for** button.
+- Disabling or removing a tool in the Extensions window now closes it. The S2P-Extensions tools no longer put their own icon in the notification area: X closes only their window, and S2P's notification area menu or **Open** shows it again.
 - Two new extension permissions: **Allow hardware keyboard/mouse output** lets a tool switch S2P's keyboard and mouse output to the ESP32, and **Allow keyboard/mouse input** lets a tool press keys and mouse buttons through S2P, for example [S2P-KBM-Macro](https://github.com/duoduo-88/S2P-Extensions). Keys a tool presses also leave the ESP32 while hardware output is on, and are released when the tool stops, closes, or goes silent. Both permissions are off until you allow them.
 - Extension tools can read the controller's raw buttons before mapping, so a tool can react to a physical button whatever it is mapped to.
 - Fixed hardware keyboard and mouse output falling back to software input after a live settings change such as switching a mapping layer. Holding a mapped button typed the key once instead of repeating it.
@@ -57,6 +58,7 @@ v0.8.4 隨附新的 ESP32-S3 韌體 S2P-FW `1.0.10`，為橋接模式加入 USB 
 
 - **ESP32 USB 鍵盤與滑鼠**：刷入 S2P-FW `1.0.10` 後，橋接模式的同一個裝置也會出現標準 USB 鍵盤與滑鼠。平常閒置不動，要由 [S2P-Sim-Hardware](https://github.com/duoduo-88/S2P-Extensions) 等工具把 S2P 的鍵盤與滑鼠映射切換過去。切換後按鍵由真正的 USB 裝置送出，不再是軟體模擬，按住不放時由 Windows 自己重複輸入。媒體鍵與音量鍵仍以軟體送出。連線停止，或電腦超過半秒沒有回應時，會放開所有按住的按鍵。
 - **擴充工具權限詢問視窗**：執行中的工具要求你還沒決定過的權限時，S2P 會跳出小視窗詢問一次。要求的權限預設全部勾選，取消不想給的再按「允許」，或直接按「不允許」。S2P 會記住你的選擇，之後隨時可以在「擴充工具」視窗修改；沒有回答就關閉視窗的話，下次啟動 S2P 會再問。這個視窗取代了原本的「一次允許工具要求的權限」按鈕。
+- 在「擴充工具」視窗停用或移除工具時，會一併關閉該工具。S2P-Extensions 的工具不再在系統匣放自己的圖示：按 X 只關閉視窗，可從 S2P 的系統匣選單或「開啟」再叫出來。
 - 擴充工具新增兩項權限：「允許實體鍵鼠輸出」讓工具把 S2P 的鍵盤與滑鼠輸出切換到 ESP32；「允許送出鍵盤／滑鼠」讓工具透過 S2P 按下鍵盤按鍵與滑鼠按鍵，例如 [S2P-KBM-Macro](https://github.com/duoduo-88/S2P-Extensions)。實體鍵鼠輸出開啟時，工具按下的按鍵也會從 ESP32 送出；工具停止、關閉或沒有回應時會自動放開。這兩項權限都要你允許後才會開啟。
 - 擴充工具可以讀取映射前的手把原始按鍵，不論那顆鍵被映射成什麼，工具都能依實體按鍵動作。
 - 修正即時套用設定（例如切換映射層）後，實體鍵鼠輸出會退回軟體模擬，導致按住映射按鍵只輸入一次、不會連續輸入。
