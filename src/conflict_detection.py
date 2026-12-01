@@ -143,12 +143,12 @@ def conflict_warning(programs, language="zh"):
             f"Programs that may also control the controller are running: {names}. "
             "If rumble stalls or the controller reconnects, turn off Steam Input "
             "(Switch controller support) for it, or fully exit these programs "
-            "and reconnect the controller."
+            "and reconnect the controller.\n"
         )
     return (
         f"偵測到可能同時控制手把的程式：{names}。"
         "若出現震動壅塞或斷線重連，請關閉其 Steam 輸入（Switch 手把支援），"
-        "或完全結束這些程式後重新插拔手把。"
+        "或完全結束這些程式後重新插拔手把。\n"
     )
 
 
