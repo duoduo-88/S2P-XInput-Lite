@@ -204,6 +204,8 @@ switching, gyro mouse, or BLE HID.
 - The first launch provides General, Audio, Movie, FPS-COMP, FPS-IMM, Racing,
   Action, and Rhythm profiles. **System Default** is a read-only baseline, and
   **Defaults** resets the current controls without deleting saved profiles or calibration.
+  The User Guide explains what each profile is for and why it is set up that way:
+  [Bundled profiles](manual/USER_GUIDE.md#bundled-profiles).
 - Mapping layer files are global and stored in `app/src/layers`. Each profile
   stores which layers are enabled and their order. Only the highest-priority
   matching layer is active: held layers win over toggled ones, then the list order decides.

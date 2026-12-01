@@ -26,6 +26,7 @@ the screenshots are examples.
 
 - [1. Getting started](#1-getting-started)
 - [2. Main window and profiles](#2-main-window-and-profiles)
+  - [Bundled profiles](#bundled-profiles)
 - [3. Stick settings](#3-stick-settings)
 - [4. Button mapping and Stick Map](#4-button-mapping-and-stick-map)
 - [5. Layers](#5-layers)
@@ -176,6 +177,110 @@ The main window has four areas:
   settings take effect on the next connection, or select **Restart**.
 - **Create a profile**: select **Save New** and enter a name. This is the only
   way to keep changes made to `System Default`.
+
+<a name="bundled-profiles"></a>
+
+#### Bundled profiles
+
+The program ships with the profiles below. They are ordinary profile files:
+you can edit, rename or delete them, and a deleted one is not recreated.
+
+| Profile | Use it for | In one line |
+|---|---|---|
+| **General** | A starting point when unsure; adventure, open-world and most 3D games | Slightly smoother sticks, game rumble, C toggles a mouse mode |
+| **FPS-COMP** | Competitive online shooters where accuracy comes first | Rumble off, finer small right-stick movements, hold ZL for gyro aim |
+| **FPS-IMM** | Single-player and story shooters where immersion matters | Game rumble mixed with audio rumble, gentler gyro aim |
+| **Action** | Action, ARPG and fighting games that need quick reactions | Faster sticks, heavier hit rumble with a short tail, back buttons click the sticks |
+| **Racing** | Racing games | Tilt the controller to steer; push the left and right sticks up to brake and accelerate |
+| **Rhythm** | Music and rhythm games | Audio rumble only, fast attack and short release that follow the drums |
+| **Audio** | Games without native rumble, or letting sound drive the rumble | Audio rumble only, with more detail and frequency follow |
+| **Movie** | Films and series | Audio rumble with Voice Cut: dialogue stays quiet, hits and gunfire still rumble |
+| `System Default` | A baseline to compare against when troubleshooting | Linear sticks, gyro off, game rumble; read-only |
+
+##### Shared design rules
+
+- **Start from System Default and change only what the situation needs.**
+  Switch to `System Default` to see what a profile changes, or to check
+  whether a problem comes from the profile.
+- **Outer deadzone `0.02` with compression.** Every controller's outer ring
+  differs slightly; this makes a full push always reach 100% and spreads the
+  curve over the real travel instead of losing the last part.
+- **Shooter profiles enable gyro only while ZL is held.** ZL aims down sights in
+  most shooters, so motion fine-tunes the crosshair while aiming and the view
+  does not drift from hand movement otherwise. Gyro output also pauses briefly
+  as ZR fires, which reduces the shake of pulling the trigger.
+- **The rumble source follows the game.** Use **Game** when the game has native
+  rumble, **Mix** to add sound for more presence, and **Audio** when the game
+  has no rumble or for video.
+- **Max Amp is `500` everywhere.** It balances clear feedback against the
+  knocking sound linear motors can make; see [7.1 Basic rumble](#71-basic-rumble).
+- **Every profile carries the mouse layer.** When enabled, press **C** to switch
+  it: the right stick moves the cursor, the left stick scrolls, ZR is the left
+  button and L the right button, which helps with menus and the desktop. It is
+  on in General and FPS-COMP; tick it under [Layers](#5-layers) in the others.
+
+##### How each profile is built
+
+**General**: the middle of the left-stick curve is raised slightly so movement
+responds more directly, and lowered on the right stick so small camera turns are
+finer. Both sticks use a smooth curve with a little Stab. The left stick's
+**Shape** leans slightly square so diagonals reach full output more easily.
+Rumble and gyro stay at their defaults, so most games work as is.
+
+**FPS-COMP**: the right-stick curve is lowered a lot (`0.18 / 0.42 / 0.70`), so
+small pushes move the crosshair slowly for fine aim while a full push still
+turns at full speed. Rumble is off so the controller does not shake your aim.
+Gyro uses a higher sensitivity (`1.35`), a smaller deadzone (`0.20`) and longer
+smoothing, so motion aim is responsive without jitter.
+
+**FPS-IMM**: the right-stick curve is gentler than FPS-COMP for a more natural
+feel. Rumble uses **Mix**, adding audio to the game's rumble so gunfire and
+explosions carry more weight. Gyro sensitivity is `1.25`, with a little
+**Anti-DZ** to offset the game's own stick deadzone so small turns still register.
+
+**Action**: both stick curves are raised for quicker response, with more Stab.
+to keep fast inputs steady. Rumble is stronger overall, the LF curve makes small
+rumble easier to feel, **Tail** leaves a short after-shake on hits, and **Motor
+Emulation** at `0.75` imitates a classic motor that spins faster as it gets
+heavier. The **GR / GL** back buttons click the right and left sticks, so you
+can sprint or lock on without pressing a stick. Gyro is also enabled while ZL
+is held.
+
+**Racing**:
+- **Steering**: gyro uses **Wheel (Tilt)** on the left stick, so tilting the
+  controller steers. Press **C** to turn it on or off (it starts off after
+  connecting), press **Y** to reset the neutral angle, and a `35°` tilt gives full
+  output.
+- **Throttle and brake**: Stick Map sets the left stick's up direction to
+  Linear LT (brake) and the right stick's to Linear RT (throttle). A stick has
+  more travel than a trigger, which makes throttle easier to control. The
+  left-stick curve is lowered at the start with Stab. added, so light pushes
+  are finer.
+- **Rumble**: a lower LF frequency, a longer tail and **Motor Emulation** at
+  `1.00` give engine and road rumble more depth.
+
+With linear trigger modes the two sticks no longer send their usual stick
+output. To steer with the stick instead, set the left stick in Stick Map back to
+`4WAY` and leave every direction at `NONE`. If you enable the mouse layer in
+Racing, **C** switches both the gyro and the mouse mode.
+
+**Rhythm**: audio rumble only, with **Atk** at `1 ms` and **Rel.** at `45 ms`, so
+every beat is short and distinct instead of blurring together. **Low** is raised
+to bring out the drums and the upper bands are lowered so vocals and melody do
+not rumble constantly.
+
+**Audio**: audio rumble only, with a higher **Lvl**, all six bands raised, and
+**Detail** plus more **Freq**, so different sounds produce differently textured
+rumble. A lower **Gate** lets quiet details through; raise **Gate** first if it
+feels busy.
+
+**Movie**: audio rumble only, with **Voice Cut** at `1.00` so dialogue does not
+rumble. **H-Mid**, **High** and **Ultra** are raised so gunfire and metal hits
+such as swords still rumble clearly; see [Voice Cut](#voice-cut).
+
+> [!TIP]
+> Pick the closest bundled profile, then use **Save New** to make your own copy
+> before adjusting it. You can always switch back to the original to compare.
 
 ### 2.4 Import Settings
 
@@ -1655,6 +1760,32 @@ copy with caution. Download only from the official
 - Check whether Steam Input converts the input again.
 - Make sure the game does not read both the physical controller and the
   virtual XInput controller.
+
+<a name="rumble-write-timeout"></a>
+
+### USB rumble times out or the controller keeps reconnecting
+
+If the connector window shows "USB rumble write timed out (1000 ms)" or "USB
+rumble output congested (about 1000 ms)", the controller is not accepting the
+rumble reports. It is not a bandwidth problem, and a USB 3.0 port does not help.
+Usually another program also controls the same physical controller:
+
+- **The game itself**: a game that sees both the physical and the virtual
+  controller may send rumble straight to the physical one. Install HidHide and
+  click the HidHide status at the bottom of the window to finish setup, so the
+  game sees only the virtual controller.
+- **Steam**: turn off Switch controller support (Steam Input) under Steam
+  Settings > Controller, and check that the game's Properties > Controller does
+  not force Steam Input on.
+- **Other controller tools**: for example BetterJoy, DS4Windows, reWASD, or
+  emulators that read the controller directly.
+
+At startup and when a timeout happens, the connector lists any such programs it
+finds and whether HidHide hides the physical controller. After a timeout,
+rumble pauses for 2 to 16 seconds before trying again; buttons and gyro keep
+working and the connection is not reopened. If it continues after removing the
+cause, try another USB port or cable. To turn rumble off completely, set both
+**LF Strength** and **HF Strength** to `0.00`.
 
 ### HidHide shows Error
 
