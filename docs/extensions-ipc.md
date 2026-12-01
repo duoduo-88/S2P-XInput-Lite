@@ -253,14 +253,23 @@ When it disconnects, the ESP32 link fails or S2P closes, held keys move back
 to injected output and the ESP32 releases everything. Held keys never get
 stuck: the firmware releases them after 0.5 s without an update from S2P.
 
-`get_desktop_mappings` lists the buttons the active profile and mapping
-layer map to the keyboard or mouse:
+`get_desktop_mappings` lists the buttons and stick directions the active
+profile and mapping layer map to the keyboard or mouse:
 
 ```json
 {"type": "desktop_mappings", "buttons": [
   {"button": "A", "kind": "keyboard", "target": "SPACE"},
-  {"button": "ZR", "kind": "mouse", "target": "LEFT"}]}
+  {"button": "ZR", "kind": "mouse", "target": "LEFT"},
+  {"button": "LS_UP", "kind": "keyboard", "target": "W",
+   "stick": "LEFT", "direction": "UP"}]}
 ```
+
+A stick direction also carries `stick` (`LEFT`, `RIGHT`) and `direction`
+(`UP`, `UP_RIGHT`, `RIGHT`, `DOWN_RIGHT`, `DOWN`, `DOWN_LEFT`, `LEFT`,
+`UP_LEFT`); its `button` is a name such as `LS_UP` or `RS_DOWN_LEFT`, so a tool
+that only reads `button` still shows it. Only the directions the stick's mode
+uses are listed (no diagonals in 4-way mode, none in an analog mode); a
+direction mapped to the mouse is `WHEEL_UP` or `WHEEL_DOWN`.
 
 ### 5. Keyboard/mouse input (needs `desktop_input`)
 

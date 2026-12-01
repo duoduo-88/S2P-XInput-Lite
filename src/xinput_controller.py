@@ -1198,12 +1198,34 @@ class XInputController:
         when a profile or mapping layer changes, never edited in place.
         """
         kinds = {MAP_KEYBOARD: "keyboard", MAP_MOUSE: "mouse"}
-        return [
+        rows = [
             {"button": switch_name, "kind": kinds[kind], "target": value}
             for switch_name, mask, kind, value, _source in self._compiled_mapping
             # A target that compiled to no output (value None) does nothing.
             if mask is not None and kind in kinds and value
         ]
+        # Stick directions mapped to the keyboard or mouse. "button" stays a
+        # readable name for tools that only show that field.
+        stick_config = self.stick_direction_config
+        prefixes = (("KEYBOARD:", "keyboard"), ("MOUSE:", "mouse"))
+        for side, short in (("LEFT", "LS"), ("RIGHT", "RS")):
+            config_data = stick_config.get(side) or {}
+            mappings = config_data.get("mappings") or {}
+            for direction in self._active_stick_direction_names(
+                config_data.get("mode")
+            ):
+                target = str(mappings.get(direction) or "").strip().upper()
+                for prefix, kind in prefixes:
+                    value = target[len(prefix):].strip()
+                    if target.startswith(prefix) and value:
+                        rows.append({
+                            "button": f"{short}_{direction}",
+                            "kind": kind,
+                            "target": value,
+                            "stick": side,
+                            "direction": direction,
+                        })
+        return rows
 
     def reset_output_state(self):
         """Immediately release every virtual gamepad and keyboard output."""
@@ -2284,18 +2306,10 @@ class XInputController:
         return self._is_stick_direction_config_enabled(config_data)
 
     @staticmethod
-    def _is_stick_direction_config_enabled(config_data):
-        """Pure variant used while precompiling secondary layer settings."""
+    def _active_stick_direction_names(mode):
+        """Directions a stick mode emits; none for the analog modes."""
 
-        mode = config_data[
-            "mode"
-        ]
-
-        mappings = config_data[
-            "mappings"
-        ]
-
-        # 映射為另一邊類比搖桿時，
+        # 映射為另一邊類比搖桿、滑鼠或扳機時，
         # 不屬於方向按鍵映射。
         if mode in (
             "映射為右搖桿",
@@ -2305,7 +2319,32 @@ class XInputController:
             "XINPUT_LT_LINEAR",
             "XINPUT_RT_LINEAR",
         ):
-            return False
+            return ()
+        if mode == "4WAY":
+            return ("UP", "RIGHT", "DOWN", "LEFT")
+        return (
+            "UP",
+            "UP_RIGHT",
+            "RIGHT",
+            "DOWN_RIGHT",
+            "DOWN",
+            "DOWN_LEFT",
+            "LEFT",
+            "UP_LEFT",
+        )
+
+    @staticmethod
+    def _is_stick_direction_config_enabled(config_data):
+        """Pure variant used while precompiling secondary layer settings."""
+
+        mappings = config_data["mappings"]
+        for direction in XInputController._active_stick_direction_names(
+            config_data["mode"]
+        ):
+            target = mappings.get(direction, "NONE").strip().upper()
+            if target not in ("", "NONE"):
+                return True
+        return False
 
         if mode == "4WAY":
             active_directions = (

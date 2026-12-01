@@ -201,13 +201,20 @@ JSON。單則訊息上限 4096 bytes。
 實體輸出只在開啟它的工具連線期間有效。工具中斷、ESP32 連線失敗或 S2P 關閉時，按住的鍵會移回軟體模擬，
 ESP32 全部放開。按鍵不會卡住：韌體 0.5 秒沒收到 S2P 更新就自動全部放開。
 
-`get_desktop_mappings` 列出目前方案與映射層中，映射到鍵盤或滑鼠的按鍵：
+`get_desktop_mappings` 列出目前方案與映射層中，映射到鍵盤或滑鼠的按鍵與搖桿方向：
 
 ```json
 {"type": "desktop_mappings", "buttons": [
   {"button": "A", "kind": "keyboard", "target": "SPACE"},
-  {"button": "ZR", "kind": "mouse", "target": "LEFT"}]}
+  {"button": "ZR", "kind": "mouse", "target": "LEFT"},
+  {"button": "LS_UP", "kind": "keyboard", "target": "W",
+   "stick": "LEFT", "direction": "UP"}]}
 ```
+
+搖桿方向多帶 `stick`（`LEFT`、`RIGHT`）與 `direction`（`UP`、`UP_RIGHT`、`RIGHT`、`DOWN_RIGHT`、
+`DOWN`、`DOWN_LEFT`、`LEFT`、`UP_LEFT`），`button` 則是 `LS_UP`、`RS_DOWN_LEFT` 這類名稱，
+只看 `button` 的舊工具照樣能顯示。只列出目前搖桿模式會用到的方向（4 方向模式不含斜向，類比模式不列出）；
+方向映射到滑鼠時只有 `WHEEL_UP`、`WHEEL_DOWN`。
 
 ### 5. 送出鍵盤／滑鼠（需要 `desktop_input`）
 

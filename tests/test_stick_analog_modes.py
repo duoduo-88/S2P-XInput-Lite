@@ -371,5 +371,54 @@ class StickAnalogModeTests(unittest.TestCase):
         )
 
 
+class DesktopMappingSnapshotTests(unittest.TestCase):
+    @staticmethod
+    def _controller(left, right):
+        config = configparser.ConfigParser()
+        if not config.read(
+            ROOT / "src" / "profiles" / "System Default.ini",
+            encoding="utf-8",
+        ):
+            raise AssertionError("System Default.ini was not readable")
+        for side, values in (("left", left), ("right", right)):
+            for key, value in values.items():
+                config.set(f"stick_direction_{side}", key, value)
+        return XInputController(
+            config, load_stick_calibration(config), activate_runtime=False,
+        )
+
+    def _stick_rows(self, controller):
+        return [
+            row for row in controller.desktop_mapping_snapshot()
+            if "stick" in row
+        ]
+
+    def test_stick_directions_mapped_to_keyboard_and_mouse_are_listed(self):
+        controller = self._controller(
+            {"mode": "4WAY", "up": "KEYBOARD:W", "left": "KEYBOARD:A",
+             "down": "MOUSE:WHEEL_DOWN", "right": "A"},
+            {"mode": "8WAY", "up_left": "MOUSE:WHEEL_UP"},
+        )
+        self.assertEqual(self._stick_rows(controller), [
+            {"button": "LS_UP", "kind": "keyboard", "target": "W",
+             "stick": "LEFT", "direction": "UP"},
+            {"button": "LS_DOWN", "kind": "mouse", "target": "WHEEL_DOWN",
+             "stick": "LEFT", "direction": "DOWN"},
+            {"button": "LS_LEFT", "kind": "keyboard", "target": "A",
+             "stick": "LEFT", "direction": "LEFT"},
+            {"button": "RS_UP_LEFT", "kind": "mouse", "target": "WHEEL_UP",
+             "stick": "RIGHT", "direction": "UP_LEFT"},
+        ])
+
+    def test_directions_the_mode_does_not_emit_are_left_out(self):
+        controller = self._controller(
+            # 4WAY never reaches a diagonal.
+            {"mode": "4WAY", "up_right": "KEYBOARD:E"},
+            # An analog mode ignores the direction table entirely.
+            {"mode": "映射為滑鼠", "up": "KEYBOARD:W"},
+        )
+        self.assertEqual(self._stick_rows(controller), [])
+
+
 if __name__ == "__main__":
     unittest.main()
