@@ -1,6 +1,6 @@
 # S2P-XInput-Lite
 
-[繁體中文](README_zh-TW.md) · [User Guide](manual/USER_GUIDE.md) · [繁體中文使用手冊](manual/USER_GUIDE_zh-TW.md) · [v0.8.3 release notes](RELEASE_NOTES_v0.8.3.md)
+[繁體中文](README_zh-TW.md) · [User Guide](manual/USER_GUIDE.md) · [繁體中文使用手冊](manual/USER_GUIDE_zh-TW.md) · [v0.8.4 release notes](RELEASE_NOTES_v0.8.4.md)
 
 **[Download the latest Windows release](https://github.com/duoduo-88/S2P-XInput-Lite/releases/latest)** · **[Support the project on Ko-fi](https://ko-fi.com/duoduo88)**
 
@@ -12,11 +12,10 @@ bundled Gamepad Tester checks input, rumble, and report rate, and includes a
 2D/3D Aim Test.
 
 > [!IMPORTANT]
-> **v0.8.3 bundles ESP32-S3 firmware S2P-FW 1.0.9, the same as v0.8.2.** If
-> you already flashed it with v0.8.2, nothing needs to be flashed again. Coming
-> from an earlier version with the ESP32-S3 bridge, open **Flash FW ▼ > Flash
-> bundled firmware** in the main window to check and update your firmware.
-> [Flashing instructions](manual/USER_GUIDE.md#flash-esp32-s3)
+> **v0.8.4 bundles new ESP32-S3 firmware, S2P-FW 1.0.10.** It adds a USB
+> keyboard and mouse to Bridge mode. If you use the ESP32-S3 bridge, open
+> **Flash FW ▼ > Flash bundled firmware** in the main window to check and update
+> your firmware. [Flashing instructions](manual/USER_GUIDE.md#flash-esp32-s3)
 
 ![S2P-XInput-Lite banner](image/S2P-XInput-Lite-banner.jpg)
 
@@ -111,6 +110,9 @@ use **Import Settings** to bring over your profiles, layers, and calibration.
 - Write a profile to the ESP32 and run it as an Android USB HID controller
   without the Windows program. Controller button chords and the CDC console
   remain available for recovery.
+- In Bridge mode the ESP32 is also a USB keyboard and mouse. An extension tool
+  can send S2P's keyboard and mouse mappings through it, so the input comes
+  from a real USB device and Windows repeats held keys by itself.
 - Built-in firmware flashing that checks the installed version first, or
   flashes a firmware image you built yourself after checking that it fits.
   [Build your own firmware](manual/USER_GUIDE.md#build-firmware)
@@ -119,7 +121,12 @@ use **Import Settings** to bring over your profiles, layers, and calibration.
 - Independent tools such as [S2P-Joystick-Macro](https://github.com/duoduo-88/S2P-Extensions)
   send input through S2P or read its controller output, only with the
   permissions you allow. S2P stays the only virtual controller, and the
-  physical stick always has priority.
+  physical stick always has priority. Tools such as
+  [S2P-KBM-Macro](https://github.com/duoduo-88/S2P-Extensions) can also press
+  keyboard and mouse keys, and S2P-Sim-Hardware sends S2P's keyboard and mouse
+  output through the ESP32.
+- When a tool asks for a permission you have not decided on, S2P asks once and
+  remembers your answer.
 - Enabled tools start with S2P and close with it. The conflict check lists
   stick conflicts, missing permissions, and unknown programs, and **Check for
   Updates** shows which tools have a newer version.
@@ -163,7 +170,7 @@ percentage of the angle between adjacent directions.
 
 | Mode | Windows program | Output |
 |---|---|---|
-| **Bridge** | Must stay open | XInput through ViGEmBus, with rumble and audio rumble |
+| **Bridge** | Must stay open | XInput through ViGEmBus, with rumble and audio rumble. Also an idle USB keyboard and mouse that extension tools can send S2P's keyboard and mouse output through. |
 | **Android USB HID standalone** | Not needed | A standard USB HID controller (`S2P Mobile Gamepad`), input only |
 
 Standalone mode currently works with Android devices that support USB OTG and
@@ -218,7 +225,7 @@ switching, gyro mouse, or BLE HID.
 - Connection and **Pin** feedback use two short pulses (LF `225`, HF `481`,
   amplitude `800`) on every transport. HF `481` is only for this cue.
 - Before flashing, the application compares the ESP32 firmware with the bundled
-  `S2P-FW 1.0.9` and checks for a real 16 MB flash chip. Smaller or unknown
+  `S2P-FW 1.0.10` and checks for a real 16 MB flash chip. Smaller or unknown
   sizes are rejected.
 - In Bridge mode, the ESP32 releases BLE after 3 seconds without CDC or 8
   seconds without a host heartbeat. See the

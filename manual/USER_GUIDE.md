@@ -9,7 +9,7 @@ rumble. The bundled Gamepad Tester checks input, rumble, and report rate, and
 includes an Aim Test.
 
 This guide covers desktop **v0.8** and the bundled ESP32-S3 firmware
-**S2P-FW 1.0.9**. Screenshots show the English interface. Select **中／En** at
+**S2P-FW 1.0.10**. Screenshots show the English interface. Select **中／En** at
 the lower left of the main window to switch languages. Profiles and values in
 the screenshots are examples.
 
@@ -225,11 +225,11 @@ and reconnect.
 
 ### 2.7 Extensions
 
-![The Extensions window with the built-in Gamepad Test and a connected tool that has an update](assets/v0.8.2/extensions.png)
+![The Extensions window with the built-in Gamepad Test and three connected tools](assets/v0.8.4/extensions.png)
 
 S2P can work with separately installed, independent extension tools. A tool
-can only hand button, trigger, and stick states to S2P, or read controller
-state, with the permissions you allow. S2P merges them with the physical
+can only hand button, trigger, and stick states to S2P, read controller state,
+or press keyboard and mouse keys, with the permissions you allow. S2P merges them with the physical
 controller and sends the result through its one existing virtual Xbox
 controller: no second virtual controller is created, and rumble, stick curves,
 gyro, and button mapping are unaffected. Nothing extra runs while Extensions is
@@ -258,6 +258,9 @@ separately from S2P-XInput-Lite, and the notes below apply to it as well.
 >   or its development kit; check its documentation.
 > - **Allow reading controller state** lets a tool see your button and stick
 >   output. Enable it only for tools that need it.
+> - **Allow keyboard/mouse input** lets a tool press keys and mouse buttons in
+>   whatever window is active, like a real keyboard. Allow it only for tools you
+>   trust.
 > - S2P clears a tool's input immediately when the tool closes, times out, or
 >   crashes. If anything goes wrong, disable the tool in the list to restore
 >   normal operation.
@@ -265,16 +268,37 @@ separately from S2P-XInput-Lite, and the notes below apply to it as well.
 1. Select **Extensions**.
 2. Select **Add Tool...** and choose the tool EXE. A new tool is enabled in the
    list right away. You can add several tools; up to 4 can be enabled at once.
-3. Select a tool in the list and, under **Permissions**, check **Allow input**
-   (on by default) or **Allow reading controller state** (off by default). The
-   tool reconnects by itself after a permission change.
-4. Enabled tools start with S2P: when the connection starts (or when you
+3. When the tool connects and asks for permissions you have not decided on, S2P
+   asks once in a small **Extension Permission Request** window. Every
+   permission the tool asks for is ticked. Untick any you do not want and
+   select **Allow**, or select **Don't Allow**. S2P remembers the answer. If
+   you close the window without answering, S2P asks again the next time it
+   starts. The window opens only while the S2P main window is shown, not while
+   S2P sits in the notification area.
+
+   ![Extension Permission Request asking for two permissions](assets/v0.8.4/extension-permission-prompt.png)
+
+4. To change a permission later, select the tool in the list and tick or untick
+   it under **Permissions**. An unticked permission counts as **Don't Allow**,
+   so S2P does not ask about it again. The tool reconnects by itself after a
+   permission change.
+5. Enabled tools start with S2P: when the connection starts (or when you
    enable a tool), S2P starts it in the background without showing a window,
    and the tool connects by itself. To use a tool's window, select it and
    choose **Open**, or click its name in the notification area menu. Use
    **Enable/Disable** to turn one off. Closing S2P closes the tools too (a
    tool must support this;
    [S2P-Joystick-Macro](https://github.com/duoduo-88/S2P-Extensions) does).
+
+| Permission | Default | What the tool can do |
+|---|---|---|
+| **Allow input** | On | Hand button, trigger, and stick states to S2P. |
+| **Allow reading controller state** | Off | See your controller's buttons, sticks, and S2P's output. |
+| **Allow hardware keyboard/mouse output** | Off | Switch S2P's keyboard and mouse mappings to the ESP32's USB keyboard and mouse (ESP32 Bridge with S2P-FW 1.0.10 only). See [9.1](#91-two-operating-modes). |
+| **Allow keyboard/mouse input** | Off | Press keyboard keys and mouse buttons through S2P. They follow S2P's keyboard and mouse output, so they also leave the ESP32 while hardware output is on. Keys are released when the tool stops, closes, or goes silent. |
+
+A tool connects with the permissions you allowed. Anything it asks for that is
+not allowed is listed in **Conflict check**.
 
 The first row is always the built-in **Gamepad Test**. It ships with S2P,
 cannot be removed, and opens even when no tool is enabled. See
@@ -1205,7 +1229,7 @@ data, choose the interface whose values change when you move the controller.
 
 In Bridge mode the test briefly uses the main program's serial connection. In
 standalone mode it opens the ESP32's diagnostic channel directly. The full
-diagnostic commands require the bundled S2P-FW 1.0.9.
+diagnostic commands require the bundled S2P-FW 1.0.10.
 
 ### 8.9 About
 
@@ -1226,7 +1250,7 @@ notices shipped with the release.
 
 | Mode | Windows program must stay open | USB output | ID |
 |---|---|---|---|
-| **ESP32 Bridge** | Yes | CDC; the desktop outputs XInput through ViGEmBus | `303A:4001` |
+| **ESP32 Bridge** | Yes | CDC plus a USB keyboard and mouse; the desktop outputs XInput through ViGEmBus | `303A:4001` |
 | **Android USB HID standalone** | No | CDC plus standard HID, shown as `S2P Mobile Gamepad` | `303A:4005` |
 
 Both modes keep the CDC channel for settings, diagnostics, and recovery. These
@@ -1240,6 +1264,25 @@ Older NVS values keep their meaning for `0=Bridge` and `2=HID`. `1=XInput` and
 `3=Auto` become HID after upgrading, and the desktop explains that standalone
 PC XInput / Auto was removed and that desktop XInput needs Bridge. Unknown
 values or read errors start in Bridge.
+
+#### USB keyboard and mouse in Bridge mode
+
+From S2P-FW 1.0.10, Bridge mode also shows up in Windows as a standard USB
+keyboard and mouse under the same device. It sends nothing on its own. S2P
+normally presses mapped keys and mouse buttons as software input; an extension
+tool with **Allow hardware keyboard/mouse output**, such as S2P-Sim-Hardware
+from [S2P-Extensions](https://github.com/duoduo-88/S2P-Extensions), can switch
+that output to the ESP32. The keys then come from a real USB device, and
+Windows repeats a held key by itself. Media and volume keys stay as software
+input because a USB keyboard has no such keys.
+
+- Switching releases every held key on the old output and presses it again on
+  the new one.
+- The ESP32 releases held keys when the connection stops or the PC stops
+  answering for 0.5 seconds. If sending fails, S2P falls back to software
+  input.
+- To remove the keyboard and mouse from Bridge mode, send `bridge_hid off`
+  in the CDC console and replug the ESP32. `bridge_hid on` turns them back on.
 
 The controller's four player lights show the measured battery level: one for
 low, two for mid-low, three for mid-high, and four for high. Standalone mode
@@ -1265,7 +1308,7 @@ firmware version…" for a few seconds.
 
 ![Confirm the firmware version](assets/v0.8.2/flash-confirm.png)
 
-The confirmation lists the installed version and the bundled **S2P-FW 1.0.9**.
+The confirmation lists the installed version and the bundled **S2P-FW 1.0.10**.
 Choose **Yes** to continue or **No** to cancel. If the version check paused the
 connector, canceling resumes it. You can also reflash the same version.
 
@@ -1347,7 +1390,7 @@ for the completion message before closing the program or starting another operat
 
 1. Choose the profile to write, finish your changes, and select **Save/Apply**.
    Changes to `System Default` must first be saved with **Save New**.
-2. Check that the ESP32 is connected and has the bundled S2P-FW 1.0.9.
+2. Check that the ESP32 is connected and has the bundled S2P-FW 1.0.10.
 3. Select **ESP32 ▼ → Write and enable standalone**.
 4. Review the compatibility notice. If the profile uses Windows-only outputs,
    cancel to change them or confirm skipping the unsupported items.
@@ -1409,7 +1452,7 @@ are not supported. For hardware validation status, see
 
 ### 9.8 Build your own firmware
 
-The bundled S2P-FW 1.0.9 comes with its complete source. You can change it to
+The bundled S2P-FW 1.0.10 comes with its complete source. You can change it to
 suit your needs, rebuild it, and flash the result with **Flash custom
 firmware…**. The source is in:
 
