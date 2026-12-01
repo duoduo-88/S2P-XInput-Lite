@@ -111,6 +111,9 @@ STATE_ERROR = "error"
 # program, a second copy) stays listed after its last attempt.  Rejected
 # tools retry every few seconds, so a lasting problem stays visible.
 RECENT_CONFLICT_SECONDS = 30.0
+# A tool the user just disabled or removed may reconnect once before it quits;
+# for this long it is refused quietly instead of listed as an unknown program.
+RETIRED_TOOL_SECONDS = 10.0
 # Launch tokens kept per tool (each start of a tool adds one).
 LAUNCH_TOKENS_PER_TOOL = 4
 
@@ -1388,6 +1391,7 @@ class ExtensionManager:
         self._state = STATE_DISABLED
         self._code = ""
         self._launch_tokens = {}  # token -> tool_id
+        self._retired = {}        # normalized path or launch token -> monotonic time
         self._processes = {}      # tool_id -> Popen
         # Refused connections, kept so the Extensions window can explain them
         # after the tool has moved on (a macro gives up the stick and plays
@@ -1485,9 +1489,22 @@ class ExtensionManager:
                 return tool
         return None
 
+    def _recently_retired(self, image_path, token):
+        now = time.monotonic()
+        keys = [normalized_path(image_path)] if image_path else []
+        if isinstance(token, str):
+            keys.append(token)
+        with self._lock:
+            for key, since in list(self._retired.items()):
+                if now - since > RETIRED_TOOL_SECONDS:
+                    del self._retired[key]
+            return any(key in self._retired for key in keys)
+
     def open_session(self, pid, image_path, hello):
         tool = self._identify(image_path, hello)
         if tool is None:
+            if self._recently_retired(image_path, hello.get("token")):
+                raise ProtocolError("unauthorized", "disabled in S2P")
             program = Path(str(image_path or "")).name or "?"
             self._record_conflict(("unauthorized", program.lower()), kind="unauthorized", program=program)
             with self._lock:
@@ -1660,9 +1677,21 @@ class ExtensionManager:
     def apply(self, settings: ExtensionSettings, *, startup=False):
         previous = self._settings
         self._settings = settings
+        now = time.monotonic()
+        kept = {tool.tool_id for tool in settings.active_tools}
+        still_active = {normalized_path(tool.path) for tool in settings.active_tools}
+        with self._lock:
+            # Disabled or removed tools are asked to quit; remember them briefly
+            # so a reconnect in the meantime is not reported as unknown.
+            for tool in previous.active_tools:
+                key = normalized_path(tool.path)
+                if key not in still_active:
+                    self._retired[key] = now
+            for token, tool_id in self._launch_tokens.items():
+                if tool_id not in kept:
+                    self._retired[token] = now
         self._launch_tokens = {
-            token: tool_id for token, tool_id in self._launch_tokens.items()
-            if tool_id in {tool.tool_id for tool in settings.active_tools}
+            token: tool_id for token, tool_id in self._launch_tokens.items() if tool_id in kept
         }
         if not settings.enabled:  # no tool enabled in the list
             self._paused.clear()

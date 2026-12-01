@@ -383,7 +383,12 @@ def show_permission_prompt(gui, tool, capabilities, connector_status=None):
         allowed = tuple(item for item in capabilities if allow and variables[item].get())
         declined = tuple(item for item in capabilities if item not in allowed)
         dialog.destroy()
-        settings = answer_permission_request(_load_settings(), tool.tool_id, allowed, declined)
+        current = _load_settings()
+        if current.tool(tool.tool_id) is None:
+            # Removed meanwhile, or the settings could not be read: saving now
+            # would write an empty or outdated tool list.
+            return
+        settings = answer_permission_request(current, tool.tool_id, allowed, declined)
         try:
             apply_extension_settings(gui, settings)
         except OSError as exc:

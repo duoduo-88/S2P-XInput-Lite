@@ -521,6 +521,27 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "unauthorized")
         self.assertEqual(self.manager.status()["code"], "unauthorized")
 
+    def test_a_just_disabled_tool_is_refused_without_a_conflict(self):
+        self.enable(_tool("m", MACRO), _tool("x", MULTI))
+        self.manager._launch_tokens["dev"] = "x"
+        self.enable(_tool("m", MACRO))  # Multi is disabled and asked to quit
+        # It may reconnect once before it quits, by path or by launch token.
+        for path, hello in ((MULTI, {}), (r"C:\Python\python.exe", {"token": "dev"})):
+            with self.assertRaises(ProtocolError) as caught:
+                self.manager.open_session(1, path, {"name": "Multi", **hello})
+            self.assertEqual(caught.exception.code, "unauthorized")
+        self.assertEqual(self.conflicts(), [])
+        self.assertNotEqual(self.manager.status()["code"], "unauthorized")
+        # A copy that keeps running long after is listed as before.
+        for key in self.manager._retired:
+            self.manager._retired[key] -= bridge.RETIRED_TOOL_SECONDS + 1
+        with self.assertRaises(ProtocolError):
+            self.open(MULTI)
+        self.assertEqual(self.conflicts(), [{"kind": "unauthorized", "program": "Multi.exe"}])
+        # Enabling it again lets it in at once.
+        self.enable(_tool("m", MACRO), _tool("x", MULTI))
+        self.assertEqual(self.open(MULTI).tool_id, "x")
+
     def test_two_tools_merge_and_a_second_copy_is_refused(self):
         self.enable(_tool("m", MACRO), _tool("x", MULTI))
         macro = self.open(MACRO)
