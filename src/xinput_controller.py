@@ -2346,46 +2346,6 @@ class XInputController:
                 return True
         return False
 
-        if mode == "4WAY":
-            active_directions = (
-                "UP",
-                "RIGHT",
-                "DOWN",
-                "LEFT",
-            )
-
-        else:
-            active_directions = (
-                "UP",
-                "UP_RIGHT",
-                "RIGHT",
-                "DOWN_RIGHT",
-                "DOWN",
-                "DOWN_LEFT",
-                "LEFT",
-                "UP_LEFT",
-            )
-
-        for direction in active_directions:
-            target = mappings.get(
-                direction,
-                "NONE"
-            )
-
-            target = (
-                target
-                .strip()
-                .upper()
-            )
-
-            if target not in (
-                "",
-                "NONE"
-            ):
-                return True
-
-        return False
-
     @staticmethod
     def _orientation_bin(values, threshold=0.35):
         """Quantize a non-zero 3D vector into one of 26 cube directions."""
