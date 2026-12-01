@@ -51,6 +51,11 @@ from console_i18n import current_language, set_language_from_config
 from console_i18n import localized_print as print
 from console_i18n import localized_input as input
 from hidhide_manager import reconcile_active_hidhide
+from conflict_detection import (
+    conflict_warning,
+    detect_conflicting_programs,
+    hidhide_warning,
+)
 from idle_disconnect import (
     IdleActivityTracker,
     load_idle_disconnect_minutes,
@@ -335,6 +340,13 @@ def _run_connector():
             "若其他工具已先開啟，請完全退出後重新插拔手把。",
             "If another tool was already open, fully exit it and reconnect the controller.",
         ))
+        conflict_message = conflict_warning(
+            detect_conflicting_programs(), current_language()
+        )
+        if conflict_message:
+            print(conflict_message)
+        if hidhide_status.get("state") != "ready":
+            print(hidhide_warning(current_language()))
         connection_mode = "wired"
     else:
         print(tr("正在自動偵測 ESP32...", "Detecting ESP32 automatically..."))
@@ -417,6 +429,9 @@ def _run_connector():
     try:
         if connection_mode == "wired":
             controller = WiredController(wired_entry)
+            controller.physical_hidden = (
+                hidhide_status.get("state") == "ready"
+            )
             controller.set_audio_haptics_active(
                 config.get("audio_haptics", "mode", fallback="GAME")
                 .strip().upper() in ("AUDIO", "MIX")

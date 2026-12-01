@@ -17,6 +17,11 @@ from collections import deque
 from console_i18n import current_language
 from console_i18n import localized_print as print
 from config_utils import CONFIG_PATH, resolve_wired_calibration_id
+from conflict_detection import (
+    conflict_warning,
+    detect_conflicting_programs,
+    hidhide_warning,
+)
 from rumble_protocol import (
     CONNECTION_FEEDBACK_PATTERN,
     CONNECTION_HF_FREQUENCY,
@@ -38,6 +43,13 @@ OUTPUT_REPORT_ID_PRO2 = 0x02
 PRO2_OUTPUT_REPORT_BODY_SIZE = 0x2A
 USB_COMMAND_INTERFACE = 1
 USB_COMMAND_ENDPOINT_OUT = 0x02
+
+# hidapi cancels a Windows HID write after 1000 ms; a failure this slow means
+# the controller refused the output report.
+RUMBLE_WRITE_TIMEOUT_S = 0.9
+RUMBLE_TIMEOUT_PAUSE_S = 2.0
+RUMBLE_TIMEOUT_PAUSE_MAX_S = 16.0
+RUMBLE_TIMEOUT_NOTICE_INTERVAL_S = 30.0
 
 USB_INIT_COMMAND = bytes([
     0x03, 0x91, 0x00, 0x0D, 0x00, 0x08,
@@ -601,6 +613,12 @@ class WiredController:
         self._rumble_priority_intervals_ms = deque(maxlen=512)
         self._rumble_zero_latencies_ms = deque(maxlen=128)
         self._last_rumble_warning = 0.0
+        self._rumble_paused_until = 0.0
+        self._rumble_timeout_streak = 0
+        self._last_rumble_timeout_notice = 0.0
+        # Set by the connector from HidHide status: True when games cannot see
+        # the physical controller, False when they can, None when unknown.
+        self.physical_hidden = None
         self._recover_requested = threading.Event()
         self._connection_generation = 0
 
@@ -809,6 +827,9 @@ class WiredController:
         self._recover_requested.clear()
         self._rumble_write_failures = 0
         self._rumble_congested_until = 0.0
+        self._rumble_paused_until = 0.0
+        self._rumble_timeout_streak = 0
+        self._last_rumble_timeout_notice = 0.0
         self.preferred_path = path
         serial = str(entry.get("serial_number") or "").strip()
         normalized = "".join(char for char in serial.upper() if char.isalnum())
@@ -1286,6 +1307,14 @@ class WiredController:
                 # able to replace that older state and shorten a 16.6 ms wait
                 # to the 7.5 ms priority cadence. Claim only when it is time to
                 # start the HID write.
+                # After a write timeout the controller is not accepting output
+                # reports. Hold the latest state (newer submissions still
+                # replace it) and retry once the pause ends; input is unaffected.
+                paused_for = self._rumble_paused_until - time.perf_counter()
+                if paused_for > 0.0:
+                    time.sleep(min(paused_for, 0.02))
+                    continue
+
                 with self._rumble_lock:
                     if self._rumble_slot is not state:
                         continue
@@ -1438,6 +1467,16 @@ class WiredController:
                     continue
 
                 elapsed = finished - started
+                succeeded = written is not None and written > 0
+                # hidapi gives a Windows HID write 1000 ms and then cancels it.
+                # A failure that took that long means the controller refused
+                # the report (usually another program also controls it), not
+                # a slow link. Reopening does not help, so pause rumble instead.
+                if not succeeded and elapsed >= RUMBLE_WRITE_TIMEOUT_S:
+                    with self._rumble_lock:
+                        self._rumble_send_failures += 1
+                    self._handle_rumble_write_timeout(finished, elapsed)
+                    continue
                 # Pace write *starts*. A slow HID call already consumes the
                 # interval; waiting again from its completion would double the
                 # intended backoff (for example 45 ms + another 45 ms).
@@ -1454,8 +1493,9 @@ class WiredController:
                             f"USB rumble output congested ({elapsed * 1000:.1f} ms); temporarily reducing the send rate.",
                         ))
 
-                if written is not None and written > 0:
+                if succeeded:
                     self._rumble_write_failures = 0
+                    self._rumble_timeout_streak = 0
                     with self._rumble_lock:
                         self._rumble_send_successes += 1
                 else:
@@ -1471,6 +1511,47 @@ class WiredController:
                     ctypes.windll.winmm.timeEndPeriod(1)
                 except Exception:
                     pass
+
+    def _handle_rumble_write_timeout(self, finished, elapsed):
+        """Pause rumble after a refused write and explain the likely cause."""
+        self._rumble_timeout_streak += 1
+        exponent = min(self._rumble_timeout_streak - 1, 5)
+        pause = min(
+            RUMBLE_TIMEOUT_PAUSE_MAX_S,
+            RUMBLE_TIMEOUT_PAUSE_S * (2 ** exponent),
+        )
+        self._rumble_paused_until = finished + pause
+        now = time.monotonic()
+        if (
+            now - self._last_rumble_timeout_notice
+            < RUMBLE_TIMEOUT_NOTICE_INTERVAL_S
+        ):
+            return
+        self._last_rumble_timeout_notice = now
+        print(tr(
+            f"USB 震動寫入逾時（{elapsed * 1000:.0f} ms）：手把沒有接收震動指令，"
+            f"暫停震動 {pause:.0f} 秒後再試；按鍵與陀螺儀不受影響。",
+            f"USB rumble write timed out ({elapsed * 1000:.0f} ms): the controller "
+            f"did not accept the rumble report. Rumble paused for {pause:.0f} s; "
+            "buttons and gyro are unaffected.",
+        ))
+        language = current_language()
+        hints = []
+        message = conflict_warning(detect_conflicting_programs(), language)
+        if message is not None:
+            hints.append(message)
+        if self.physical_hidden is False:
+            hints.append(hidhide_warning(language))
+        if not hints:
+            hints.append(tr(
+                "未偵測到已知的手把程式。若持續發生，請改用其他 USB 插槽或線材；"
+                "也可在「震動設定」把低頻與高頻震動強度都設為 0.00 以完全關閉震動。",
+                "No known controller programs were detected. If this keeps "
+                "happening, try another USB port or cable, or set both LF and HF "
+                "Strength to 0.00 under Rumble settings to turn rumble off.",
+            ))
+        for hint in hints:
+            print(hint)
 
     def reset_rumble_diagnostics(self):
         """Reset counters after connection haptics and before a measurement."""
