@@ -1255,6 +1255,20 @@ LF/HF Balance 的作用與控制點操作。
 
 ## 11. 疑難排解
 
+### Windows 或防毒軟體擋住程式
+
+S2P-XInput-Lite、GamepadTester 與 S2P-Extensions 的工具都沒有程式碼簽章，Windows 與防毒軟體對剛下載的檔案可能比較謹慎。
+請只從官方 [Releases](https://github.com/duoduo-88/S2P-XInput-Lite/releases) 頁面下載。
+
+- **出現「Windows 已保護您的電腦」**（SmartScreen）：按「其他資訊」，再按「仍要執行」。想一次避免所有檔案出現這個提示，
+  可在**解壓縮之前**對下載的 ZIP 按右鍵 →「內容」，勾選「解除封鎖」後按「確定」，再解壓縮。
+- **防毒軟體刪除或隔離檔案**：確認來自官方 Releases 頁面後，從隔離區還原，並把安裝資料夾加入排除清單。
+  Microsoft Defender 的誤判可到 [Microsoft 檔案提交頁面](https://www.microsoft.com/wdsi/filesubmission) 回報。
+- **智慧型應用程式控制（Smart App Control）**（部分新安裝的 Windows 11）：會直接擋下沒有簽章的程式，沒有「仍要執行」可按。
+  只能在「Windows 安全性 > 應用程式與瀏覽器控制 > 智慧型應用程式控制設定」關閉；許多 Windows 版本關閉後必須重設 Windows
+  才能再開啟，請謹慎決定。
+- **公司或學校的電腦**可能只允許核准的程式，請洽電腦管理員。
+
 ### 儲存或操作提示
 
 - **方案被外部修改**：選擇重新載入、以目前編輯覆蓋，或取消後保留目前編輯。

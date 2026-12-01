@@ -1611,6 +1611,29 @@ graph for band ranges, what LF/HF Balance does, and the point controls.
 
 ## 11. Troubleshooting
 
+### Windows or antivirus blocks the program
+
+S2P-XInput-Lite, GamepadTester, and the S2P-Extensions tools are not
+code-signed, so Windows and antivirus software may treat a newly downloaded
+copy with caution. Download only from the official
+[Releases](https://github.com/duoduo-88/S2P-XInput-Lite/releases) page.
+
+- **"Windows protected your PC"** (SmartScreen): choose **More info**, then
+  **Run anyway**. To avoid it for every file, right-click the downloaded ZIP
+  *before extracting*, choose **Properties**, tick **Unblock**, select **OK**,
+  and then extract.
+- **Antivirus removes or quarantines a file**: if it came from the official
+  Releases page, restore it and add the installation folder as an exclusion.
+  False detections by Microsoft Defender can be reported at
+  [Microsoft's file submission page](https://www.microsoft.com/wdsi/filesubmission).
+- **Smart App Control** (some new Windows 11 installations) blocks unsigned
+  programs with no **Run anyway** option. It can only be turned off in
+  **Windows Security > App & browser control > Smart App Control settings**.
+  On many Windows versions it cannot be turned back on without resetting
+  Windows, so decide carefully.
+- **Work or school PCs** may only allow approved programs. Ask the
+  administrator.
+
 ### Save and operation messages
 
 - **Profile changed outside the program**: reload it, overwrite it with your
