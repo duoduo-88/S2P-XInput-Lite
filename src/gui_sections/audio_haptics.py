@@ -388,19 +388,27 @@ def build_audio_haptics_section(gui, mapping_notebook):
         1.0,
         0.05,
         ".2f",
-        "調整中間音訊頻段分配到 LF 或 HF 震動的重心。\n\n"
-        "-1.00：中間頻段較偏向 LF\n"
-        "0.00：平衡分配\n"
-        "+1.00：中間頻段較偏向 HF\n\n"
-        "建議先在 -0.15 ～ +0.15 內調整。此設定不改變六個頻段的增益。",
+        # The full six-band guide; the chart has no help of its own.
+        "六頻段與 LF／HF 重心完整說明\n\n"
+        "圖表標籤與頻率對照：\n"
+        "Low：20 ～ 120 Hz（低沉衝擊與重低音）\n"
+        "L-Mid：120 ～ 300 Hz（低頻厚度）\n"
+        "Mid：300 ～ 700 Hz（中低頻細節）\n"
+        "H-Mid：700 ～ 2000 Hz（中高頻細節）\n"
+        "High：2000 ～ 4000 Hz（高頻摩擦與人聲邊緣）\n"
+        "Ultra：4000 ～ 8000 Hz（尖銳提示音與極高頻細節）\n\n"
+        "拖曳控制點調整增益；雙擊控制點還原該頻段預設。\n"
+        "1.00 代表原始增益。\n\n"
+        "LF／HF 重心只改變中間頻段的輸出分配，不改變六段增益：\n"
+        "-1.00 偏向 LF；0.00 平衡；+1.00 偏向 HF。\n"
+        "建議先在 -0.15 ～ +0.15 內調整。\n\n"
+        "本區只影響音訊與混合模式，不影響純遊戲震動。",
         length=170,
         label_width=11,
-        show_help=False,
     )
     gui.audio_haptics_response_widgets.extend(routing_widgets)
     # Voice Suppression decides which sounds become rumble, like the bands
-    # above it.  It takes the row the description used to fill, so the
-    # tallest tab (this one) does not grow.
+    # above it.
     voice_widgets = add_audio_scale_row(
         routing_content,
         1,
@@ -421,39 +429,6 @@ def build_audio_haptics_section(gui, mapping_notebook):
         label_width=11,
     )
     gui.audio_haptics_response_widgets.extend(voice_widgets)
-
-    eq_description = ttk.Label(
-        eq_frame,
-        text="將游標移到這裡，可查看六頻段與 LF／HF 重心的說明。",
-        justify="left",
-        wraplength=310,
-        cursor="question_arrow",
-    )
-    eq_description.grid(
-        row=1, column=0, sticky="ew", pady=(5, 0)
-    )
-
-    eq_region_help = (
-        "六頻段與 LF／HF 重心完整說明\n\n"
-        "圖表標籤與頻率對照：\n"
-        "Low：20 ～ 120 Hz（低沉衝擊與重低音）\n"
-        "L-Mid：120 ～ 300 Hz（低頻厚度）\n"
-        "Mid：300 ～ 700 Hz（中低頻細節）\n"
-        "H-Mid：700 ～ 2000 Hz（中高頻細節）\n"
-        "High：2000 ～ 4000 Hz（高頻摩擦與人聲邊緣）\n"
-        "Ultra：4000 ～ 8000 Hz（尖銳提示音與極高頻細節）\n\n"
-        "拖曳控制點調整增益；雙擊控制點還原該頻段預設。\n"
-        "1.00 代表原始增益。\n\n"
-        "LF／HF 重心只改變中間頻段的輸出分配，不改變六段增益：\n"
-        "-1.00 偏向 LF；0.00 平衡；+1.00 偏向 HF。\n"
-        "建議先在 -0.15 ～ +0.15 內調整。\n\n"
-        "人聲抑制：辨識到講話時壓低人聲頻段，撞擊聲照常保留；"
-        "看電影時使用，聽音樂建議關閉。\n\n"
-        "本區只影響音訊與混合模式，不影響純遊戲震動。"
-    )
-    gui.bind_help_tooltip(eq_description, eq_region_help)
-
-    gui.audio_haptics_response_widgets.append(eq_description)
     draw_audio_eq()
 
     final_frame = ttk.LabelFrame(
