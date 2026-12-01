@@ -336,16 +336,30 @@ def check_permission_requests(gui, connector_status):
         except tk.TclError:
             pass
         gui._permission_prompt = None
-    if not _runtime(connector_status).get("conflicts"):
+    refusals = [
+        conflict for conflict in _runtime(connector_status).get("conflicts") or ()
+        if isinstance(conflict, dict) and conflict.get("kind") == "permission"
+    ]
+    if not refusals:
         return None
     try:
         if not gui.root.winfo_viewable():
             return None
     except tk.TclError:
         return None
-    request = permission_request(
-        connector_status, _load_settings(), getattr(gui, "_permission_prompt_dismissed", ()),
-    )
+    dismissed = getattr(gui, "_permission_prompt_dismissed", ())
+    # A tool the user said "Don't Allow" to stays refused, so the same refusal
+    # is reported every poll: read the settings again only when something
+    # changed, not twice a second for as long as the tool runs.
+    try:
+        stamp = Path(CONFIG_PATH).stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    key = (repr(refusals), stamp, len(dismissed))
+    if getattr(gui, "_permission_prompt_checked", None) == key:
+        return None
+    gui._permission_prompt_checked = key
+    request = permission_request(connector_status, _load_settings(), dismissed)
     if request is None:
         return None
     return show_permission_prompt(gui, *request, connector_status=connector_status)

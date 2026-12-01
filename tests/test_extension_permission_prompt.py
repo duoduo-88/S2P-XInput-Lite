@@ -76,5 +76,39 @@ class PermissionRequestTests(unittest.TestCase):
         self.assertEqual(loaded.tool("plain").declined, ("read",))
 
 
+class PermissionPollTests(unittest.TestCase):
+    def test_an_unchanged_refusal_reads_the_settings_once(self):
+        import os
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from gui_sections import extensions
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        config = Path(folder.name) / "config.ini"
+        config.write_text("[extensions]\n", encoding="utf-8")
+        declined = ExtensionSettings(tools=(
+            ToolSettings("kbm", r"C:\KBM.exe", declined=("desktop_input",)),
+        ))
+        gui = SimpleNamespace(root=SimpleNamespace(winfo_viewable=lambda: True))
+        current = status(denied("kbm", "desktop_input"))
+        with patch.object(extensions, "CONFIG_PATH", config), \
+                patch.object(extensions, "_load_settings", return_value=declined) as load:
+            for _ in range(3):
+                self.assertIsNone(extensions.check_permission_requests(gui, current))
+            self.assertEqual(load.call_count, 1)
+            # The settings file changed: decide again.
+            stat = config.stat()
+            os.utime(config, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+            self.assertIsNone(extensions.check_permission_requests(gui, current))
+            self.assertEqual(load.call_count, 2)
+            # Other conflicts alone never read the settings.
+            gui._permission_prompt_checked = None
+            extensions.check_permission_requests(gui, status({"kind": "stick", "tool": "kbm"}))
+            self.assertEqual(load.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
