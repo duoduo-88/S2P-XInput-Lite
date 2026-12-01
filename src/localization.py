@@ -1313,7 +1313,13 @@ EN_TEXT = {
     "讀取": "Read",
     "實體鍵鼠": "Hardware KB/M",
     "送出鍵鼠": "KB/M input",
-    "一次允許工具要求的權限": "Allow everything the tool asks for",
+    "擴充工具要求權限": "Extension Permission Request",
+    "「{name}」要求以下權限：": "\"{name}\" asks for these permissions:",
+    "請只允許信任的工具。之後可在「擴充工具」視窗修改。": (
+        "Only allow tools you trust. You can change this later in the Extensions window."
+    ),
+    "允許": "Allow",
+    "不允許": "Don't Allow",
     "未載入": "Not loaded",
     "新增工具...": "Add Tool...",
     "移除": "Remove",
@@ -1369,9 +1375,9 @@ EN_TEXT = {
     "要開啟下載頁面嗎？": "Open the download pages?",
     "設定已變更，等待工具重新連線": "settings changed; waiting for the tool to reconnect",
     "擴充工具注意事項：": "Notes on extension tools:",
-    "擴充工具是另外安裝的獨立程式，只能依你允許的權限提交輸入或讀取控制器狀態。": (
-        "Extension tools are separately installed programs that can only submit input or "
-        "read controller state with the permissions you allow."
+    "擴充工具是另外安裝的獨立程式，只能依你允許的權限提交輸入、讀取控制器狀態或送出鍵盤／滑鼠。": (
+        "Extension tools are separately installed programs that can only submit input, "
+        "read controller state, or press keys with the permissions you allow."
     ),
     "請只安裝信任來源的工具。擴充工具由其開發者提供，使用後的操作與結果由使用者自行負責。": (
         "Install tools only from sources you trust. Tools are provided by their own "

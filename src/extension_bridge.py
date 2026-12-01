@@ -128,6 +128,9 @@ class ToolSettings:
     allow_read: bool = False
     allow_hardware: bool = False
     allow_desktop: bool = False
+    # Capabilities the user answered "don't allow" to; S2P does not ask again
+    # until the user changes them in the Extensions window.
+    declined: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -215,6 +218,7 @@ def load_extension_settings(config) -> ExtensionSettings:
             allow_read=flag(section, "allow_read"),
             allow_hardware=flag(section, "allow_hardware"),
             allow_desktop=flag(section, "allow_desktop"),
+            declined=_capability_list(config.get(section, "declined", fallback="")),
         )))
     entries.sort(key=lambda item: item[0])
     legacy_path = str(config.get(SETTINGS_SECTION, "tool_path", fallback="")).strip()
@@ -241,6 +245,11 @@ def load_extension_settings(config) -> ExtensionSettings:
     return ExtensionSettings(tools=tuple(tools))
 
 
+def _capability_list(text):
+    names = {item.strip() for item in str(text or "").split(",")}
+    return tuple(item for item in KNOWN_CAPABILITIES if item in names)
+
+
 def store_extension_settings(config, settings: ExtensionSettings):
     if not config.has_section(SETTINGS_SECTION):
         config.add_section(SETTINGS_SECTION)
@@ -258,6 +267,9 @@ def store_extension_settings(config, settings: ExtensionSettings):
         for key in ("enabled", "auto_launch", "allow_input", "allow_read", "allow_hardware",
                     "allow_desktop"):
             config.set(section, key, "true" if getattr(tool, key) else "false")
+        declined = _capability_list(",".join(tool.declined))
+        if declined:
+            config.set(section, "declined", ",".join(declined))
 
 
 # ---------------------------------------------------------------------------

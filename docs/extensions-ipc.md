@@ -54,17 +54,21 @@ disconnects, fails, times out, or waits to reconnect after a settings change.
 Settings (`config.ini`, global, not part of profiles):
 
 ```ini
-[extensions]
-enabled = true
-
 [extensions.tool.1a2b3c4d]
 order = 0
-path = C:\Tools\S2P-Joystick-Macro.exe
+path = C:\Tools\S2P-KBM-Macro.exe
 enabled = true
 auto_launch = false
 allow_input = true
-allow_read = false
+allow_read = true
+allow_hardware = false
+allow_desktop = true
+declined = hardware_output
 ```
+
+`declined` lists the capabilities the user answered **Don't Allow** to (or
+unticked). S2P does not ask about them again; ticking one in the Extensions
+window removes it from the list. The key is omitted when the list is empty.
 
 ## Connection and security
 
@@ -101,9 +105,12 @@ allow_read = false
   it started that tool (the path used by `.py` development scripts). Any
   other program receives `unauthorized`.
 - Permissions are granted separately: `input` (submit input) is allowed by
-  default and `read` (read controller state) is off by default; the user
-  turns them on per tool. A tool gets the intersection of what its hello
-  declares and what the user allows.
+  default; `read`, `hardware_output` and `desktop_input` are off by default.
+  A tool gets the intersection of what its hello declares and what the user
+  allows. When a connected tool declares a capability the user has neither
+  allowed nor declined, the S2P main window asks once (each capability ticked
+  by default) and the tool reconnects with the answer. Declare only what the
+  tool needs, so the user is not asked for more.
 
 ## Conflict rules
 

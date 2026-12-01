@@ -48,17 +48,20 @@ S2P-XInput-Lite 透過本機 Windows Named Pipe 接收獨立擴充工具（S2P-E
 設定（`config.ini`，全域，不隨方案切換）：
 
 ```ini
-[extensions]
-enabled = true
-
 [extensions.tool.1a2b3c4d]
 order = 0
-path = C:\Tools\S2P-Joystick-Macro.exe
+path = C:\Tools\S2P-KBM-Macro.exe
 enabled = true
 auto_launch = false
 allow_input = true
-allow_read = false
+allow_read = true
+allow_hardware = false
+allow_desktop = true
+declined = hardware_output
 ```
+
+`declined` 列出使用者按了「不允許」（或取消勾選）的權限，S2P 不會再詢問；在擴充工具視窗重新勾選即從清單移除。
+清單為空時不寫入這個鍵。
 
 ## 連線與安全
 
@@ -78,7 +81,9 @@ allow_read = false
   同一位使用者連線。
 - 辨識：客戶端行程的映像檔路徑必須等於清單中某個啟用工具的 EXE，或 hello 帶有 S2P 啟動該工具時發出的
   權杖（`.py` 開發用腳本走這條路徑）。其他程式會收到 `unauthorized`。
-- 權限分開授予：`input`（提交輸入）預設允許，`read`（讀取控制器狀態）預設關閉，由使用者在清單中逐一開啟。
+- 權限分開授予：`input`（提交輸入）預設允許，`read`、`hardware_output`、`desktop_input` 預設關閉。
+  工具取得的是 hello 宣告與使用者允許的交集。已連線的工具宣告了使用者既未允許也未拒絕的權限時，
+  S2P 主視窗會詢問一次（每項預設勾選），工具依回答自動重新連線。只宣告真正需要的權限，避免使用者被要求更多。
   工具只會得到「hello 宣告」與「使用者允許」兩者的交集。
 
 ## 衝突規則
