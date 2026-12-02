@@ -1,6 +1,6 @@
 # S2P-XInput-Lite
 
-[English](README.md) · [使用手冊](manual/USER_GUIDE_zh-TW.md) · [English Guide](manual/USER_GUIDE.md) · [v0.8.4 更新說明](RELEASE_NOTES_v0.8.4.md)
+[English](README.md) · [使用手冊](manual/USER_GUIDE_zh-TW.md) · [English Guide](manual/USER_GUIDE.md) · [v0.8.5 更新說明](RELEASE_NOTES_v0.8.5.md)
 
 **[下載最新 Windows 版本](https://github.com/duoduo-88/S2P-XInput-Lite/releases/latest)** · **[在 Ko-fi 贊助本專案](https://ko-fi.com/duoduo88)**
 
@@ -10,8 +10,8 @@ S2P-XInput-Lite 讓 Windows 遊戲把 Switch 2 Pro Controller 當成 XInput 相�
 瞄準測試。
 
 > [!IMPORTANT]
-> **v0.8.4 隨附新的 ESP32-S3 韌體 S2P-FW 1.0.10，為橋接模式加入 USB 鍵盤與滑鼠。**
-> 使用 ESP32-S3 橋接器時，請在主視窗按 **刷入韌體 ▼ → 刷入內建韌體** 確認並更新韌體。
+> **v0.8.5 隨附 ESP32-S3 韌體 S2P-FW 1.0.10（與 v0.8.4 相同），為橋接模式加入 USB 鍵盤與滑鼠。**
+> 使用 ESP32-S3 橋接器且還沒刷過 1.0.10 時，請在主視窗按 **刷入韌體 ▼ → 刷入內建韌體** 確認並更新韌體。
 > [刷寫步驟](manual/USER_GUIDE_zh-TW.md#flash-esp32-s3)
 
 ![S2P-XInput-Lite 橫幅](image/S2P-XInput-Lite-banner.jpg)
