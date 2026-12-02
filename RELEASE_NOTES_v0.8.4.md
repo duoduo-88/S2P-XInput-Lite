@@ -36,6 +36,8 @@ Flash bundled firmware** to update it.
 - The Extensions window's Permissions column is now wide enough for all four permissions, so English names are no longer cut off.
 - **Fixed wired rumble stopping until the controller was replugged.** Over USB the controller is also a sound device, and Windows often makes it the default playback device. Sound playing through it while it rumbles makes the controller refuse every rumble report until the cable is replugged. The connector now disables the controller's headphone and microphone in Windows Sound settings each time it connects. See [USB rumble times out](manual/USER_GUIDE.md#rumble-write-timeout).
 - **Wired rumble no longer drops the connection when the controller refuses it.** A rumble write that times out after 1000 ms now pauses rumble for a few seconds instead of reopening the connection, so the gyro is not recalibrated over and over. The connector explains the likely causes. At startup it also lists programs that may also control the physical controller, such as Steam or a controller tool, and warns when HidHide does not hide the physical controller. See [USB rumble times out](manual/USER_GUIDE.md#rumble-write-timeout).
+- Fixed a false "Native WinUSB initialization failed" (error 5) when the controller reconnected quickly: two USB startups overlapped and blocked each other.
+- The connector window no longer prints the USB path and driver details on every connection. They go into the exported support log instead, and the window only names an external USB hub. The User Guide lists each wired USB message and what to do about it. See [Wired USB messages](manual/USER_GUIDE.md#usb-messages).
 - Fixed the **Racing** profile having no steering: gyro tilt steering is now on **C** (Toggle). Profiles created by an earlier version are not changed; set **Gyro Map > Activation** to **Toggle** with **C** yourself.
 - The User Guide now explains each bundled profile: what it is for and why it is set up that way. See [Bundled profiles](manual/USER_GUIDE.md#bundled-profiles).
 
@@ -71,5 +73,7 @@ v0.8.4 隨附新的 ESP32-S3 韌體 S2P-FW `1.0.10`，為橋接模式加入 USB 
 - 「擴充工具」視窗的權限欄寬度足以列出全部四項權限，英文名稱不再被截斷。
 - **修正有線震動停止、要拔插手把才恢復**：用 USB 連接時，手把同時也是音效裝置，Windows 常把它設成預設播放裝置。手把震動時同時經由它播放聲音，手把就會一直拒收震動，直到拔插 USB 線。連接程式現在每次連上手把時，都會在 Windows 音效設定停用手把的耳機與麥克風。詳見[USB 震動寫入逾時](manual/USER_GUIDE_zh-TW.md#rumble-write-timeout)。
 - **有線震動被手把拒收時不再斷線重連**：震動寫入逾時（1000 ms）後會暫停震動幾秒，不再重開連線，陀螺儀也不會一直重新校正。連接程式會說明可能原因。啟動時也會列出可能同時控制實體手把的程式（例如 Steam 或其他手把工具），並在 HidHide 沒有隱藏實體手把時提醒。詳見[USB 震動寫入逾時](manual/USER_GUIDE_zh-TW.md#rumble-write-timeout)。
+- 修正手把快速重新連線時，誤報「USB 原生初始化失敗」（錯誤 5）：兩次 USB 啟動重疊，互相卡住。
+- 連接程式視窗不再於每次連線時列出 USB 連接路徑與驅動程式細節，改為寫入匯出的支援 Log，視窗只會提示外接 USB 集線器。使用手冊新增各個 USB 有線訊息的意思與處理方式，詳見[USB 有線訊息](manual/USER_GUIDE_zh-TW.md#usb-messages)。
 - 修正 **Racing**（賽車）方案沒有轉向：陀螺儀傾斜方向盤改為按 **C** 切換（Toggle）。舊版建立的方案不會被修改，請自行把 **Gyro Map → Activation** 改成 **Toggle**，按鍵設為 **C**。
 - 使用手冊新增各內建方案的說明，包括適合的情境與這樣設計的原因，詳見[內建方案](manual/USER_GUIDE_zh-TW.md#bundled-profiles)。

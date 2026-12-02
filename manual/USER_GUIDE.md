@@ -1808,6 +1808,26 @@ rumble pauses for 2 to 16 seconds before trying again; buttons and gyro keep
 working and the connection is not reopened. To turn rumble off completely, set
 both **LF Strength** and **HF Strength** to `0.00`.
 
+<a name="usb-messages"></a>
+
+### Wired USB messages in the connector window
+
+| Message | What it means | What to do |
+|---|---|---|
+| Disabled the controller's headphone and microphone in Windows Sound settings | Normal. The connector turned off the controller's own sound device so it cannot stop rumble (see [above](#rumble-write-timeout)). | Nothing. |
+| Could not disable the controller's headphone and microphone | Windows refused the change. | Run `mmsys.cpl`, disable "Switch 2 Pro Controller" on the **Playback** and **Recording** tabs, then unplug and replug the controller. |
+| USB rumble write timed out (1000 ms) / USB rumble output congested | The controller is refusing rumble. Buttons and gyro still work. | Unplug and replug the controller's USB cable once. See [above](#rumble-write-timeout). |
+| Error reported by Windows: ... `0x1F` | The controller rejected a rumble report. This is the first error when sound and rumble reach it together. | Same as above. |
+| Error reported by Windows: ... `0x3E5` | A rumble report was still waiting after 1000 ms because the controller keeps refusing rumble after the first error. | Same as above. |
+| Native WinUSB initialization failed / USB startup commands were not confirmed | The connector could not send the controller's startup commands, usually because another program has the controller open. Basic input still works. | Fully exit Steam and other controller tools, then unplug and replug the controller. |
+| The controller is connected through N external USB hub(s) | The controller is behind a hub or a front-panel extension. | If rumble or input misbehaves, plug it into a port directly on the PC. |
+| USB input stalled for 2 seconds; reconnecting / Wired USB controller disconnected | The controller stopped sending input, for example because the cable moved. | The connector reconnects by itself. If it keeps happening, try another cable or port. |
+
+To send these details to the developer, use **Export Support Log** on Gamepad
+Tester's **Diagnostics** page (section 8.8): it includes
+the last rumble error, the USB path and driver filters, and the state of the
+controller's headphone and microphone.
+
 ### HidHide shows Error
 
 Close HidHide Configuration Client, then try again in S2P-XInput-Lite. If
