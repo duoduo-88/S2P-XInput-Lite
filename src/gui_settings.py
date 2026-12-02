@@ -102,6 +102,7 @@ def _audio_values(gui) -> dict[str, Any]:
         "motor_emulation": _value(
             gui.audio_haptics_motor_emulation_var
         ),
+        "freq_range": _value(gui.audio_haptics_freq_range_var),
         **{
             f"band_{index}_gain": _value(variable)
             for index, variable in enumerate(

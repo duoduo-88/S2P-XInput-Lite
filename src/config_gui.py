@@ -3292,6 +3292,11 @@ class ConfigGUI:
                 "audio_haptics", "motor_emulation", fallback="0.00"
             )
         )
+        self.audio_haptics_freq_range_var = tk.StringVar(
+            value=self.config.get(
+                "audio_haptics", "freq_range", fallback="0.25"
+            )
+        )
 
         # =========================
         # 按鍵映射可選目標
@@ -11316,6 +11321,7 @@ class ConfigGUI:
             "motor_emulation": defaults.get(
                 "audio_haptics", "motor_emulation"
             ),
+            "freq_range": defaults.get("audio_haptics", "freq_range"),
         }
 
     def apply_audio_haptics_defaults(self, mode=None, set_mode=True):
@@ -11354,6 +11360,7 @@ class ConfigGUI:
             self.audio_haptics_motor_emulation_var.set(
                 defaults["motor_emulation"]
             )
+            self.audio_haptics_freq_range_var.set(defaults["freq_range"])
         finally:
             self._applying_audio_haptics_defaults = False
         self._audio_haptics_last_mode = normalized
@@ -11402,6 +11409,9 @@ class ConfigGUI:
             str(self.audio_haptics_motor_emulation_var): (
                 self.audio_haptics_motor_emulation_var,
                 defaults["motor_emulation"],
+            ),
+            str(self.audio_haptics_freq_range_var): (
+                self.audio_haptics_freq_range_var, defaults["freq_range"]
             ),
         }
         for index, variable in enumerate(self.audio_haptics_band_gain_vars):

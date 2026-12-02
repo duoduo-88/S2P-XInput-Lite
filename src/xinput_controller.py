@@ -138,64 +138,93 @@ def _soft_mix(first, second, maximum):
     return int(maximum * (1.0 - (1.0 - first) * (1.0 - second)))
 
 
-# Frequencies the actuators render cleanly: below ~160 differences are hard
-# to feel on some controllers, and above ~350 HF turns buzzy or audibly
-# resonant.  These are fixed on purpose and not user settings.
-LF_FOLLOW_RANGE = (160, 260)
-HF_FOLLOW_RANGE = (280, 350)
-# At Frequency Follow (audio) or Motor Emulation (game) 1.00, a full -1..1
-# tilt reaches the edge of the safe range on that side.  A fixed octave step
-# (the old quarter octave) left most of the range unused: Follow 0.60 moved
-# LF only about +-10%, below the ~20-30% change a hand reliably notices.
-# A configured base outside a range widens it on that side, but no single
-# move exceeds this many octaves.
-FREQUENCY_FOLLOW_MAX_OCTAVES = 0.5
+# Hard frequency limits, checked on the controller: below 190 Hz rumble
+# suddenly weakens and turns grainy, and above 350 Hz it feels odd and
+# becomes audible, even for a brief hit.  They are fixed on purpose and
+# are not user settings.
+FREQUENCY_FLOOR = 190
+FREQUENCY_CEILING = 350
+# Frequency Range: how many octaves a full tilt may move from the configured
+# frequency.  Frequency Follow (audio) or Motor Emulation (game) then scales
+# how much of that range is used.
+FREQUENCY_RANGE_LIMITS = (0.10, 0.50)
+DEFAULT_FREQUENCY_RANGE = 0.25
 
 
-def _followed_frequency(base, tilt, follow, safe_range):
-    """Move ``base`` toward a safe-range edge by a -1..1 tilt, log-scaled."""
+def _followed_frequency(
+    base, tilt, follow, range_octaves=DEFAULT_FREQUENCY_RANGE,
+):
+    """Shift ``base`` by follow * tilt * range octaves within the hard limits.
+
+    A configured base outside the limits is kept, never pulled into them.
+    """
     base = int(base)
     follow = max(0.0, min(1.0, float(follow)))
     tilt = max(-1.0, min(1.0, float(tilt)))
-    if follow <= 0.0 or tilt == 0.0 or base <= 0:
+    range_octaves = max(0.0, float(range_octaves))
+    if follow <= 0.0 or tilt == 0.0 or base <= 0 or range_octaves <= 0.0:
         return base
-    edge = max(safe_range[1], base) if tilt > 0 else min(safe_range[0], base)
-    edge = max(
-        base * 2.0 ** -FREQUENCY_FOLLOW_MAX_OCTAVES,
-        min(base * 2.0 ** FREQUENCY_FOLLOW_MAX_OCTAVES, edge),
-    )
-    return int(round(base * (edge / base) ** (follow * abs(tilt))))
+    low = min(FREQUENCY_FLOOR, base)
+    high = max(FREQUENCY_CEILING, base)
+    shifted = base * 2.0 ** (follow * range_octaves * tilt)
+    return int(round(max(low, min(high, shifted))))
 
 
-# An actuator is strongest near the frequency it was tuned for, so audio
-# rumble moved away from the configured frequency loses felt strength.
-# Without this, a faint sound would be lowered in frequency and then also
-# fade below what the hand can feel.  Audio rumble only: Motor Emulation
-# models a real motor, whose slow (low) spin is meant to be weaker.
-# Conservative on purpose: the full LF drop to 160 Hz adds about 21%.
+# LF and HF closer than this beat against each other, which the hand feels
+# as a rough, grainy flutter (checked on the controller: 260/280 Hz is very
+# grainy and 220/300 Hz still clearly grainy; 215/320 Hz is smooth).
+FREQUENCY_MIN_GAP = 100
+
+
+def _separate_channels(lf, hf, lf_base, hf_base):
+    """Keep LF at least FREQUENCY_MIN_GAP below HF.
+
+    A pair that drifts closer is pushed apart evenly around its midpoint,
+    staying within the limits.  A configuration that puts LF above HF is
+    left as the user set it.
+    """
+    lf, hf = int(lf), int(hf)
+    if lf_base >= hf_base or hf - lf >= FREQUENCY_MIN_GAP:
+        return lf, hf
+    low = min(FREQUENCY_FLOOR, int(lf_base))
+    high = max(FREQUENCY_CEILING, int(hf_base), hf)
+    lf = int(math.floor((lf + hf - FREQUENCY_MIN_GAP) / 2.0))
+    lf = max(low, min(high - FREQUENCY_MIN_GAP, lf))
+    return lf, lf + FREQUENCY_MIN_GAP
+
+
+# Rumble gets stronger as the frequency rises on this controller, and weaker
+# as it falls.  A lowered audio frequency therefore gets a little amplitude
+# back, so a faint sound lowered in frequency does not also fade below what
+# the hand can feel.  A raised frequency is left alone: the extra force on a
+# hit is wanted.  Audio rumble only: Motor Emulation models a real motor,
+# whose slow (low) spin is meant to be weaker.  Conservative on purpose:
+# dropping LF 215 Hz to the 190 Hz floor adds about 9%.
 FREQUENCY_COMPENSATION_PER_OCTAVE = 0.5
 
 
 def _frequency_compensation(frequency, base):
-    """Return an amplitude gain >= 1 for a frequency moved away from base."""
-    if frequency <= 0 or base <= 0 or frequency == base:
+    """Return an amplitude gain >= 1 for a frequency lowered below base."""
+    if frequency <= 0 or base <= 0 or frequency >= base:
         return 1.0
-    octaves = abs(math.log2(float(frequency) / float(base)))
+    octaves = math.log2(float(base) / float(frequency))
     return 1.0 + FREQUENCY_COMPENSATION_PER_OCTAVE * octaves
 
 
-def _motor_frequency(base, intensity, emulation, safe_range):
+def _motor_frequency(base, intensity, emulation, range_octaves):
     """Emulate an ERM motor: a harder drive spins faster and buzzes higher.
 
     ``intensity`` is the raw 0..1 XInput motor value, which stands in for
     motor voltage.  Half drive keeps the configured frequency, so tuned
     medium rumble feels unchanged; weaker drive lowers it and stronger
-    drive raises it, reaching the safe-range edges at Motor Emulation 1.00.
+    drive raises it by up to Frequency Range at Motor Emulation 1.00.
     """
     intensity = max(0.0, min(1.0, float(intensity)))
     if intensity <= 0.0:
         return int(base)
-    return _followed_frequency(base, 2.0 * intensity - 1.0, emulation, safe_range)
+    return _followed_frequency(
+        base, 2.0 * intensity - 1.0, emulation, range_octaves
+    )
 
 
 # Rotor inertia for Motor Emulation, as (LF, HF) seconds.  An ERM's buzz
@@ -760,6 +789,7 @@ class XInputController:
         self.final_tail_strength = audio_settings["final_tail_strength"]
         self.final_tail_decay_ms = audio_settings["final_tail_decay_ms"]
         self.motor_emulation = audio_settings["motor_emulation"]
+        self.frequency_range = audio_settings["freq_range"]
         self._game_rumble = (0, 0)
         self._audio_rumble = (0, 0)
         self._audio_frequency = (self.lf_frequency, self.hf_frequency)
@@ -1364,24 +1394,32 @@ class XInputController:
                 "max_amplitude": int(self.max_amplitude),
             }
 
-    def set_audio_rumble(self, lf_level, hf_level, lf_tilt=0.0, hf_tilt=0.0):
+    def set_audio_rumble(
+        self, lf_level, hf_level, lf_tilt=0.0, hf_tilt=0.0,
+    ):
         """Receive normalized audio levels and publish the selected mix.
 
-        ``lf_tilt``/``hf_tilt`` are -1..1 spectral positions from the audio
-        DSP; Frequency Follow decides how far they move each frequency.
+        ``lf_tilt``/``hf_tilt`` are -1..1 frequency positions from the audio
+        DSP; Frequency Follow and Frequency Range decide how far they move
+        each frequency.
         """
         with self._rumble_condition:
             if self.audio_haptics_mode == "GAME":
                 self._audio_rumble = (0, 0)
                 return
         follow = getattr(self, "audio_freq_follow", 0.0)
-        frequencies = (
+        range_octaves = getattr(
+            self, "frequency_range", DEFAULT_FREQUENCY_RANGE
+        )
+        frequencies = _separate_channels(
             _followed_frequency(
-                self.lf_frequency, lf_tilt, follow, LF_FOLLOW_RANGE
+                self.lf_frequency, lf_tilt, follow, range_octaves
             ),
             _followed_frequency(
-                self.hf_frequency, hf_tilt, follow, HF_FOLLOW_RANGE
+                self.hf_frequency, hf_tilt, follow, range_octaves
             ),
+            self.lf_frequency,
+            self.hf_frequency,
         )
         lf_input = max(0.0, min(1.0, lf_level))
         hf_input = max(0.0, min(1.0, hf_level))
@@ -1463,6 +1501,9 @@ class XInputController:
         # Game-originated updates use the 7.5 ms priority path. Audio-only
         # changes remain at 16.6 ms. A true mixed zero is also prioritized.
         effective_force_zero = bool(force_zero and lf_amp <= 0 and hf_amp <= 0)
+        frequencies = _separate_channels(
+            *frequencies, self.lf_frequency, self.hf_frequency
+        )
         self._queue_rumble(
             lf_amp,
             hf_amp,
@@ -1603,24 +1644,29 @@ class XInputController:
         if motor_plan is None:
             return None
         emulation = getattr(self, "motor_emulation", 0.0)
-        return tuple(
+        range_octaves = getattr(
+            self, "frequency_range", DEFAULT_FREQUENCY_RANGE
+        )
+        lf_frequency, hf_frequency = (
             _blend_frequency(
                 # A rotor at rest is the slowest pitch, unlike a zero drive
                 # in _motor_frequency, which means "no motor" (no shift).
                 _followed_frequency(
-                    base, 2.0 * speed - 1.0, emulation, safe_range
+                    base, 2.0 * speed - 1.0, emulation, range_octaves
                 ),
                 audio_frequency,
                 game_amp,
                 audio_amp,
             )
             for speed, (_drive, game_amp, audio_frequency, audio_amp),
-            base, safe_range in zip(
+            base in zip(
                 speeds,
                 motor_plan,
                 (self.lf_frequency, self.hf_frequency),
-                (LF_FOLLOW_RANGE, HF_FOLLOW_RANGE),
             )
+        )
+        return _separate_channels(
+            lf_frequency, hf_frequency, self.lf_frequency, self.hf_frequency
         )
 
     def _rumble_dispatch_loop_impl(self):
@@ -1840,12 +1886,15 @@ class XInputController:
         )
 
         emulation = getattr(self, "motor_emulation", 0.0)
+        range_octaves = getattr(
+            self, "frequency_range", DEFAULT_FREQUENCY_RANGE
+        )
         game_frequencies = (
             _motor_frequency(
-                self.lf_frequency, lf_input, emulation, LF_FOLLOW_RANGE
+                self.lf_frequency, lf_input, emulation, range_octaves
             ),
             _motor_frequency(
-                self.hf_frequency, hf_input, emulation, HF_FOLLOW_RANGE
+                self.hf_frequency, hf_input, emulation, range_octaves
             ),
         )
         with self._rumble_condition:
