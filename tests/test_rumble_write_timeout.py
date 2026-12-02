@@ -15,6 +15,7 @@ from usb_environment import (
     release_label,
     summarize_usb_environment,
 )
+import controller_audio
 import wired_controller
 from wired_controller import WiredController, initialize_usb_reports
 
@@ -171,6 +172,14 @@ class _RefusingHid:
 
 
 class WiredRumbleTimeoutTests(unittest.TestCase):
+    def setUp(self):
+        # Never touch the real Windows sound settings from a test.
+        patcher = patch(
+            "wired_controller.disable_controller_audio", return_value=([], None)
+        )
+        self.disable_audio = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _controller(self, device):
         controller = WiredController()
         controller.running = True
@@ -319,6 +328,14 @@ class WiredRumbleTimeoutTests(unittest.TestCase):
 
 
 class UsbInitSerializationTests(unittest.TestCase):
+    def setUp(self):
+        # Never touch the real Windows sound settings from a test.
+        patcher = patch(
+            "wired_controller.disable_controller_audio", return_value=([], None)
+        )
+        self.disable_audio = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_overlapping_startups_run_one_at_a_time(self):
         inside = [0]
         peak = [0]
@@ -398,6 +415,90 @@ class UsbInitSerializationTests(unittest.TestCase):
         # A reconnect while the worker waits for the lock retires it.
         controller._connection_generation += 1
         self.assertFalse(captured[0]())
+
+
+class ControllerAudioTests(unittest.TestCase):
+    def test_enabled_state_ignores_user_disabled_endpoints(self):
+        self.assertTrue(controller_audio.endpoint_enabled(0x00000001))
+        self.assertFalse(controller_audio.endpoint_enabled(0x10000001))
+        self.assertFalse(controller_audio.endpoint_enabled(0x00000004))
+
+    def test_disables_only_enabled_controller_endpoints(self):
+        endpoints = [
+            ("render", "{0.0.0.00000000}.{a}", True),
+            ("capture", "{0.0.1.00000000}.{b}", False),
+        ]
+        with (
+            patch(
+                "controller_audio.controller_audio_endpoints",
+                return_value=endpoints,
+            ),
+            patch("controller_audio._set_endpoint_visibility") as set_visibility,
+        ):
+            self.assertEqual(
+                controller_audio.disable_controller_audio(), (["render"], None)
+            )
+        set_visibility.assert_called_once_with("{0.0.0.00000000}.{a}", False)
+
+    def test_disable_failure_is_reported_not_raised(self):
+        with (
+            patch(
+                "controller_audio.controller_audio_endpoints",
+                return_value=[("render", "{0.0.0.00000000}.{a}", True)],
+            ),
+            patch(
+                "controller_audio._set_endpoint_visibility",
+                side_effect=OSError("denied"),
+            ),
+        ):
+            disabled, error = controller_audio.disable_controller_audio()
+        self.assertEqual(disabled, [])
+        self.assertIn("denied", error)
+
+    def test_controller_prints_notice_when_it_disables_audio(self):
+        controller = WiredController()
+        printed = []
+        with (
+            patch(
+                "wired_controller.disable_controller_audio",
+                return_value=(["render", "capture"], None),
+            ),
+            patch("wired_controller.print", side_effect=printed.append),
+            patch("wired_controller.current_language", return_value="en"),
+        ):
+            controller._ensure_controller_audio_disabled()
+        self.assertEqual(len(printed), 1)
+        self.assertIn("headphone and microphone", printed[0])
+
+    def test_controller_reports_a_disable_failure_once(self):
+        controller = WiredController()
+        printed = []
+        with (
+            patch(
+                "wired_controller.disable_controller_audio",
+                return_value=([], "OSError('denied')"),
+            ),
+            patch("wired_controller.print", side_effect=printed.append),
+            patch("wired_controller.current_language", return_value="en"),
+        ):
+            controller._ensure_controller_audio_disabled()
+            controller._ensure_controller_audio_disabled()
+        self.assertEqual(len(printed), 1)
+        self.assertIn("mmsys.cpl", printed[0])
+
+    def test_rumble_timeout_disables_controller_audio(self):
+        controller = WiredController()
+        controller.physical_hidden = True
+        with (
+            patch(
+                "wired_controller.disable_controller_audio",
+                return_value=([], None),
+            ) as disable,
+            patch("wired_controller.print"),
+            patch("wired_controller.detect_conflicting_programs", return_value=[]),
+        ):
+            controller._handle_rumble_write_timeout(100.0, 1.0)
+        disable.assert_called_once_with()
 
 
 if __name__ == "__main__":

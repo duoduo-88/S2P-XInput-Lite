@@ -1773,7 +1773,24 @@ copy with caution. Download only from the official
 If the connector window shows "USB rumble write timed out (1000 ms)" or "USB
 rumble output congested (about 1000 ms)", the controller is not accepting the
 rumble reports. It is not a bandwidth problem, and a USB 3.0 port does not help.
-Usually another program also controls the same physical controller:
+
+The usual cause is sound playing through the controller itself. Over USB the
+controller is also a sound device (its headphone jack and microphone), and
+Windows often makes it the default playback device. When sound plays to it
+while it rumbles, the controller rejects one rumble report and then refuses
+every later one until the USB cable is replugged. Buttons and gyro keep
+working. Game menus with music and the aim test's hit sounds trigger it easily.
+
+The connector therefore disables the controller's headphone and microphone in
+Windows Sound settings each time the controller connects, and says so in the
+window. If rumble has already stopped, unplug and replug the controller's USB
+cable once. If the connector cannot disable them, run `mmsys.cpl` and disable
+"Switch 2 Pro Controller" on the **Playback** and **Recording** tabs yourself.
+You can turn them back on there, but the connector disables them again the next
+time the controller connects.
+
+If it still happens, another program may also be controlling the same physical
+controller:
 
 - **The game itself**: a game that sees both the physical and the virtual
   controller may send rumble straight to the physical one. Install HidHide and
@@ -1781,19 +1798,15 @@ Usually another program also controls the same physical controller:
   game sees only the virtual controller.
 - **Steam**: turn off Switch controller support (Steam Input) under Steam
   Settings > Controller, and check that the game's Properties > Controller does
-  not force Steam Input on. If Steam starts after the connector has connected,
-  the controller keeps refusing rumble even after Steam exits, until you unplug
-  and replug the USB cable. Start the connector before Steam.
+  not force Steam Input on.
 - **Other controller tools**: for example BetterJoy, DS4Windows, reWASD, or
   emulators that read the controller directly.
 
 At startup and when a timeout happens, the connector lists any such programs it
 finds and whether HidHide hides the physical controller. After a timeout,
 rumble pauses for 2 to 16 seconds before trying again; buttons and gyro keep
-working and the connection is not reopened. If rumble does not come back, fully
-exit Steam (including its tray icon) and other controller tools, then unplug and
-replug the controller's USB cable. To turn rumble off completely, set both
-**LF Strength** and **HF Strength** to `0.00`.
+working and the connection is not reopened. To turn rumble off completely, set
+both **LF Strength** and **HF Strength** to `0.00`.
 
 ### HidHide shows Error
 

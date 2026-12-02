@@ -22,6 +22,12 @@ from conflict_detection import (
     detect_conflicting_programs,
     hidhide_warning,
 )
+from controller_audio import (
+    audio_disable_failed_notice,
+    audio_disabled_notice,
+    controller_audio_endpoints,
+    disable_controller_audio,
+)
 from usb_environment import (
     describe_usb_environment,
     external_hub_warning,
@@ -680,6 +686,7 @@ class WiredController:
         # connection's USB setup, reported in the diagnostic log.
         self._usb_path_summaries = {}
         self._usb_environment = None
+        self._audio_disable_failure_reported = False
         self._rumble_write_timeouts = 0
         self._last_rumble_write_error = None
         self._recover_requested = threading.Event()
@@ -968,6 +975,9 @@ class WiredController:
                 "USB 初始化命令未確認；請關閉 Steam 或其他手把程式後重新插拔。基本輸入仍可使用。",
                 "USB startup commands were not confirmed. Close Steam or other controller apps, then reconnect the cable. Basic input remains available.",
             ))
+        # Before the first rumble, and before the diagnostics snapshot so it
+        # records the endpoints' state after disabling them.
+        self._ensure_controller_audio_disabled()
         self._start_connection_rumble(generation)
         self._record_usb_environment(entry, path, init_route, native_init_error)
 
@@ -1041,6 +1051,10 @@ class WiredController:
                 "firmware": release_label(entry.get("release_number")),
                 "init_route": init_route,
                 "winusb_error": native_init_error,
+                "controller_audio": [
+                    f"{flow}:{'enabled' if enabled else 'disabled'}"
+                    for flow, _endpoint, enabled in controller_audio_endpoints()
+                ],
                 **summary,
             }
             if first_time:
@@ -1077,7 +1091,26 @@ class WiredController:
                 initialize_usb_reports(
                     should_run=lambda: self._generation_is_current(generation)
                 )
+            # A newly plugged controller's sound endpoints can appear after
+            # its HID interface; check again once they have settled.
+            if self._generation_is_current(generation):
+                self._ensure_controller_audio_disabled()
         threading.Thread(target=worker, daemon=True, name="WiredUsbReinit").start()
+
+    def _ensure_controller_audio_disabled(self):
+        """Disable the controller's own headphone and microphone endpoints.
+
+        Verified on hardware: sound played through the controller while
+        rumble is written makes it refuse rumble until it is replugged.
+        """
+        disabled, error = disable_controller_audio()
+        language = current_language()
+        if disabled:
+            print(audio_disabled_notice(language))
+        elif error and not self._audio_disable_failure_reported:
+            self._audio_disable_failure_reported = True
+            print(audio_disable_failed_notice(error, language))
+        return disabled
 
     def _generation_is_current(self, generation):
         return bool(self.running and generation == self._connection_generation)
@@ -1677,25 +1710,24 @@ class WiredController:
                 f"Error reported by Windows: {self._last_rumble_write_error}",
             ))
         language = current_language()
-        hints = []
+        # The usual cause, verified on hardware: sound playing through the
+        # controller's headphone endpoint. Disable it now so a replug sticks.
+        self._ensure_controller_audio_disabled()
+        hints = [tr(
+            "最常見的原因是聲音經由手把的耳機孔播放：手把同時播放聲音與震動時會出錯，"
+            "之後一直拒收震動。S2P 會自動停用手把的耳機與麥克風，"
+            "請拔插手把 USB 線一次即可恢復。",
+            "The usual cause is sound playing through the controller's headphone "
+            "jack: the controller fails while playing sound and rumbling at once, "
+            "then keeps refusing rumble. S2P disables the controller's headphone "
+            "and microphone; unplug and replug the controller's USB cable once to "
+            "recover.",
+        )]
         message = conflict_warning(detect_conflicting_programs(), language)
         if message is not None:
             hints.append(message.rstrip())
         if self.physical_hidden is False:
             hints.append(hidhide_warning(language))
-        # Seen on real hardware: once Steam has set up the controller (for
-        # example when it starts after this connector), the controller keeps
-        # refusing rumble even after Steam exits, until the cable is replugged.
-        hints.append(tr(
-            "若震動一直無法恢復：請完全結束 Steam（包括系統匣圖示）與其他手把程式，"
-            "再拔插手把 USB 線一次。S2P 連線後才開啟的 Steam 會讓手把拒收震動，"
-            "關閉 Steam 後仍需拔插才會恢復。",
-            "If rumble does not come back: fully exit Steam (including its tray "
-            "icon) and other controller programs, then unplug and replug the "
-            "controller's USB cable. If Steam starts after this connector, the "
-            "controller refuses rumble until it is replugged, even after Steam "
-            "exits.",
-        ))
         for hint in hints:
             print(hint)
 

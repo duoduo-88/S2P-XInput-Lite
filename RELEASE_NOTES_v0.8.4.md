@@ -34,7 +34,8 @@ Flash bundled firmware** to update it.
 - Fixed a late ESP32 keyboard/mouse status reply being taken as the answer to the next question.
 - A tool that only has the hardware or keyboard/mouse permission is no longer reported as having no permission, and the Extensions window names a refused hardware permission instead of showing `?`.
 - The Extensions window's Permissions column is now wide enough for all four permissions, so English names are no longer cut off.
-- **Wired rumble no longer drops the connection when the controller refuses it.** A rumble write that times out after 1000 ms now pauses rumble for a few seconds instead of reopening the connection, so the gyro is not recalibrated over and over. The connector explains the likely cause: another program, such as the game, Steam, or a controller tool, also controlling the physical controller. At startup it also lists such running programs and warns when HidHide does not hide the physical controller. If Steam starts after the connector has connected, the controller keeps refusing rumble even after Steam exits; the message now says to fully exit Steam and replug the USB cable. See [USB rumble times out](manual/USER_GUIDE.md#rumble-write-timeout).
+- **Fixed wired rumble stopping until the controller was replugged.** Over USB the controller is also a sound device, and Windows often makes it the default playback device. Sound playing through it while it rumbles makes the controller refuse every rumble report until the cable is replugged. The connector now disables the controller's headphone and microphone in Windows Sound settings each time it connects. See [USB rumble times out](manual/USER_GUIDE.md#rumble-write-timeout).
+- **Wired rumble no longer drops the connection when the controller refuses it.** A rumble write that times out after 1000 ms now pauses rumble for a few seconds instead of reopening the connection, so the gyro is not recalibrated over and over. The connector explains the likely causes. At startup it also lists programs that may also control the physical controller, such as Steam or a controller tool, and warns when HidHide does not hide the physical controller. See [USB rumble times out](manual/USER_GUIDE.md#rumble-write-timeout).
 - Fixed the **Racing** profile having no steering: gyro tilt steering is now on **C** (Toggle). Profiles created by an earlier version are not changed; set **Gyro Map > Activation** to **Toggle** with **C** yourself.
 - The User Guide now explains each bundled profile: what it is for and why it is set up that way. See [Bundled profiles](manual/USER_GUIDE.md#bundled-profiles).
 
@@ -68,6 +69,7 @@ v0.8.4 隨附新的 ESP32-S3 韌體 S2P-FW `1.0.10`，為橋接模式加入 USB 
 - 修正 ESP32 鍵鼠狀態的延遲回覆被當成下一個查詢的答案。
 - 只有實體鍵鼠或送出鍵鼠權限的工具，不再被誤判為沒有任何權限；被拒絕的實體鍵鼠權限在「擴充工具」視窗會顯示名稱，不再顯示 `?`。
 - 「擴充工具」視窗的權限欄寬度足以列出全部四項權限，英文名稱不再被截斷。
-- **有線震動被手把拒收時不再斷線重連**：震動寫入逾時（1000 ms）後會暫停震動幾秒，不再重開連線，陀螺儀也不會一直重新校正。連接程式會說明可能原因：遊戲、Steam 或其他手把工具也在控制同一支實體手把。啟動時也會列出這類正在執行的程式，並在 HidHide 沒有隱藏實體手把時提醒。若 Steam 在連接程式連線後才開啟，即使結束 Steam，手把仍會一直拒收震動；提示會說明要完全結束 Steam 並拔插 USB 線。詳見[USB 震動寫入逾時](manual/USER_GUIDE_zh-TW.md#rumble-write-timeout)。
+- **修正有線震動停止、要拔插手把才恢復**：用 USB 連接時，手把同時也是音效裝置，Windows 常把它設成預設播放裝置。手把震動時同時經由它播放聲音，手把就會一直拒收震動，直到拔插 USB 線。連接程式現在每次連上手把時，都會在 Windows 音效設定停用手把的耳機與麥克風。詳見[USB 震動寫入逾時](manual/USER_GUIDE_zh-TW.md#rumble-write-timeout)。
+- **有線震動被手把拒收時不再斷線重連**：震動寫入逾時（1000 ms）後會暫停震動幾秒，不再重開連線，陀螺儀也不會一直重新校正。連接程式會說明可能原因。啟動時也會列出可能同時控制實體手把的程式（例如 Steam 或其他手把工具），並在 HidHide 沒有隱藏實體手把時提醒。詳見[USB 震動寫入逾時](manual/USER_GUIDE_zh-TW.md#rumble-write-timeout)。
 - 修正 **Racing**（賽車）方案沒有轉向：陀螺儀傾斜方向盤改為按 **C** 切換（Toggle）。舊版建立的方案不會被修改，請自行把 **Gyro Map → Activation** 改成 **Toggle**，按鍵設為 **C**。
 - 使用手冊新增各內建方案的說明，包括適合的情境與這樣設計的原因，詳見[內建方案](manual/USER_GUIDE_zh-TW.md#bundled-profiles)。

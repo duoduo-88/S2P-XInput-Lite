@@ -1,9 +1,8 @@
 """Detect running programs that may also open the physical controller.
 
 Steam Input, controller remappers and emulators with SDL HIDAPI support can
-open the same Switch 2 Pro Controller HID interface and send their own output
-reports. When that happens the controller may stop accepting this program's
-rumble reports. HidHide is intentionally absent: this program uses it to hide
+open the same Switch 2 Pro Controller HID interface and read or drive it
+alongside this program, which shows up as doubled or odd input. HidHide is intentionally absent: this program uses it to hide
 the physical controller from those tools.
 """
 
@@ -141,13 +140,13 @@ def conflict_warning(programs, language="zh"):
     if language == "en":
         return (
             f"Programs that may also control the controller are running: {names}. "
-            "If rumble stalls or the controller reconnects, turn off Steam Input "
-            "(Switch controller support) for it, or fully exit these programs "
-            "and reconnect the controller.\n"
+            "If buttons act twice or the controller behaves oddly, turn off "
+            "their controller support (such as Steam Input), or fully exit "
+            "these programs and reconnect the controller.\n"
         )
     return (
         f"偵測到可能同時控制手把的程式：{names}。"
-        "若出現震動壅塞或斷線重連，請關閉其 Steam 輸入（Switch 手把支援），"
+        "若出現重複輸入或手把異常，請關閉這些程式的手把支援（例如 Steam 輸入），"
         "或完全結束這些程式後重新插拔手把。\n"
     )
 
