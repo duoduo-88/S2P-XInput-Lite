@@ -96,7 +96,9 @@ use **Import Settings** to bring over your profiles, layers, and calibration.
   frequencies with the tone of the sound, and **Voice Cut** keeps film dialogue
   from rumbling while impacts still come through.
 - **Motor Emulation** makes game rumble behave like a classic motor: light rumble
-  feels grainier and strong rumble stays smooth.
+  feels grainier and strong rumble stays smooth, with the motor's spin inertia.
+  **Freq Range** sets how far the frequencies may move, always within the
+  190–350 Hz the controller handles well, with LF kept at least 100 Hz below HF.
   [Rumble guide](manual/USER_GUIDE.md#rumble-game)
 
 **Profiles**

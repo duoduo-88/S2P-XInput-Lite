@@ -159,7 +159,7 @@ The main window has four areas:
 
 | Button | Purpose |
 |---|---|
-| **Profile** | Choose the profile to edit or apply. Right-click the selector to rename or delete a profile. |
+| **Profile** | Choose the profile to edit or apply. Right-click the selector, or a profile in its open list, to rename or delete a profile. |
 | **Save/Apply** | Save the current profile and apply it to the connection immediately. |
 | **Save New** | Create a new profile from the values on screen. |
 | **Import Profile** | Import an external `.ini` profile. |
@@ -851,7 +851,7 @@ The **Rumble** section at the lower left of the main window:
 | **LF Curve / HF Curve** | Response curve from small to large signals. |
 | **HF → LF Mix** | Blends part of the high-frequency path into low frequency. |
 | **LF → HF Mix** | Blends part of the low-frequency path into high frequency. |
-| **LF Frequency / HF Frequency** | The two vibration frequency commands. |
+| **LF Frequency / HF Frequency** | The two vibration frequency commands. Keep them at least 100 Hz apart (the default is 215 / 320 Hz); closer, they beat against each other and feel grainy. |
 | **Max Amp** | Caps the final amplitude. Range `0–1023`, default `500`. |
 
 Testing with several bridge programs and controllers showed that higher
@@ -884,8 +884,21 @@ feedback while reducing the chance of noise.
 Under **Final Output**, **Tail** and **Decay ms** control the rumble's tail
 and fade. **Motor Emulation** emulates classic Xbox motors: stronger game
 rumble gets a higher frequency, while medium rumble keeps the configured
-frequency. It affects game rumble only; `0.00` is off and standalone mode
-ignores it. **Reset Defaults** restores this tab.
+frequency. Like a real motor it has spin inertia: short rumble starts lower
+and climbs, and the frequency glides down after it stops, while strength still
+responds instantly. It affects game rumble only; `0.00` is off and standalone
+mode ignores it.
+
+**Freq Range** sets how far **Motor Emulation** and **Freq** may move the
+frequencies away from LF/HF Frequency, from `0.10` to `0.30` octaves (`0.20` is
+about ±15%). Suggested: `0.15` for competitive shooters, `0.20` for general
+use, `0.25` for action games, and `0.30` for movies, music and racing. Whatever
+the settings, frequencies stay within 190–350 Hz: below 190 Hz rumble suddenly
+weakens and turns grainy, and above 350 Hz it feels odd and becomes audible.
+Near those limits the frequency slows down instead of sticking there, and LF
+stays at least 100 Hz below HF so the two do not beat against each other.
+
+**Reset Defaults** restores this tab.
 
 <a name="audio-rumble"></a>
 
@@ -899,7 +912,7 @@ ignores it. **Reset Defaults** restores this tab.
 |---|---|---|
 | **Lvl** | Overall sensitivity of audio-to-rumble. | Raise it if rumble is weak; lower it if sounds start too strong. |
 | **Detail** | Makes quieter sounds easier to feel (audio rumble only). `0.00` is off. | Raise it (start around 0.10) to feel more small detail; maximum strength stays the same and background sound near the gate is not amplified. Lower it if rumble feels busy. |
-| **Freq** | Lets the HD Rumble frequencies follow the tone of the sound (audio rumble only). `0.00` is off. | Raise it (try 0.50–1.00) for more textured variation. Deeper sounds lower the frequency and brighter sounds raise it, within about LF 160–260 and HF 280–350. |
+| **Freq** | Lets the HD Rumble frequencies follow the tone of the sound (audio rumble only). `0.00` is off. | Raise it (try 0.50–0.80) for more textured variation. Sharp hits raise the frequency and fading or quieter sounds lower it; deeper sounds lower it and brighter sounds raise it. **Freq Range** sets how far it can move, always within 190–350 Hz. |
 | **Gate** | Noise threshold. | Raise it if quiet scenes still rumble; lower it if only loud sounds react. |
 | **Atk** | Attack speed. | Lower values respond faster. |
 | **Rel.** | Release time after a sound ends. | Higher values give a longer tail. |
