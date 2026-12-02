@@ -91,6 +91,9 @@ def usb_startup_commands():
     )
 _native_winusb_warned = False
 _native_winusb_last_error = "not attempted"
+# The same result per thread: the delayed re-init worker can call
+# initialize_usb_reports() while a new connection reads its own result.
+_winusb_thread_state = threading.local()
 
 
 def tr(zh, en):
@@ -321,7 +324,7 @@ def _write_commands_native_winusb(commands):
     for guid in _pro2_winusb_interface_guids():
         paths.extend(_winusb_device_paths(guid))
     if not paths:
-        _native_winusb_last_error = "no WinUSB interface path"
+        _native_winusb_last_error = _winusb_thread_state.last_error = "no WinUSB interface path"
         return False
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -389,7 +392,7 @@ def _write_commands_native_winusb(commands):
             None, open_existing, normal | overlapped, None,
         )
         if file_handle == invalid_handle:
-            _native_winusb_last_error = (
+            _native_winusb_last_error = _winusb_thread_state.last_error = (
                 f"CreateFileW failed: {ctypes.get_last_error()}"
             )
             continue
@@ -422,10 +425,10 @@ def _write_commands_native_winusb(commands):
                         ctypes.get_last_error(), "WinUsb_WritePipe failed"
                     )
                 time.sleep(0.02)
-            _native_winusb_last_error = "success"
+            _native_winusb_last_error = _winusb_thread_state.last_error = "success"
             return True
         except Exception as exc:
-            _native_winusb_last_error = repr(exc)
+            _native_winusb_last_error = _winusb_thread_state.last_error = repr(exc)
             if not _native_winusb_warned:
                 _native_winusb_warned = True
                 print(tr(
@@ -442,11 +445,29 @@ def _write_commands_native_winusb(commands):
     return False
 
 
-def initialize_usb_reports():
-    """Best-effort interface-1 startup needed for full 0x05 motion reports."""
+def initialize_usb_reports(details=None):
+    """Best-effort interface-1 startup needed for full 0x05 motion reports.
+
+    ``details`` (a dict) receives ``route`` ("WinUSB", "libusb" or None) and
+    ``winusb_error`` for this call only, unaffected by other threads.
+    """
     commands = usb_startup_commands()
+    _winusb_thread_state.last_error = "not attempted"
     if _write_commands_native_winusb(commands):
+        if details is not None:
+            details["route"] = "WinUSB"
+            details["winusb_error"] = _winusb_thread_state.last_error
         return True
+    if details is not None:
+        details["route"] = None
+        details["winusb_error"] = _winusb_thread_state.last_error
+    libusb_ok = _initialize_usb_reports_libusb(commands)
+    if libusb_ok and details is not None:
+        details["route"] = "libusb"
+    return libusb_ok
+
+
+def _initialize_usb_reports_libusb(commands):
     usb_core, usb_util, backend = _pyusb_backend()
     if usb_core is None:
         return False
@@ -619,6 +640,7 @@ class WiredController:
         self._rumble_zero_latencies_ms = deque(maxlen=128)
         self._last_rumble_warning = 0.0
         self._rumble_paused_until = 0.0
+        self._rumble_paused_generation = None
         self._rumble_timeout_streak = 0
         self._last_rumble_timeout_notice = 0.0
         # Set by the connector from HidHide status: True when games cannot see
@@ -861,14 +883,10 @@ class WiredController:
         self.full_report = bool(probe and probe[0] == REPORT_ID_COMMON)
         # Always enable the complete motion feature mask, including the
         # magnetometer used by 9-axis orientation.
-        initialized = initialize_usb_reports()
-        if _native_winusb_last_error == "success":
-            init_route = "WinUSB"
-        elif initialized:
-            init_route = "libusb"
-        else:
-            init_route = None
-        native_init_error = _native_winusb_last_error
+        init_details = {}
+        initialized = initialize_usb_reports(init_details)
+        init_route = init_details.get("route")
+        native_init_error = init_details.get("winusb_error")
         if not initialized:
             initialized = self._send_startup_reports_hid(device)
             if initialized:
@@ -1367,8 +1385,13 @@ class WiredController:
                 # After a write timeout the controller is not accepting output
                 # reports. Hold the latest state (newer submissions still
                 # replace it) and retry once the pause ends; input is unaffected.
+                # The pause belongs to the connection that timed out; a
+                # reconnect must not inherit it.
                 paused_for = self._rumble_paused_until - time.perf_counter()
-                if paused_for > 0.0:
+                if (
+                    paused_for > 0.0
+                    and self._rumble_paused_generation == generation
+                ):
                     time.sleep(min(paused_for, 0.02))
                     continue
 
@@ -1545,7 +1568,23 @@ class WiredController:
                     with self._rumble_lock:
                         self._rumble_send_failures += 1
                         self._rumble_write_timeouts += 1
-                    self._handle_rumble_write_timeout(finished, elapsed)
+                        # A refused stop frame would leave the motors running
+                        # with nothing left to send; keep it for the retry
+                        # unless a newer state has already replaced it.
+                        if is_zero and self._rumble_slot is None:
+                            self._rumble_slot = (
+                                data,
+                                submitted_at,
+                                pending_since,
+                                True,
+                                True,
+                                generation,
+                            )
+                    if is_zero:
+                        inactive = max(0, inactive - 1)
+                    self._handle_rumble_write_timeout(
+                        finished, elapsed, generation
+                    )
                     continue
                 # Pace write *starts*. A slow HID call already consumes the
                 # interval; waiting again from its completion would double the
@@ -1582,7 +1621,7 @@ class WiredController:
                 except Exception:
                     pass
 
-    def _handle_rumble_write_timeout(self, finished, elapsed):
+    def _handle_rumble_write_timeout(self, finished, elapsed, generation=None):
         """Pause rumble after a refused write and explain the likely cause."""
         self._rumble_timeout_streak += 1
         exponent = min(self._rumble_timeout_streak - 1, 5)
@@ -1590,6 +1629,7 @@ class WiredController:
             RUMBLE_TIMEOUT_PAUSE_MAX_S,
             RUMBLE_TIMEOUT_PAUSE_S * (2 ** exponent),
         )
+        self._rumble_paused_generation = generation
         self._rumble_paused_until = finished + pause
         now = time.monotonic()
         if (

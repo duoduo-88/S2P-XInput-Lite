@@ -201,6 +201,48 @@ class WiredRumbleTimeoutTests(unittest.TestCase):
         self.assertTrue(any("Steam" in line for line in printed))
         self.assertTrue(any("HidHide" in line for line in printed))
 
+    def test_refused_stop_frame_is_retried_after_the_pause(self):
+        clock = _Clock()
+        device = _RefusingHid(clock, write_seconds=1.0)
+        controller = self._controller(device)
+        with (
+            patch("wired_controller.time.perf_counter", side_effect=clock.perf_counter),
+            patch("wired_controller.time.sleep", side_effect=clock.sleep),
+            patch("wired_controller.print"),
+            patch("wired_controller.detect_conflicting_programs", return_value=[]),
+        ):
+            controller._start_rumble_thread()
+            try:
+                device.write_event.clear()
+                self.assertTrue(controller.send_pro_rumble(80, 0, 160, 0))
+                self.assertTrue(device.write_event.wait(2.0))
+                # No new submission: the refused zero must be written again.
+                device.write_event.clear()
+                self.assertTrue(device.write_event.wait(2.0))
+            finally:
+                self._stop(controller)
+
+        self.assertGreaterEqual(len(device.started), 2)
+        self.assertGreaterEqual(
+            device.started[1] - (device.started[0] + 1.0), 2.0 - 1e-6
+        )
+
+    def test_pause_from_an_old_connection_does_not_block_a_new_one(self):
+        device = _RefusingHid(_Clock(), write_seconds=0.0)
+        device.write = lambda report: (
+            device.started.append(0.0), device.write_event.set(), len(report)
+        )[-1]
+        controller = self._controller(device)
+        controller._rumble_paused_generation = controller._connection_generation
+        controller._rumble_paused_until = float("inf")
+        controller._connection_generation += 1
+        controller._start_rumble_thread()
+        try:
+            self.assertTrue(controller.send_pro_rumble(80, 800, 160, 800))
+            self.assertTrue(device.write_event.wait(2.0))
+        finally:
+            self._stop(controller)
+
     def test_fast_write_failures_still_request_reconnect(self):
         clock = _Clock()
         device = _RefusingHid(clock, write_seconds=0.001)
