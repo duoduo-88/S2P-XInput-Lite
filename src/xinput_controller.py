@@ -147,8 +147,8 @@ FREQUENCY_CEILING = 350
 # Frequency Range: how many octaves a full tilt may move from the configured
 # frequency.  Frequency Follow (audio) or Motor Emulation (game) then scales
 # how much of that range is used.
-FREQUENCY_RANGE_LIMITS = (0.10, 0.50)
-DEFAULT_FREQUENCY_RANGE = 0.25
+FREQUENCY_RANGE_LIMITS = (0.10, 0.30)
+DEFAULT_FREQUENCY_RANGE = 0.20
 
 
 def _followed_frequency(
@@ -156,7 +156,10 @@ def _followed_frequency(
 ):
     """Shift ``base`` by follow * tilt * range octaves within the hard limits.
 
-    A configured base outside the limits is kept, never pulled into them.
+    Near a limit the shift slows down instead of stopping dead at it (see
+    ``_soft_limit``), so a wide range keeps moving rather than sitting on
+    190 or 350 Hz.  A configured base outside the limits is kept, never
+    pulled into them.
     """
     base = int(base)
     follow = max(0.0, min(1.0, float(follow)))
@@ -166,8 +169,25 @@ def _followed_frequency(
         return base
     low = min(FREQUENCY_FLOOR, base)
     high = max(FREQUENCY_CEILING, base)
-    shifted = base * 2.0 ** (follow * range_octaves * tilt)
+    shift = follow * range_octaves * tilt
+    if shift > 0.0:
+        shift = _soft_limit(shift, math.log2(high / base))
+    else:
+        shift = -_soft_limit(-shift, math.log2(base / low))
+    shifted = base * 2.0 ** shift
     return int(round(max(low, min(high, shifted))))
+
+
+def _soft_limit(shift, headroom):
+    """Ease a non-negative octave shift into ``headroom`` octaves.
+
+    Small shifts pass almost unchanged; larger ones approach the headroom
+    ever more slowly and never pass it, unlike a hard clamp, which leaves
+    everything beyond it flat.
+    """
+    if headroom <= 0.0:
+        return 0.0
+    return headroom * math.tanh(shift / headroom)
 
 
 # LF and HF closer than this beat against each other, which the hand feels
@@ -179,18 +199,22 @@ FREQUENCY_MIN_GAP = 100
 def _separate_channels(lf, hf, lf_base, hf_base):
     """Keep LF at least FREQUENCY_MIN_GAP below HF.
 
-    A pair that drifts closer is pushed apart evenly around its midpoint,
-    staying within the limits.  A configuration that puts LF above HF is
-    left as the user set it.
+    The gap is fixed rather than scaled by amplitude: any smaller gap is a
+    beat the hand feels once both channels carry some rumble, and a gap that
+    grew with the weaker channel passed slowly through exactly those grainy
+    gaps.  A pair that drifts closer is pushed apart evenly around its
+    midpoint, staying within the limits.  Never wider than the configured
+    LF/HF frequencies are apart, and none when they put LF above HF.
     """
     lf, hf = int(lf), int(hf)
-    if lf_base >= hf_base or hf - lf >= FREQUENCY_MIN_GAP:
+    gap = min(FREQUENCY_MIN_GAP, int(hf_base) - int(lf_base))
+    if gap <= 0 or hf - lf >= gap:
         return lf, hf
     low = min(FREQUENCY_FLOOR, int(lf_base))
     high = max(FREQUENCY_CEILING, int(hf_base), hf)
-    lf = int(math.floor((lf + hf - FREQUENCY_MIN_GAP) / 2.0))
-    lf = max(low, min(high - FREQUENCY_MIN_GAP, lf))
-    return lf, lf + FREQUENCY_MIN_GAP
+    lf = int(math.floor((lf + hf - gap) / 2.0))
+    lf = max(low, min(high - gap, lf))
+    return lf, lf + gap
 
 
 # Rumble gets stronger as the frequency rises on this controller, and weaker
@@ -1411,15 +1435,13 @@ class XInputController:
         range_octaves = getattr(
             self, "frequency_range", DEFAULT_FREQUENCY_RANGE
         )
-        frequencies = _separate_channels(
+        frequencies = (
             _followed_frequency(
                 self.lf_frequency, lf_tilt, follow, range_octaves
             ),
             _followed_frequency(
                 self.hf_frequency, hf_tilt, follow, range_octaves
             ),
-            self.lf_frequency,
-            self.hf_frequency,
         )
         lf_input = max(0.0, min(1.0, lf_level))
         hf_input = max(0.0, min(1.0, hf_level))
@@ -1501,9 +1523,6 @@ class XInputController:
         # Game-originated updates use the 7.5 ms priority path. Audio-only
         # changes remain at 16.6 ms. A true mixed zero is also prioritized.
         effective_force_zero = bool(force_zero and lf_amp <= 0 and hf_amp <= 0)
-        frequencies = _separate_channels(
-            *frequencies, self.lf_frequency, self.hf_frequency
-        )
         self._queue_rumble(
             lf_amp,
             hf_amp,
@@ -1665,9 +1684,7 @@ class XInputController:
                 (self.lf_frequency, self.hf_frequency),
             )
         )
-        return _separate_channels(
-            lf_frequency, hf_frequency, self.lf_frequency, self.hf_frequency
-        )
+        return lf_frequency, hf_frequency
 
     def _rumble_dispatch_loop_impl(self):
         """Send rumble and continue any configured final-output tail."""
@@ -1732,12 +1749,16 @@ class XInputController:
                 (state[0], state[2])
                 if rotor_frequencies is None else rotor_frequencies
             )
-            output_state = (
+            lf_output = max(0, min(self.max_amplitude, int(round(tail_lf))))
+            hf_output = max(0, min(self.max_amplitude, int(round(tail_hf))))
+            # One place for every mode: game, audio, mix and rotor.
+            lf_frequency, hf_frequency = _separate_channels(
                 lf_frequency,
-                max(0, min(self.max_amplitude, int(round(tail_lf)))),
                 hf_frequency,
-                max(0, min(self.max_amplitude, int(round(tail_hf)))),
+                getattr(self, "lf_frequency", state[0]),
+                getattr(self, "hf_frequency", state[2]),
             )
+            output_state = (lf_frequency, lf_output, hf_frequency, hf_output)
             try:
                 if supports_priority:
                     sender(

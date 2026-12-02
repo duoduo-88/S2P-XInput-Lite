@@ -3294,7 +3294,7 @@ class ConfigGUI:
         )
         self.audio_haptics_freq_range_var = tk.StringVar(
             value=self.config.get(
-                "audio_haptics", "freq_range", fallback="0.25"
+                "audio_haptics", "freq_range", fallback="0.20"
             )
         )
 
