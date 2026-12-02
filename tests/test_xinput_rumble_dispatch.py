@@ -12,8 +12,10 @@ from xinput_controller import (
     HF_FOLLOW_RANGE,
     LF_FOLLOW_RANGE,
     XInputController,
+    _advance_rotor,
     _blend_frequency,
     _followed_frequency,
+    _frequency_compensation,
     _motor_frequency,
 )
 
@@ -82,28 +84,52 @@ class XInputRumbleDispatchTests(unittest.TestCase):
         self.assertMix(0.2, (0, 0), (500, 500), (100, 100))
         self.assertMix(1.0, (0, 0), (500, 500), (500, 500))
 
-    def test_followed_frequency_is_off_at_zero_and_octave_scaled(self):
+    def test_followed_frequency_is_off_at_zero_and_reaches_range_edges(self):
         self.assertEqual(_followed_frequency(215, 1.0, 0.0, LF_FOLLOW_RANGE), 215)
         self.assertEqual(_followed_frequency(215, 0.0, 1.0, LF_FOLLOW_RANGE), 215)
-        self.assertEqual(
-            _followed_frequency(215, 1.0, 1.0, LF_FOLLOW_RANGE),
-            round(215 * 2 ** 0.25),
-        )
-        self.assertEqual(
-            _followed_frequency(215, -1.0, 1.0, LF_FOLLOW_RANGE),
-            round(215 * 2 ** -0.25),
-        )
+        self.assertEqual(_followed_frequency(215, 1.0, 1.0, LF_FOLLOW_RANGE), 260)
+        self.assertEqual(_followed_frequency(215, -1.0, 1.0, LF_FOLLOW_RANGE), 160)
+        # Half follow goes half way on a log scale.
         self.assertEqual(
             _followed_frequency(215, 1.0, 0.5, LF_FOLLOW_RANGE),
-            round(215 * 2 ** 0.125),
+            round(215 * (260 / 215) ** 0.5),
+        )
+        self.assertEqual(
+            _followed_frequency(215, -0.5, 1.0, LF_FOLLOW_RANGE),
+            round(215 * (160 / 215) ** 0.5),
         )
 
     def test_followed_frequency_stays_in_the_safe_range(self):
-        self.assertEqual(_followed_frequency(320, 1.0, 1.0, HF_FOLLOW_RANGE), 350)
-        self.assertEqual(_followed_frequency(170, -1.0, 1.0, LF_FOLLOW_RANGE), 160)
-        # A user base outside the range is kept, never pulled into it.
+        for tilt in (-1.0, -0.4, 0.3, 1.0):
+            for follow in (0.2, 0.6, 1.0):
+                lf = _followed_frequency(215, tilt, follow, LF_FOLLOW_RANGE)
+                hf = _followed_frequency(320, tilt, follow, HF_FOLLOW_RANGE)
+                self.assertTrue(160 <= lf <= 260, (tilt, follow, lf))
+                self.assertTrue(280 <= hf <= 350, (tilt, follow, hf))
+        # A user base outside the range is kept, never pulled into it, and a
+        # move toward the far edge is capped at half an octave.
         self.assertEqual(_followed_frequency(400, 1.0, 1.0, HF_FOLLOW_RANGE), 400)
-        self.assertEqual(_followed_frequency(400, -1.0, 1.0, HF_FOLLOW_RANGE), 336)
+        self.assertEqual(
+            _followed_frequency(400, -1.0, 1.0, HF_FOLLOW_RANGE),
+            round(400 * 2 ** -0.5),
+        )
+
+    def test_audio_amplitude_is_compensated_away_from_base_frequency(self):
+        self.assertEqual(_frequency_compensation(215, 215), 1.0)
+        down = _frequency_compensation(160, 215)
+        up = _frequency_compensation(260, 215)
+        self.assertGreater(down, up)
+        self.assertGreater(up, 1.0)
+        self.assertLess(down, 1.25)
+        controller, queued = self._audio_controller("AUDIO", 1.0)
+        controller.set_audio_rumble(0.5, 0.5, 0.0, 0.0)
+        centred = queued[-1][:2]
+        controller.set_audio_rumble(0.5, 0.5, -1.0, -1.0)
+        moved = queued[-1][:2]
+        self.assertGreater(moved[0], centred[0])
+        self.assertGreater(moved[1], centred[1])
+        controller.set_audio_rumble(1.0, 1.0, -1.0, -1.0)
+        self.assertEqual(queued[-1][:2], (1000, 1000))
 
     def test_blend_frequency_follows_the_stronger_source(self):
         self.assertEqual(_blend_frequency(215, 255, 0, 0), 215)
@@ -140,7 +166,7 @@ class XInputRumbleDispatchTests(unittest.TestCase):
     def test_audio_mode_sends_followed_frequencies(self):
         controller, queued = self._audio_controller("AUDIO", 1.0)
         controller.set_audio_rumble(0.5, 0.5, -1.0, 1.0)
-        self.assertEqual(queued[-1][2], (round(215 * 2 ** -0.25), 350))
+        self.assertEqual(queued[-1][2], (160, 350))
 
     def test_follow_off_keeps_configured_frequencies(self):
         controller, queued = self._audio_controller("AUDIO", 0.0)
@@ -156,13 +182,10 @@ class XInputRumbleDispatchTests(unittest.TestCase):
 
     def test_motor_frequency_rises_with_drive_and_keeps_half_drive(self):
         self.assertEqual(_motor_frequency(215, 0.5, 1.0, LF_FOLLOW_RANGE), 215)
-        self.assertEqual(
-            _motor_frequency(215, 1.0, 1.0, LF_FOLLOW_RANGE),
-            round(215 * 2 ** 0.25),
-        )
+        self.assertEqual(_motor_frequency(215, 1.0, 1.0, LF_FOLLOW_RANGE), 260)
         self.assertEqual(
             _motor_frequency(215, 0.1, 1.0, LF_FOLLOW_RANGE),
-            round(215 * 2 ** (0.25 * -0.8)),
+            round(215 * (160 / 215) ** 0.8),
         )
         self.assertEqual(_motor_frequency(215, 1.0, 0.0, LF_FOLLOW_RANGE), 215)
         self.assertEqual(_motor_frequency(215, 0.0, 1.0, LF_FOLLOW_RANGE), 215)
@@ -184,10 +207,81 @@ class XInputRumbleDispatchTests(unittest.TestCase):
         controller, queued = self._audio_controller("GAME", 0.0)
         controller.motor_emulation = 1.0
         self._game_callback(controller, 255, 255)
-        self.assertEqual(queued[-1][2], (round(215 * 2 ** 0.25), 350))
+        self.assertEqual(queued[-1][2], (260, 350))
         self._game_callback(controller, 128, 128)
-        lf_half = round(215 * 2 ** (0.25 * (2 * 128 / 255 - 1)))
+        lf_half = round(215 * (260 / 215) ** (2 * 128 / 255 - 1))
         self.assertEqual(queued[-1][2][0], lf_half)
+
+    def test_rotor_spins_up_fast_and_coasts_down_slowly(self):
+        up = _advance_rotor(0.0, 1.0, 0.025, 0.050, 0.160)
+        down = _advance_rotor(1.0, 0.0, 0.025, 0.050, 0.160)
+        self.assertGreater(up, 0.0)
+        self.assertLess(up, 1.0)
+        self.assertGreater(down, 1.0 - up)
+        self.assertEqual(_advance_rotor(0.4, 0.4, 0.5, 0.05, 0.16), 0.4)
+        # Long gaps are bounded rather than trusted blindly.
+        self.assertAlmostEqual(_advance_rotor(0.0, 1.0, 60.0, 0.05, 0.16), 1.0)
+
+    def _rotor_controller(self):
+        controller, _queued = self._audio_controller("GAME", 0.0)
+        controller.motor_emulation = 1.0
+        return controller
+
+    @staticmethod
+    def _game_plan(lf_drive, hf_drive):
+        return ((lf_drive, 600, 215, 0), (hf_drive, 600, 320, 0))
+
+    def test_short_full_pulse_starts_low_and_sweeps_up(self):
+        controller = self._rotor_controller()
+        plan = self._game_plan(1.0, 1.0)
+        lowest = 160
+        highest = 260
+        first = controller._rotor_frequencies(plan, 10.0)
+        self.assertEqual(first[0], lowest)
+        sweep = [
+            controller._rotor_frequencies(plan, 10.0 + 0.015 * step)[0]
+            for step in range(1, 21)
+        ]
+        self.assertEqual(sweep, sorted(sweep))
+        self.assertLess(sweep[0], 215)
+        # 300 ms is six spin-up time constants: within a hertz of full speed.
+        self.assertGreaterEqual(sweep[-1], highest - 1)
+
+    def test_released_rotor_coasts_down_and_idle_gap_does_not_jump(self):
+        controller = self._rotor_controller()
+        full = self._game_plan(1.0, 1.0)
+        controller._rotor_frequencies(full, 0.0)
+        controller._rotor_frequencies(full, 1.0)
+        coasting = self._game_plan(0.0, 0.0)
+        controller._rotor_frequencies(coasting, 1.0)
+        after_release = controller._rotor_frequencies(coasting, 1.015)
+        self.assertGreater(after_release[0], 215)
+        # A new pulse after a long silence starts from rest, not full speed.
+        controller._rotor_frequencies(full, 30.0)
+        restart = controller._rotor_frequencies(full, 30.001)
+        self.assertLess(restart[0], 190)
+
+    def test_rotor_frequency_blends_with_audio_and_is_off_without_plan(self):
+        controller = self._rotor_controller()
+        self.assertIsNone(controller._rotor_frequencies(None, 0.0))
+        audio_only = ((1.0, 0, 250, 600), (1.0, 0, 340, 600))
+        self.assertEqual(
+            controller._rotor_frequencies(audio_only, 0.0), (250, 340)
+        )
+
+    def test_game_publish_carries_the_motor_plan(self):
+        controller, _queued = self._audio_controller("GAME", 0.0)
+        controller.motor_emulation = 1.0
+        plans = []
+        controller._queue_rumble = (
+            lambda lf, hf, **kwargs: plans.append(kwargs.get("motor_plan"))
+        )
+        self._game_callback(controller, 255, 0)
+        self.assertEqual(plans[-1][0][0], 1.0)
+        self.assertEqual(plans[-1][1][0], 0.0)
+        controller.motor_emulation = 0.0
+        self._game_callback(controller, 255, 0)
+        self.assertIsNone(plans[-1])
 
     def test_motor_emulation_off_keeps_game_frequencies_fixed(self):
         controller, queued = self._audio_controller("GAME", 0.0)
@@ -200,7 +294,7 @@ class XInputRumbleDispatchTests(unittest.TestCase):
         controller.motor_emulation = 1.0
         controller._audio_rumble = (0, 0)
         self._game_callback(controller, 255, 0)
-        self.assertEqual(queued[-1][2][0], round(215 * 2 ** 0.25))
+        self.assertEqual(queued[-1][2][0], 260)
 
     def test_mix_frequency_is_led_by_game_when_audio_is_silent(self):
         controller, queued = self._audio_controller("MIX", 1.0)

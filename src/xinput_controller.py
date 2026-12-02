@@ -138,28 +138,50 @@ def _soft_mix(first, second, maximum):
     return int(maximum * (1.0 - (1.0 - first) * (1.0 - second)))
 
 
-# At Frequency Follow (audio) or Motor Emulation (game) 1.00, a full -1..1
-# tilt moves the configured frequency by a quarter octave either way.
-# Results are then held inside ranges the
-# actuators render cleanly: below ~160 differences are hard to feel on some
-# controllers, and above ~350 HF turns buzzy or audibly resonant.  A
-# configured base frequency outside a range widens it rather than moving.
-FREQUENCY_FOLLOW_OCTAVES = 0.25
+# Frequencies the actuators render cleanly: below ~160 differences are hard
+# to feel on some controllers, and above ~350 HF turns buzzy or audibly
+# resonant.  These are fixed on purpose and not user settings.
 LF_FOLLOW_RANGE = (160, 260)
 HF_FOLLOW_RANGE = (280, 350)
+# At Frequency Follow (audio) or Motor Emulation (game) 1.00, a full -1..1
+# tilt reaches the edge of the safe range on that side.  A fixed octave step
+# (the old quarter octave) left most of the range unused: Follow 0.60 moved
+# LF only about +-10%, below the ~20-30% change a hand reliably notices.
+# A configured base outside a range widens it on that side, but no single
+# move exceeds this many octaves.
+FREQUENCY_FOLLOW_MAX_OCTAVES = 0.5
 
 
 def _followed_frequency(base, tilt, follow, safe_range):
-    """Shift ``base`` by a -1..1 spectral tilt on a log (octave) scale."""
+    """Move ``base`` toward a safe-range edge by a -1..1 tilt, log-scaled."""
     base = int(base)
     follow = max(0.0, min(1.0, float(follow)))
     tilt = max(-1.0, min(1.0, float(tilt)))
     if follow <= 0.0 or tilt == 0.0 or base <= 0:
         return base
-    low = min(safe_range[0], base)
-    high = max(safe_range[1], base)
-    shifted = base * 2.0 ** (follow * FREQUENCY_FOLLOW_OCTAVES * tilt)
-    return int(round(max(low, min(high, shifted))))
+    edge = max(safe_range[1], base) if tilt > 0 else min(safe_range[0], base)
+    edge = max(
+        base * 2.0 ** -FREQUENCY_FOLLOW_MAX_OCTAVES,
+        min(base * 2.0 ** FREQUENCY_FOLLOW_MAX_OCTAVES, edge),
+    )
+    return int(round(base * (edge / base) ** (follow * abs(tilt))))
+
+
+# An actuator is strongest near the frequency it was tuned for, so audio
+# rumble moved away from the configured frequency loses felt strength.
+# Without this, a faint sound would be lowered in frequency and then also
+# fade below what the hand can feel.  Audio rumble only: Motor Emulation
+# models a real motor, whose slow (low) spin is meant to be weaker.
+# Conservative on purpose: the full LF drop to 160 Hz adds about 21%.
+FREQUENCY_COMPENSATION_PER_OCTAVE = 0.5
+
+
+def _frequency_compensation(frequency, base):
+    """Return an amplitude gain >= 1 for a frequency moved away from base."""
+    if frequency <= 0 or base <= 0 or frequency == base:
+        return 1.0
+    octaves = abs(math.log2(float(frequency) / float(base)))
+    return 1.0 + FREQUENCY_COMPENSATION_PER_OCTAVE * octaves
 
 
 def _motor_frequency(base, intensity, emulation, safe_range):
@@ -168,12 +190,33 @@ def _motor_frequency(base, intensity, emulation, safe_range):
     ``intensity`` is the raw 0..1 XInput motor value, which stands in for
     motor voltage.  Half drive keeps the configured frequency, so tuned
     medium rumble feels unchanged; weaker drive lowers it and stronger
-    drive raises it by up to a quarter octave at Motor Emulation 1.00.
+    drive raises it, reaching the safe-range edges at Motor Emulation 1.00.
     """
     intensity = max(0.0, min(1.0, float(intensity)))
     if intensity <= 0.0:
         return int(base)
     return _followed_frequency(base, 2.0 * intensity - 1.0, emulation, safe_range)
+
+
+# Rotor inertia for Motor Emulation, as (LF, HF) seconds.  An ERM's buzz
+# pitch follows how fast its weight is really spinning, not the drive it was
+# just given: a short full-drive pulse never reaches full speed, and a
+# released motor coasts down with a falling pitch.  The large (LF) weight is
+# heavier than the small (HF) one.  Only the frequency carries this inertia;
+# amplitude still responds at once, so game rumble gains no latency.
+ROTOR_SPIN_UP_SECONDS = (0.050, 0.025)
+ROTOR_SPIN_DOWN_SECONDS = (0.160, 0.080)
+# Longer gaps than this are treated as a rotor that has fully settled.
+ROTOR_MAX_STEP_SECONDS = 1.0
+
+
+def _advance_rotor(speed, drive, delta_time, spin_up, spin_down):
+    """Move a 0..1 rotor speed toward ``drive`` with first-order inertia."""
+    drive = max(0.0, min(1.0, float(drive)))
+    speed = max(0.0, min(1.0, float(speed)))
+    delta_time = max(0.0, min(ROTOR_MAX_STEP_SECONDS, float(delta_time)))
+    seconds = spin_up if drive > speed else spin_down
+    return drive + (speed - drive) * math.exp(-delta_time / max(1e-6, seconds))
 
 
 def _blend_frequency(game_frequency, audio_frequency, game_amp, audio_amp):
@@ -721,6 +764,13 @@ class XInputController:
         self._audio_rumble = (0, 0)
         self._audio_frequency = (self.lf_frequency, self.hf_frequency)
         self._game_frequency = (self.lf_frequency, self.hf_frequency)
+        # Raw 0..1 XInput motor drive; the dispatcher spins virtual rotors
+        # toward it for Motor Emulation (see ROTOR_SPIN_UP_SECONDS).
+        self._game_drive = (0.0, 0.0)
+        self._rumble_motor_plan = None
+        self._rotor_speed = (0.0, 0.0)
+        self._rotor_drive = (0.0, 0.0)
+        self._rotor_time = None
         self._rumble_input = (0, 0)
         self._rumble_input_count = 0
         self._rumble_peak_input = (0, 0)
@@ -1282,6 +1332,7 @@ class XInputController:
 
         with self._rumble_condition:
             self._game_rumble = (0, 0)
+            self._game_drive = (0.0, 0.0)
             self._audio_rumble = (0, 0)
         self._queue_rumble(0, 0, force_zero=True)
 
@@ -1340,6 +1391,12 @@ class XInputController:
         lf_amp += int(raw_hf_amp * self.hf_to_lf_compensation)
         hf_amp = int(raw_hf_amp * self.hf_strength)
         hf_amp += int(raw_lf_amp * self.lf_to_hf_compensation)
+        lf_amp = int(lf_amp * _frequency_compensation(
+            frequencies[0], self.lf_frequency
+        ))
+        hf_amp = int(hf_amp * _frequency_compensation(
+            frequencies[1], self.hf_frequency
+        ))
         lf_amp = max(0, min(self.max_amplitude, lf_amp))
         hf_amp = max(0, min(self.max_amplitude, hf_amp))
         with self._rumble_condition:
@@ -1363,8 +1420,13 @@ class XInputController:
             game_frequencies = getattr(
                 self, "_game_frequency", base_frequencies
             )
+            game_drive = getattr(self, "_game_drive", (0.0, 0.0))
 
         frequencies = game_frequencies
+        # Per channel: (game drive, game amp, audio frequency, audio amp).
+        # The dispatcher turns the drive into a rotor speed and blends again.
+        motor_plan = None
+        emulating = getattr(self, "motor_emulation", 0.0) > 0.0
         if self.audio_haptics_mode == "AUDIO":
             lf_amp, hf_amp = audio_lf, audio_hf
             frequencies = audio_frequencies
@@ -1388,8 +1450,16 @@ class XInputController:
                     game_frequencies, audio_frequencies, game_part, audio_part
                 )
             )
+            if emulating:
+                motor_plan = tuple(zip(
+                    game_drive, game_part, audio_frequencies, audio_part
+                ))
         else:
             lf_amp, hf_amp = game_lf, game_hf
+            if emulating:
+                motor_plan = tuple(zip(
+                    game_drive, (game_lf, game_hf), base_frequencies, (0, 0)
+                ))
         # Game-originated updates use the 7.5 ms priority path. Audio-only
         # changes remain at 16.6 ms. A true mixed zero is also prioritized.
         effective_force_zero = bool(force_zero and lf_amp <= 0 and hf_amp <= 0)
@@ -1399,6 +1469,7 @@ class XInputController:
             force_zero=effective_force_zero,
             priority=bool(priority or effective_force_zero),
             frequencies=frequencies,
+            motor_plan=motor_plan,
         )
 
     def set_calibration(self, calibration):
@@ -1419,13 +1490,14 @@ class XInputController:
 
     def _queue_rumble(
         self, lf_amp, hf_amp, force_zero=False, priority=False,
-        frequencies=None,
+        frequencies=None, motor_plan=None,
     ):
         lf_frequency, hf_frequency = (
             (self.lf_frequency, self.hf_frequency)
             if frequencies is None else frequencies
         )
         with self._rumble_condition:
+            self._rumble_motor_plan = motor_plan
             self._rumble_state = (
                 int(lf_frequency),
                 int(lf_amp),
@@ -1500,6 +1572,57 @@ class XInputController:
         finally:
             self._end_rumble_timer_window()
 
+    def _rotor_frequencies(self, motor_plan, now):
+        """Advance the virtual rotors and return Motor Emulation frequencies.
+
+        Called only from the dispatcher thread, which owns the rotor state.
+        The active refresh keeps calling it every ~15 ms, so spin-up and a
+        coast-down under the final-output tail are rendered as a sweep.
+        Returns None when no game motor is being emulated.
+        """
+        last_time = getattr(self, "_rotor_time", None)
+        delta_time = 0.0 if last_time is None else now - last_time
+        self._rotor_time = now
+        # The elapsed interval ran under the drive in force before this
+        # update; a new drive only acts from now on.  Otherwise the first
+        # frame after an idle gap would jump straight to full speed.
+        speeds = tuple(
+            _advance_rotor(speed, drive, delta_time, spin_up, spin_down)
+            for speed, drive, spin_up, spin_down in zip(
+                getattr(self, "_rotor_speed", (0.0, 0.0)),
+                getattr(self, "_rotor_drive", (0.0, 0.0)),
+                ROTOR_SPIN_UP_SECONDS,
+                ROTOR_SPIN_DOWN_SECONDS,
+            )
+        )
+        self._rotor_speed = speeds
+        self._rotor_drive = (
+            (0.0, 0.0) if motor_plan is None
+            else (motor_plan[0][0], motor_plan[1][0])
+        )
+        if motor_plan is None:
+            return None
+        emulation = getattr(self, "motor_emulation", 0.0)
+        return tuple(
+            _blend_frequency(
+                # A rotor at rest is the slowest pitch, unlike a zero drive
+                # in _motor_frequency, which means "no motor" (no shift).
+                _followed_frequency(
+                    base, 2.0 * speed - 1.0, emulation, safe_range
+                ),
+                audio_frequency,
+                game_amp,
+                audio_amp,
+            )
+            for speed, (_drive, game_amp, audio_frequency, audio_amp),
+            base, safe_range in zip(
+                speeds,
+                motor_plan,
+                (self.lf_frequency, self.hf_frequency),
+                (LF_FOLLOW_RANGE, HF_FOLLOW_RANGE),
+            )
+        )
+
     def _rumble_dispatch_loop_impl(self):
         """Send rumble and continue any configured final-output tail."""
         last_sequence = -1
@@ -1524,6 +1647,7 @@ class XInputController:
                 sequence = self._rumble_sequence
                 force_zero = self._rumble_force_zero
                 priority = self._rumble_priority
+                motor_plan = getattr(self, "_rumble_motor_plan", None)
                 # Claim pending urgency with this snapshot. Later updates begin
                 # a fresh pending run while force_zero remains latest-only.
                 self._rumble_priority = False
@@ -1557,10 +1681,15 @@ class XInputController:
                     target_changed,
                 )
 
+            rotor_frequencies = self._rotor_frequencies(motor_plan, now)
+            lf_frequency, hf_frequency = (
+                (state[0], state[2])
+                if rotor_frequencies is None else rotor_frequencies
+            )
             output_state = (
-                state[0],
+                lf_frequency,
                 max(0, min(self.max_amplitude, int(round(tail_lf)))),
-                state[2],
+                hf_frequency,
                 max(0, min(self.max_amplitude, int(round(tail_hf)))),
             )
             try:
@@ -1722,6 +1851,7 @@ class XInputController:
         with self._rumble_condition:
             self._game_rumble = (lf_amp, hf_amp)
             self._game_frequency = game_frequencies
+            self._game_drive = (lf_input, hf_input)
         self._publish_rumble_mix(priority=True)
 
     def _axis_pair(
