@@ -121,7 +121,7 @@ JSON。單則訊息上限 4096 bytes。
 成功：
 
 ```json
-{"type": "welcome", "protocol": 1, "server": "S2P-XInput-Lite", "server_version": "0.8.4",
+{"type": "welcome", "protocol": 1, "server": "S2P-XInput-Lite", "server_version": "0.8.5",
  "capabilities": ["input"], "sticks": ["left"], "input_timeout_ms": 1000, "host_pid": 12345}
 ```
 
