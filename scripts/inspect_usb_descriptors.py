@@ -1,4 +1,5 @@
-"""Extract and validate the two USB personalities in an ESP32-S3 ELF.
+"""Extract and validate the USB personalities in an ESP32-S3 ELF: Bridge,
+Bridge with the optional keyboard/mouse, and standalone HID.
 
 Uses only the Python standard library. This verifies compiled descriptor bytes;
 host enumeration, suspend/resume and Android interpretation still require hardware.
@@ -129,7 +130,53 @@ def hid_input_size(report):
     return bits // 8
 
 
+def report_sizes_by_id(report):
+    """Input/output bytes per report ID plus top-level application usages."""
+    usage_page = report_id = size = count = 0
+    pending_usage = None
+    inputs, outputs, applications = {}, {}, []
+    depth = offset = 0
+    while offset < len(report):
+        prefix = report[offset]
+        length = (0, 1, 2, 4)[prefix & 3]
+        if prefix == 0xfe or offset + 1 + length > len(report):
+            raise ValueError("Unsupported or truncated HID report item")
+        value = int.from_bytes(report[offset + 1:offset + 1 + length], "little")
+        kind, tag = (prefix >> 2) & 3, prefix >> 4
+        if kind == 1 and tag == 0:
+            usage_page = value
+        elif kind == 1 and tag == 7:
+            size = value
+        elif kind == 1 and tag == 9:
+            count = value
+        elif kind == 1 and tag == 8:
+            report_id = value
+        elif kind == 1 and tag in (10, 11):
+            raise ValueError("Unexpected HID global stack")
+        elif kind == 2 and tag == 0:
+            pending_usage = (usage_page, value)
+        elif kind == 0 and tag == 10:
+            if depth == 0:
+                applications.append(pending_usage)
+            depth += 1
+        elif kind == 0 and tag == 12:
+            depth -= 1
+        elif kind == 0 and tag == 8:
+            inputs[report_id] = inputs.get(report_id, 0) + size * count
+        elif kind == 0 and tag == 9:
+            outputs[report_id] = outputs.get(report_id, 0) + size * count
+        elif kind == 0 and tag == 11:
+            raise ValueError("Unexpected HID feature report")
+        offset += 1 + length
+    if depth or any(bits % 8 for bits in [*inputs.values(), *outputs.values()]):
+        raise ValueError("HID report is unbalanced or not byte-aligned")
+    return ({key: bits // 8 for key, bits in inputs.items()},
+            {key: bits // 8 for key, bits in outputs.items()}, applications)
+
+
 def validate_personality(mode, device, configuration, report=b""):
+    if mode == "bridge_hid":
+        return validate_bridge_hid(device, configuration, report)
     if len(device) != 18 or device[:2] != b"\x12\x01":
         raise ValueError("Invalid device descriptor")
     expected_pid = {"bridge": 0x4001, "hid": 0x4005}[mode]
@@ -163,6 +210,38 @@ def validate_personality(mode, device, configuration, report=b""):
             "configuration_hex": configuration.hex(), **result}
 
 
+def validate_bridge_hid(device, configuration, report):
+    """Optional Bridge keyboard/mouse: plain Bridge identity plus one HID."""
+    if len(device) != 18 or device[:2] != b"\x12\x01":
+        raise ValueError("Invalid device descriptor")
+    vid, pid = struct.unpack_from("<HH", device, 8)
+    if (vid, pid) != (0x303a, 0x4001):
+        raise ValueError("Bridge keyboard/mouse must keep the Bridge VID/PID")
+    if device[2:8] != bytes.fromhex("00 02 ef 02 01 40") or device[17] != 1:
+        raise ValueError("Unexpected USB version, IAD class, EP0, or configuration count")
+    result = decode_configuration(configuration)
+    if result["classes"] != [2, 10, 3] or result["iads"] != [[0, 2, 2]]:
+        raise ValueError("Bridge keyboard/mouse must keep CDC first, then one HID")
+    if result["endpoints"] != [0x81, 0x02, 0x82, 0x83]:
+        raise ValueError("Unexpected USB endpoint allocation")
+    if ([item["packet_size"] for item in result["endpoint_details"]] != [8, 64, 64, 16]
+            or [item["transfer"] for item in result["endpoint_details"]] != [3, 2, 2, 3]):
+        raise ValueError("Unexpected endpoint packet size or transfer type")
+    if result["hid_report_length"] != len(report):
+        raise ValueError("HID report descriptor length is inconsistent")
+    inputs, outputs, applications = report_sizes_by_id(report)
+    # Keyboard ID 1: modifiers, reserved, six keys; LED output only.
+    # Mouse ID 2: buttons, X, Y, wheel, pan. Must match bridge_hid_output.h.
+    if inputs != {1: 8, 2: 5} or outputs != {1: 1}:
+        raise ValueError("Bridge keyboard/mouse report sizes do not match the firmware")
+    if applications != [(1, 6), (1, 2)]:
+        raise ValueError("Bridge HID must expose exactly a keyboard and a mouse")
+    return {"vid_pid": f"{vid:04X}:{pid:04X}", "device_hex": device.hex(),
+            "configuration_hex": configuration.hex(),
+            "input_report_bytes": {"keyboard": 8, "mouse": 5},
+            "report_hex": report.hex(), **result}
+
+
 def inspect(elf, application):
     symbols = read_elf_symbols(elf)
     image = Path(application).read_bytes()
@@ -176,6 +255,14 @@ def inspect(elf, application):
             symbols[f"s_{mode}_configuration_descriptor"],
             symbols["s_hid_report_descriptor"] if mode == "hid" else b"",
         )
+    for name in ("s_bridge_hid_configuration_descriptor", "s_bridge_hid_report_descriptor"):
+        if symbols[name] not in image:
+            raise ValueError("ELF descriptors are absent from the supplied application image")
+    personalities["bridge_hid"] = validate_personality(
+        "bridge_hid", symbols["s_bridge_device_descriptor"],
+        symbols["s_bridge_hid_configuration_descriptor"],
+        symbols["s_bridge_hid_report_descriptor"],
+    )
     if symbols["s_hid_report_descriptor"] not in image:
         raise ValueError("ELF HID report is absent from the supplied application image")
     for marker in (b"XUSB20", b"S2P Standalone XInput", b"S2P Auto Gamepad"):

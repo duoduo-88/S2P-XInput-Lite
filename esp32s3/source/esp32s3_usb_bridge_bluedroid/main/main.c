@@ -60,11 +60,12 @@
 #include "standalone_profile_store.h"
 #include "standalone_xinput.h"
 #include "bridge_host_watchdog.h"
+#include "bridge_hid_output.h"
 
 static const char *TAG = "S3_BLUEDROID";
 
 #define APP_FIRMWARE_PRODUCT      "S2P-FW"
-#define APP_FIRMWARE_VERSION      "1.0.9"
+#define APP_FIRMWARE_VERSION      "1.0.10"
 #define APP_PROTOCOL_NAME         "s2p_bridge"
 #define APP_PROTOCOL_VERSION      "1.0.0"
 #define EXPECTED_FIRMWARE_PROFILE "s2p_usb_bridge"
@@ -87,6 +88,10 @@ static const char *TAG = "S3_BLUEDROID";
 static bool s_standalone_mode;
 static standalone_output_mode_t s_output_mode;
 static standalone_output_mode_t s_active_output_mode;
+/* Optional Bridge USB keyboard/mouse: stored NVS choice vs. this boot's USB
+ * descriptor. A change takes effect after restart. */
+static bool s_bridge_hid_enabled;
+static bool s_bridge_hid_active;
 static bool s_standalone_auto_conn_pending;
 static bool s_standalone_auto_conn_pair_required;
 static char s_standalone_auto_conn[32];
@@ -1250,7 +1255,8 @@ static void send_capabilities_response(void) {
         "\"standalone_usb_xinput\":0,"
         "\"standalone_usb_hid\":1,"
         "\"standalone_usb_auto\":0,"
-        "\"standalone_ble_hid\":0},\"profile_schemas\":[%u],"
+        "\"standalone_ble_hid\":0,\"bridge_hid\":1},"
+        "\"profile_schemas\":[%u],"
         "\"profile_max_bytes\":%u}\n",
         APP_FIRMWARE_PRODUCT, APP_FIRMWARE_VERSION,
         APP_PROTOCOL_NAME, APP_PROTOCOL_VERSION,
@@ -1293,6 +1299,50 @@ static void do_mode_command(const char *mode) {
         output_mode_name(output_mode),
         output_mode != s_output_mode ? 1 : 0);
     send_json(b);
+}
+
+static void send_bridge_hid_response(bool restart) {
+    uint32_t invalid = 0, timeouts = 0;
+    standalone_xinput_bridge_hid_stats(&invalid, &timeouts);
+    char b[192];
+    snprintf(b, sizeof(b),
+        "{\"cmd\":\"bridge_hid\",\"ok\":1,\"bridge_hid_enabled\":%d,"
+        "\"bridge_hid_active\":%d,\"restart_required\":%d,"
+        "\"invalid_commands\":%lu,\"timeout_releases\":%lu}\n",
+        s_bridge_hid_enabled ? 1 : 0, s_bridge_hid_active ? 1 : 0,
+        restart ? 1 : 0, (unsigned long)invalid, (unsigned long)timeouts);
+    send_json(b);
+}
+
+/* Only Bridge exposes the interface, so only Bridge needs a restart. */
+static bool bridge_hid_restart_required(void) {
+    return s_output_mode == STANDALONE_OUTPUT_BRIDGE &&
+           s_bridge_hid_enabled != s_bridge_hid_active;
+}
+
+static void do_bridge_hid_command(const char *value) {
+    bool enabled;
+    if (strcmp(value, "status") == 0) {
+        send_bridge_hid_response(bridge_hid_restart_required());
+        return;
+    }
+    if (strcmp(value, "on") == 0) enabled = true;
+    else if (strcmp(value, "off") == 0) enabled = false;
+    else {
+        send_json("{\"cmd\":\"bridge_hid\",\"ok\":0,\"error\":\"value\"}\n");
+        return;
+    }
+    esp_err_t err = standalone_bridge_hid_store(enabled);
+    if (err != ESP_OK) {
+        char b[112];
+        snprintf(b, sizeof(b),
+            "{\"cmd\":\"bridge_hid\",\"ok\":0,\"error\":\"nvs_%s\"}\n",
+            esp_err_to_name(err));
+        send_json(b);
+        return;
+    }
+    s_bridge_hid_enabled = enabled;
+    send_bridge_hid_response(bridge_hid_restart_required());
 }
 
 static void do_restart_command(void) {
@@ -2595,6 +2645,9 @@ static void handle_query_command(char *cmd) {
         send_json(response);
     }
     else if (strncmp(cmd, "mode ", 5) == 0) { do_mode_command(cmd + 5); }
+    else if (strncmp(cmd, "bridge_hid ", 11) == 0) {
+        do_bridge_hid_command(cmd + 11);
+    }
     else if (strcmp(cmd, "restart") == 0) { do_restart_command(); }
 }
 
@@ -2705,7 +2758,12 @@ void tinyusb_cdc_rx_callback(int itf, cdcacm_event_t *event) {
         if (c == '\r') continue;
         if (c == '\n') {
             s_rx_buf[s_rx_len] = '\0';
-            if (s_rx_len > 0) {
+            if (s_rx_len > 0 && bridge_hid_is_command(s_rx_buf)) {
+                /* Full-state keyboard/mouse input: applied to a latest-state
+                 * slot here so a burst can never overflow the command queue. */
+                standalone_xinput_bridge_hid_command(s_rx_buf);
+                if (s_cdc_task_h) xTaskNotifyGive(s_cdc_task_h);
+            } else if (s_rx_len > 0) {
                 QueueHandle_t destination =
                     command_is_control(s_rx_buf)
                         ? s_control_queue : s_query_queue;
@@ -2736,6 +2794,10 @@ static void cdc_task(void *arg) {
         pump_standalone_xinput_rumble();
         pump_connection_watchdogs();
         pump_bridge_host_watchdog();
+        /* Release held keys at once when the host session or DTR is gone. */
+        standalone_xinput_bridge_hid_pump(
+            s_bridge_host.armed && cdc_host_ready()
+        );
         if (standalone_xinput_idle_disconnect_due()) {
             do_disc_all();
         }
@@ -3658,6 +3720,8 @@ void app_main(void) {
     ESP_ERROR_CHECK(ret);
     s_output_mode = standalone_output_mode_load();
     s_active_output_mode = s_output_mode;
+    s_bridge_hid_enabled = standalone_bridge_hid_load();
+    standalone_xinput_request_bridge_hid(s_bridge_hid_enabled);
     s_standalone_mode =
         s_active_output_mode != STANDALONE_OUTPUT_BRIDGE;
     bool standalone_profile_loaded = standalone_profile_load_runtime();
@@ -3679,6 +3743,7 @@ void app_main(void) {
     standalone_xinput_configure(
         &tusb_cfg, s_output_mode
     );
+    s_bridge_hid_active = standalone_xinput_bridge_hid_active();
     ESP_ERROR_CHECK(tinyusb_driver_install(&tusb_cfg));
     tinyusb_config_cdcacm_t acm = {
         .usb_dev = TINYUSB_USBDEV_0, .cdc_port = TINYUSB_CDC_ACM_0,

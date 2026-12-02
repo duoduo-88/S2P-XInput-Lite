@@ -54,17 +54,21 @@ disconnects, fails, times out, or waits to reconnect after a settings change.
 Settings (`config.ini`, global, not part of profiles):
 
 ```ini
-[extensions]
-enabled = true
-
 [extensions.tool.1a2b3c4d]
 order = 0
-path = C:\Tools\S2P-Joystick-Macro.exe
+path = C:\Tools\S2P-KBM-Macro.exe
 enabled = true
 auto_launch = false
 allow_input = true
-allow_read = false
+allow_read = true
+allow_hardware = false
+allow_desktop = true
+declined = hardware_output
 ```
+
+`declined` lists the capabilities the user answered **Don't Allow** to (or
+unticked). S2P does not ask about them again; ticking one in the Extensions
+window removes it from the list. The key is omitted when the list is empty.
 
 ## Connection and security
 
@@ -101,9 +105,12 @@ allow_read = false
   it started that tool (the path used by `.py` development scripts). Any
   other program receives `unauthorized`.
 - Permissions are granted separately: `input` (submit input) is allowed by
-  default and `read` (read controller state) is off by default; the user
-  turns them on per tool. A tool gets the intersection of what its hello
-  declares and what the user allows.
+  default; `read`, `hardware_output` and `desktop_input` are off by default.
+  A tool gets the intersection of what its hello declares and what the user
+  allows. When a connected tool declares a capability the user has neither
+  allowed nor declined, the S2P main window asks once (each capability ticked
+  by default) and the tool reconnects with the answer. Declare only what the
+  tool needs, so the user is not asked for more.
 
 ## Conflict rules
 
@@ -134,14 +141,14 @@ message is limited to 4096 bytes.
 
 | Field | Meaning |
 |---|---|
-| `capabilities` | Requested permissions: `input`, `read`. Defaults to `["input"]` when omitted. |
+| `capabilities` | Requested permissions: `input`, `read`, `hardware_output`, `desktop_input`. Defaults to `["input"]` when omitted. |
 | `sticks` | Sticks to control exclusively: `left`, `right`. Omit when the tool does not move sticks. |
 | `token` | Token provided when S2P started the tool; not needed for an EXE started by the user. |
 
 Success:
 
 ```json
-{"type": "welcome", "protocol": 1, "server": "S2P-XInput-Lite", "server_version": "0.8.3",
+{"type": "welcome", "protocol": 1, "server": "S2P-XInput-Lite", "server_version": "0.8.4",
  "capabilities": ["input"], "sticks": ["left"], "input_timeout_ms": 1000, "host_pid": 12345}
 ```
 
@@ -149,6 +156,16 @@ Success:
 together with S2P waits for that process to exit (for example with
 `OpenProcess(SYNCHRONIZE)` and `WaitForSingleObject`). It stays the same while
 only the S2P connection restarts. Older S2P versions omit it.
+
+When the user disables or removes a tool in the Extensions window, S2P sets
+the named event `Local\S2P-XInput-Lite.Extension.Quit.<hash>`, where `<hash>`
+is the first 16 hex digits of the SHA-256 of the tool's path, normalized with
+`os.path.normcase(os.path.abspath(path))` and encoded as UTF-8
+(`extension_bridge.tool_quit_event_name`). A tool that creates this event and
+waits on it can quit when the user turns it off. S2P only opens an event that
+already exists, so a tool that does not create it keeps running. The
+S2P-Extensions SDK does this in `s2p_ext.single_instance.SingleInstance`
+(`on_quit`).
 
 On failure S2P replies and then closes the connection (giving the tool up to
 200 ms to read the reply):
@@ -187,14 +204,96 @@ input may stay silent.
 | Request | Reply |
 |---|---|
 | `{"type": "get_controller"}` | `{"type": "controller", "connected": true, "mode": "bluetooth", "battery_percent": 80}` |
-| `{"type": "get_input"}` | `{"type": "input", "frame": 1234, "age_ms": 1.8, "buttons": ["A"], "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0}` |
+| `{"type": "get_input"}` | `{"type": "input", "frame": 1234, "age_ms": 1.8, "buttons": ["A"], "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0, "switch_buttons": ["B"]}` |
 
 `get_input` returns S2P's output from *before* any extension tool is merged
 (with curves, gyro and mapping applied), so a tool never reads back its own
-input or another tool's. `frame` increases by 1 with each physical report.
+input or another tool's. `switch_buttons` lists the controller's own buttons
+before any S2P mapping (`A B X Y L R ZL ZR MINUS PLUS L_STK R_STK HOME CAPT C
+UP DOWN LEFT RIGHT GL GR SL_L SR_L SL_R SR_R`), so a button mapped to nothing
+in S2P can still trigger a tool. `frame` increases by 1 with each physical report.
 The snapshot is captured only while a connected tool holds `read`.
 
-### 4. Other messages
+### 4. Hardware keyboard/mouse (needs `hardware_output`)
+
+`hardware_output` is off by default and is allowed per tool in the
+Extensions window (**Allow hardware keyboard/mouse output**). It lets a tool
+switch S2P's keyboard and mouse mappings from injected `keybd_event` /
+`mouse_event` output to the ESP32's own USB keyboard and mouse. This needs the
+ESP32 Bridge connection and S2P-FW 1.0.10 or later, where the keyboard and
+mouse are on by default.
+Key repeat then comes from Windows' keyboard settings, as with any USB
+keyboard. Media and volume keys have no USB keyboard usage and stay injected.
+
+| Request | Effect |
+|---|---|
+| `{"type": "get_hardware_output"}` | Reply only. |
+| `{"type": "set_hardware_output", "enable": true}` | Switch S2P's keyboard/mouse output to the ESP32 (`false` switches back). |
+| `{"type": "set_bridge_hid", "enable": true}` | Store the firmware switch (on by default). A change applies after the ESP32 restarts (replug it). |
+| `{"type": "get_desktop_mappings"}` | Also allowed with `read`. |
+
+The first three reply with the current status:
+
+```json
+{"type": "hardware_output", "available": true, "firmware_supported": true,
+ "firmware_enabled": true, "firmware_active": true, "restart_required": false,
+ "active": true, "owned": true, "reason": ""}
+```
+
+`available` means the ESP32 currently exposes its keyboard and mouse.
+`active` means S2P's output goes through it; `owned` means this tool switched
+it on. A refused request keeps the connection and adds `error`: `no_esp32`
+(USB-wired, Bluetooth or no ESP32), `firmware_unsupported` (older firmware),
+`firmware_disabled`, `restart_required`, `in_use` (another tool owns it),
+`firmware_write_failed`. `reason` explains a fallback, for example
+`transport_failed` or `transport_lost`.
+
+Hardware output lasts only while the tool that enabled it stays connected.
+When it disconnects, the ESP32 link fails or S2P closes, held keys move back
+to injected output and the ESP32 releases everything. Held keys never get
+stuck: the firmware releases them after 0.5 s without an update from S2P.
+
+`get_desktop_mappings` lists the buttons and stick directions the active
+profile and mapping layer map to the keyboard or mouse:
+
+```json
+{"type": "desktop_mappings", "buttons": [
+  {"button": "A", "kind": "keyboard", "target": "SPACE"},
+  {"button": "ZR", "kind": "mouse", "target": "LEFT"},
+  {"button": "LS_UP", "kind": "keyboard", "target": "W",
+   "stick": "LEFT", "direction": "UP"}]}
+```
+
+A stick direction also carries `stick` (`LEFT`, `RIGHT`) and `direction`
+(`UP`, `UP_RIGHT`, `RIGHT`, `DOWN_RIGHT`, `DOWN`, `DOWN_LEFT`, `LEFT`,
+`UP_LEFT`); its `button` is a name such as `LS_UP` or `RS_DOWN_LEFT`, so a tool
+that only reads `button` still shows it. Only the directions the stick's mode
+uses are listed (no diagonals in 4-way mode, none in an analog mode); a
+direction mapped to the mouse is `WHEEL_UP` or `WHEEL_DOWN`.
+
+### 5. Keyboard/mouse input (needs `desktop_input`)
+
+`desktop_input` is off by default and is allowed per tool (**Allow
+keyboard/mouse input**). It lets a tool press keyboard keys and mouse buttons
+through S2P's own keyboard/mouse output, so they go through the ESP32 whenever
+hardware output is on.
+
+```json
+{"type": "desktop_state", "keys": ["CTRL", "C"], "mouse": ["LEFT"]}
+```
+
+Full state, like `state`: each message replaces the tool's previous keys and
+buttons; `"keys": []` (or `release_all`) releases them. `keys` uses S2P's
+keyboard mapping names (`A`-`Z`, `0`-`9`, `F1`-`F12`, `CTRL`, `SHIFT`, `ALT`,
+`WIN`, `ENTER`, `ESC`, `SPACE`, `TAB`, `BACKSPACE`, `DELETE`, `INSERT`,
+`HOME`, `END`, `PAGEUP`, `PAGEDOWN`, `UP`, `DOWN`, `LEFT`, `RIGHT` and the
+media and volume keys), at most 16; `mouse` takes `LEFT`, `RIGHT`, `MIDDLE`.
+Modifiers go down first and come up last. A key S2P's own mapping also holds
+stays down until both release it. While anything is held the heartbeat rule of
+`state` applies: silence longer than `input_timeout_ms` releases the tool's
+keys and buttons, and so does disconnecting.
+
+### 6. Other messages
 
 | Message | Action |
 |---|---|

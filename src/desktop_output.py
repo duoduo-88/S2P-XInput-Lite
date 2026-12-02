@@ -7,7 +7,9 @@ of controller reports, ViGEm, mapping layers, transport threads, or gyro state.
 from __future__ import annotations
 
 import ctypes
+import functools
 import math
+import threading
 
 
 _DEFAULT_USER32 = getattr(getattr(ctypes, "windll", None), "user32", None)
@@ -156,10 +158,24 @@ def accumulate_wheel_detents(residual, x, y, rate, dt):
     )
 
 
+def _locked(method):
+    """Run a public method under the manager's lock.
+
+    The input thread drives mappings; extension tools (IPC threads) press and
+    release their own keys through the same manager.
+    """
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class DesktopOutputManager:
     """Track shared keyboard/mouse sources and emit each physical edge once."""
 
     def __init__(self, backend=None):
+        self._lock = threading.RLock()
         self._user32 = _resolve_user32(backend)
         self.keyboard_combo_sources = {}
         self.keyboard_key_sources = {}
@@ -176,6 +192,7 @@ class DesktopOutputManager:
             "RIGHT": [0.0, 0.0],
         }
 
+    @_locked
     def acquire_keyboard_combo(self, combo_text, source):
         combo_text = str(combo_text or "").strip().upper()
         if not combo_text:
@@ -204,6 +221,7 @@ class DesktopOutputManager:
             key_sources.add(source_token)
         sources.add(source)
 
+    @_locked
     def release_keyboard_combo_source(self, combo_text, source):
         combo_text = str(combo_text or "").strip().upper()
         if not combo_text:
@@ -234,6 +252,7 @@ class DesktopOutputManager:
         if not sources:
             self.keyboard_combo_sources.pop(combo_text, None)
 
+    @_locked
     def release_all_keyboard_buttons(self):
         for vk_code in reversed(list(self.keyboard_key_sources.keys())):
             self._user32.keybd_event(
@@ -250,6 +269,7 @@ class DesktopOutputManager:
         for side in self.active_stick_keyboard:
             self.active_stick_keyboard[side] = None
 
+    @_locked
     def acquire_mouse_button(self, button, source):
         button = str(button or "").strip().upper()
         flags = MOUSE_BUTTON_FLAGS.get(button)
@@ -262,6 +282,7 @@ class DesktopOutputManager:
             self._user32.mouse_event(flags[0], 0, 0, 0, 0)
         sources.add(source)
 
+    @_locked
     def release_mouse_button(self, button, source):
         button = str(button or "").strip().upper()
         flags = MOUSE_BUTTON_FLAGS.get(button)
@@ -274,6 +295,7 @@ class DesktopOutputManager:
         if not sources:
             self._user32.mouse_event(flags[1], 0, 0, 0, 0)
 
+    @_locked
     def emit_mouse_wheel(self, direction):
         horizontal = direction in ("WHEEL_LEFT", "WHEEL_RIGHT")
         positive = direction in ("WHEEL_UP", "WHEEL_RIGHT")
@@ -281,6 +303,7 @@ class DesktopOutputManager:
         flag = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
         self._user32.mouse_event(flag, 0, 0, ctypes.c_long(delta), 0)
 
+    @_locked
     def release_all_mouse_buttons(self):
         for button, sources in self.mouse_button_sources.items():
             if sources:
@@ -292,6 +315,7 @@ class DesktopOutputManager:
         for side in self.active_stick_mouse_action:
             self.active_stick_mouse_action[side] = None
 
+    @_locked
     def emit_mouse_move(self, delta_x, delta_y):
         self.mouse_residual[0] += delta_x
         self.mouse_residual[1] += delta_y
@@ -308,10 +332,12 @@ class DesktopOutputManager:
                 0,
             )
 
+    @_locked
     def reset_motion_residuals(self):
         self.mouse_residual[:] = (0.0, 0.0)
         self.reset_wheel_residuals()
 
+    @_locked
     def reset_wheel_residuals(self):
         for residual in self.wheel_residual.values():
             residual[:] = (0.0, 0.0)

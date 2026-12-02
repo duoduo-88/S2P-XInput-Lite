@@ -255,6 +255,30 @@ class ControllerIntegrationTests(unittest.TestCase):
         self.controller.reconfigure(self.controller.config, self.controller.cal)
         self.assertIs(self.controller._extension_input, mixer)
 
+    def test_reconfigure_keeps_the_hardware_keyboard_output(self):
+        # A live settings reload must not drop a switch to the ESP32 keyboard:
+        # the hardware output controller holds this very backend.
+        class Target:
+            def __init__(self):
+                self.keys = []
+
+            def keybd_event(self, vk, scan, flags, extra):
+                self.keys.append((vk, flags))
+
+            def mouse_event(self, *args):
+                pass
+
+        self.controller.config.set("buttons", "a", "KEYBOARD:A")
+        self.controller.pad.reset = lambda: None
+        backend = self.controller.desktop_output_backend
+        hardware = Target()
+        backend.switch_to(hardware)
+        self.controller.reconfigure(self.controller.config, self.controller.cal)
+        self.assertIs(self.controller.desktop_output_backend, backend)
+        self.controller.update(self._state(SWITCH_BUTTONS["A"]))
+        self.controller.update(self._state(0))
+        self.assertEqual(hardware.keys, [(0x41, 0), (0x41, 0x0002)])
+
 
 class HubTests(unittest.TestCase):
     def test_several_tools_combine_buttons_and_triggers(self):
@@ -496,6 +520,27 @@ class ManagerTests(unittest.TestCase):
             self.open(r"C:\Other\evil.exe")
         self.assertEqual(caught.exception.code, "unauthorized")
         self.assertEqual(self.manager.status()["code"], "unauthorized")
+
+    def test_a_just_disabled_tool_is_refused_without_a_conflict(self):
+        self.enable(_tool("m", MACRO), _tool("x", MULTI))
+        self.manager._launch_tokens["dev"] = "x"
+        self.enable(_tool("m", MACRO))  # Multi is disabled and asked to quit
+        # It may reconnect once before it quits, by path or by launch token.
+        for path, hello in ((MULTI, {}), (r"C:\Python\python.exe", {"token": "dev"})):
+            with self.assertRaises(ProtocolError) as caught:
+                self.manager.open_session(1, path, {"name": "Multi", **hello})
+            self.assertEqual(caught.exception.code, "unauthorized")
+        self.assertEqual(self.conflicts(), [])
+        self.assertNotEqual(self.manager.status()["code"], "unauthorized")
+        # A copy that keeps running long after is listed as before.
+        for key in self.manager._retired:
+            self.manager._retired[key] -= bridge.RETIRED_TOOL_SECONDS + 1
+        with self.assertRaises(ProtocolError):
+            self.open(MULTI)
+        self.assertEqual(self.conflicts(), [{"kind": "unauthorized", "program": "Multi.exe"}])
+        # Enabling it again lets it in at once.
+        self.enable(_tool("m", MACRO), _tool("x", MULTI))
+        self.assertEqual(self.open(MULTI).tool_id, "x")
 
     def test_two_tools_merge_and_a_second_copy_is_refused(self):
         self.enable(_tool("m", MACRO), _tool("x", MULTI))
@@ -1018,6 +1063,7 @@ class GuiStatusTextTests(unittest.TestCase):
             {"kind": "stick", "tool": "x", "name": "Multi", "stick": "left", "with_id": "m",
              "with_tool": "Macro"},
             {"kind": "permission", "tool": "m", "name": "Macro", "denied": ["read"]},
+            {"kind": "permission", "tool": "x", "name": "Multi", "denied": ["hardware_output"]},
             {"kind": "second_copy", "tool": "m", "name": "Macro"},
             {"kind": "unauthorized", "program": "Spy.exe"},
             {"kind": "unknown-later-kind"}, "not a dict",
@@ -1028,6 +1074,7 @@ class GuiStatusTextTests(unittest.TestCase):
             "通訊管道已被其他程式占用（可能有另一個 S2P 正在執行），工具都無法連線",
             "「Multi」要求控制左搖桿被拒絕：目前由「Macro」控制",
             "「Macro」要求「允許讀取控制器狀態」權限，但未允許",
+            "「Multi」要求「允許實體鍵鼠輸出」權限，但未允許",
             "「Macro」有另一份正在執行，第二份無法連線",
             "不在清單中的程式「Spy.exe」嘗試連線，已拒絕",
         ])

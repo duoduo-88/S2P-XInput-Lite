@@ -9,7 +9,7 @@ rumble. The bundled Gamepad Tester checks input, rumble, and report rate, and
 includes an Aim Test.
 
 This guide covers desktop **v0.8** and the bundled ESP32-S3 firmware
-**S2P-FW 1.0.9**. Screenshots show the English interface. Select **中／En** at
+**S2P-FW 1.0.10**. Screenshots show the English interface. Select **中／En** at
 the lower left of the main window to switch languages. Profiles and values in
 the screenshots are examples.
 
@@ -26,6 +26,7 @@ the screenshots are examples.
 
 - [1. Getting started](#1-getting-started)
 - [2. Main window and profiles](#2-main-window-and-profiles)
+  - [Bundled profiles](#bundled-profiles)
 - [3. Stick settings](#3-stick-settings)
 - [4. Button mapping and Stick Map](#4-button-mapping-and-stick-map)
 - [5. Layers](#5-layers)
@@ -96,6 +97,11 @@ Connecting opens a separate black connector (CMD) window that shows pairing,
 connection, input, and transport status. Keep it open while you play, because
 closing it ends the connection. If the ESP32 disconnects, the window stays
 open and shows the reason.
+
+When a wired controller starts, the window also warns about running programs
+that may control the same controller, such as Steam or a controller tool, and
+when HidHide does not hide the physical controller. Either can stop rumble
+from working; see [USB rumble times out](#rumble-write-timeout).
 
 Closing the settings window with **X** hides only that window in the Windows
 notification area; S2P keeps running, and the connector window and the
@@ -177,6 +183,110 @@ The main window has four areas:
 - **Create a profile**: select **Save New** and enter a name. This is the only
   way to keep changes made to `System Default`.
 
+<a name="bundled-profiles"></a>
+
+#### Bundled profiles
+
+The program ships with the profiles below. They are ordinary profile files:
+you can edit, rename or delete them, and a deleted one is not recreated.
+
+| Profile | Use it for | In one line |
+|---|---|---|
+| **General** | A starting point when unsure; adventure, open-world and most 3D games | Slightly smoother sticks, game rumble, C toggles a mouse mode |
+| **FPS-COMP** | Competitive online shooters where accuracy comes first | Rumble off, finer small right-stick movements, hold ZL for gyro aim |
+| **FPS-IMM** | Single-player and story shooters where immersion matters | Game rumble mixed with audio rumble, gentler gyro aim |
+| **Action** | Action, ARPG and fighting games that need quick reactions | Faster sticks, heavier hit rumble with a short tail, back buttons click the sticks |
+| **Racing** | Racing games | Tilt the controller to steer; push the left and right sticks up to brake and accelerate |
+| **Rhythm** | Music and rhythm games | Audio rumble only, fast attack and short release that follow the drums |
+| **Audio** | Games without native rumble, or letting sound drive the rumble | Audio rumble only, with more detail and frequency follow |
+| **Movie** | Films and series | Audio rumble with Voice Cut: dialogue stays quiet, hits and gunfire still rumble |
+| `System Default` | A baseline to compare against when troubleshooting | Linear sticks, gyro off, game rumble; read-only |
+
+##### Shared design rules
+
+- **Start from System Default and change only what the situation needs.**
+  Switch to `System Default` to see what a profile changes, or to check
+  whether a problem comes from the profile.
+- **Outer deadzone `0.02` with compression.** Every controller's outer ring
+  differs slightly; this makes a full push always reach 100% and spreads the
+  curve over the real travel instead of losing the last part.
+- **Shooter profiles enable gyro only while ZL is held.** ZL aims down sights in
+  most shooters, so motion fine-tunes the crosshair while aiming and the view
+  does not drift from hand movement otherwise. Gyro output also pauses briefly
+  as ZR fires, which reduces the shake of pulling the trigger.
+- **The rumble source follows the game.** Use **Game** when the game has native
+  rumble, **Mix** to add sound for more presence, and **Audio** when the game
+  has no rumble or for video.
+- **Max Amp is `500` everywhere.** It balances clear feedback against the
+  knocking sound linear motors can make; see [7.1 Basic rumble](#71-basic-rumble).
+- **Every profile carries the mouse layer.** When enabled, press **C** to switch
+  it: the right stick moves the cursor, the left stick scrolls, ZR is the left
+  button and L the right button, which helps with menus and the desktop. It is
+  on in General and FPS-COMP; tick it under [Layers](#5-layers) in the others.
+
+##### How each profile is built
+
+**General**: the middle of the left-stick curve is raised slightly so movement
+responds more directly, and lowered on the right stick so small camera turns are
+finer. Both sticks use a smooth curve with a little Stab. The left stick's
+**Shape** leans slightly square so diagonals reach full output more easily.
+Rumble and gyro stay at their defaults, so most games work as is.
+
+**FPS-COMP**: the right-stick curve is lowered a lot (`0.18 / 0.42 / 0.70`), so
+small pushes move the crosshair slowly for fine aim while a full push still
+turns at full speed. Rumble is off so the controller does not shake your aim.
+Gyro uses a higher sensitivity (`1.35`), a smaller deadzone (`0.20`) and longer
+smoothing, so motion aim is responsive without jitter.
+
+**FPS-IMM**: the right-stick curve is gentler than FPS-COMP for a more natural
+feel. Rumble uses **Mix**, adding audio to the game's rumble so gunfire and
+explosions carry more weight. Gyro sensitivity is `1.25`, with a little
+**Anti-DZ** to offset the game's own stick deadzone so small turns still register.
+
+**Action**: both stick curves are raised for quicker response, with more Stab.
+to keep fast inputs steady. Rumble is stronger overall, the LF curve makes small
+rumble easier to feel, **Tail** leaves a short after-shake on hits, and **Motor
+Emulation** at `0.75` imitates a classic motor that spins faster as it gets
+heavier. The **GR / GL** back buttons click the right and left sticks, so you
+can sprint or lock on without pressing a stick. Gyro is also enabled while ZL
+is held.
+
+**Racing**:
+- **Steering**: gyro uses **Wheel (Tilt)** on the left stick, so tilting the
+  controller steers. Press **C** to turn it on or off (it starts off after
+  connecting), press **Y** to reset the neutral angle, and a `35°` tilt gives full
+  output.
+- **Throttle and brake**: Stick Map sets the left stick's up direction to
+  Linear LT (brake) and the right stick's to Linear RT (throttle). A stick has
+  more travel than a trigger, which makes throttle easier to control. The
+  left-stick curve is lowered at the start with Stab. added, so light pushes
+  are finer.
+- **Rumble**: a lower LF frequency, a longer tail and **Motor Emulation** at
+  `1.00` give engine and road rumble more depth.
+
+With linear trigger modes the two sticks no longer send their usual stick
+output. To steer with the stick instead, set the left stick in Stick Map back to
+`4WAY` and leave every direction at `NONE`. If you enable the mouse layer in
+Racing, **C** switches both the gyro and the mouse mode.
+
+**Rhythm**: audio rumble only, with **Atk** at `1 ms` and **Rel.** at `45 ms`, so
+every beat is short and distinct instead of blurring together. **Low** is raised
+to bring out the drums and the upper bands are lowered so vocals and melody do
+not rumble constantly.
+
+**Audio**: audio rumble only, with a higher **Lvl**, all six bands raised, and
+**Detail** plus more **Freq**, so different sounds produce differently textured
+rumble. A lower **Gate** lets quiet details through; raise **Gate** first if it
+feels busy.
+
+**Movie**: audio rumble only, with **Voice Cut** at `1.00` so dialogue does not
+rumble. **H-Mid**, **High** and **Ultra** are raised so gunfire and metal hits
+such as swords still rumble clearly; see [Voice Cut](#voice-cut).
+
+> [!TIP]
+> Pick the closest bundled profile, then use **Save New** to make your own copy
+> before adjusting it. You can always switch back to the original to compare.
+
 ### 2.4 Import Settings
 
 ![Import Settings conflicts and preview](assets/v0.8.2/import-settings-preview.png)
@@ -225,11 +335,11 @@ and reconnect.
 
 ### 2.7 Extensions
 
-![The Extensions window with the built-in Gamepad Test and a connected tool that has an update](assets/v0.8.2/extensions.png)
+![The Extensions window with the built-in Gamepad Test and three connected tools](assets/v0.8.4/extensions.png)
 
 S2P can work with separately installed, independent extension tools. A tool
-can only hand button, trigger, and stick states to S2P, or read controller
-state, with the permissions you allow. S2P merges them with the physical
+can only hand button, trigger, and stick states to S2P, read controller state,
+or press keyboard and mouse keys, with the permissions you allow. S2P merges them with the physical
 controller and sends the result through its one existing virtual Xbox
 controller: no second virtual controller is created, and rumble, stick curves,
 gyro, and button mapping are unaffected. Nothing extra runs while Extensions is
@@ -258,6 +368,9 @@ separately from S2P-XInput-Lite, and the notes below apply to it as well.
 >   or its development kit; check its documentation.
 > - **Allow reading controller state** lets a tool see your button and stick
 >   output. Enable it only for tools that need it.
+> - **Allow keyboard/mouse input** lets a tool press keys and mouse buttons in
+>   whatever window is active, like a real keyboard. Allow it only for tools you
+>   trust.
 > - S2P clears a tool's input immediately when the tool closes, times out, or
 >   crashes. If anything goes wrong, disable the tool in the list to restore
 >   normal operation.
@@ -265,16 +378,40 @@ separately from S2P-XInput-Lite, and the notes below apply to it as well.
 1. Select **Extensions**.
 2. Select **Add Tool...** and choose the tool EXE. A new tool is enabled in the
    list right away. You can add several tools; up to 4 can be enabled at once.
-3. Select a tool in the list and, under **Permissions**, check **Allow input**
-   (on by default) or **Allow reading controller state** (off by default). The
-   tool reconnects by itself after a permission change.
-4. Enabled tools start with S2P: when the connection starts (or when you
+3. When the tool connects and asks for permissions you have not decided on, S2P
+   asks once in a small **Extension Permission Request** window. Every
+   permission the tool asks for is ticked. Untick any you do not want and
+   select **Allow**, or select **Don't Allow**. S2P remembers the answer. If
+   you close the window without answering, S2P asks again the next time it
+   starts. The window opens only while the S2P main window is shown, not while
+   S2P sits in the notification area.
+
+   ![Extension Permission Request asking for two permissions](assets/v0.8.4/extension-permission-prompt.png)
+
+4. To change a permission later, select the tool in the list and tick or untick
+   it under **Permissions**. An unticked permission counts as **Don't Allow**,
+   so S2P does not ask about it again. The tool reconnects by itself after a
+   permission change.
+5. Enabled tools start with S2P: when the connection starts (or when you
    enable a tool), S2P starts it in the background without showing a window,
    and the tool connects by itself. To use a tool's window, select it and
    choose **Open**, or click its name in the notification area menu. Use
-   **Enable/Disable** to turn one off. Closing S2P closes the tools too (a
-   tool must support this;
-   [S2P-Joystick-Macro](https://github.com/duoduo-88/S2P-Extensions) does).
+   **Enable/Disable** to turn one off. Disabling or removing a tool closes it,
+   and closing S2P closes the tools too (a tool must support this; the
+   [S2P-Extensions](https://github.com/duoduo-88/S2P-Extensions) tools do).
+   Those tools have no notification area icon of their own: closing a tool's
+   window with X leaves it running, and S2P's notification area menu or
+   **Open** shows it again.
+
+| Permission | Default | What the tool can do |
+|---|---|---|
+| **Allow input** | On | Hand button, trigger, and stick states to S2P. |
+| **Allow reading controller state** | Off | See your controller's buttons, sticks, and S2P's output. |
+| **Allow hardware keyboard/mouse output** | Off | Switch S2P's keyboard and mouse mappings to the ESP32's USB keyboard and mouse (ESP32 Bridge with S2P-FW 1.0.10 only). See [9.1](#91-two-operating-modes). |
+| **Allow keyboard/mouse input** | Off | Press keyboard keys and mouse buttons through S2P. They follow S2P's keyboard and mouse output, so they also leave the ESP32 while hardware output is on. Keys are released when the tool stops, closes, or goes silent. |
+
+A tool connects with the permissions you allowed. Anything it asks for that is
+not allowed is listed in **Conflict check**.
 
 The first row is always the built-in **Gamepad Test**. It ships with S2P,
 cannot be removed, and opens even when no tool is enabled. See
@@ -779,7 +916,7 @@ ignores it. **Reset Defaults** restores this tab.
 | Ultra | 4000–8000 Hz | Sharp cues and very high detail |
 
 - Drag a point to set that band's gain, or double-click to restore it. `1.00` is neutral.
-- Hover over the text below the graph for the full band ranges and controls.
+- Hover over the **?** beside **LF/HF Balance** for the full band ranges and controls.
 - These settings affect Audio and Mix only, not Game.
 
 **LF/HF Balance** only changes how the middle bands are routed and does not
@@ -1205,7 +1342,7 @@ data, choose the interface whose values change when you move the controller.
 
 In Bridge mode the test briefly uses the main program's serial connection. In
 standalone mode it opens the ESP32's diagnostic channel directly. The full
-diagnostic commands require the bundled S2P-FW 1.0.9.
+diagnostic commands require the bundled S2P-FW 1.0.10.
 
 ### 8.9 About
 
@@ -1226,7 +1363,7 @@ notices shipped with the release.
 
 | Mode | Windows program must stay open | USB output | ID |
 |---|---|---|---|
-| **ESP32 Bridge** | Yes | CDC; the desktop outputs XInput through ViGEmBus | `303A:4001` |
+| **ESP32 Bridge** | Yes | CDC plus a USB keyboard and mouse; the desktop outputs XInput through ViGEmBus | `303A:4001` |
 | **Android USB HID standalone** | No | CDC plus standard HID, shown as `S2P Mobile Gamepad` | `303A:4005` |
 
 Both modes keep the CDC channel for settings, diagnostics, and recovery. These
@@ -1240,6 +1377,25 @@ Older NVS values keep their meaning for `0=Bridge` and `2=HID`. `1=XInput` and
 `3=Auto` become HID after upgrading, and the desktop explains that standalone
 PC XInput / Auto was removed and that desktop XInput needs Bridge. Unknown
 values or read errors start in Bridge.
+
+#### USB keyboard and mouse in Bridge mode
+
+From S2P-FW 1.0.10, Bridge mode also shows up in Windows as a standard USB
+keyboard and mouse under the same device. It sends nothing on its own. S2P
+normally presses mapped keys and mouse buttons as software input; an extension
+tool with **Allow hardware keyboard/mouse output**, such as S2P-Sim-Hardware
+from [S2P-Extensions](https://github.com/duoduo-88/S2P-Extensions), can switch
+that output to the ESP32. The keys then come from a real USB device, and
+Windows repeats a held key by itself. Media and volume keys stay as software
+input because a USB keyboard has no such keys.
+
+- Switching releases every held key on the old output and presses it again on
+  the new one.
+- The ESP32 releases held keys when the connection stops or the PC stops
+  answering for 0.5 seconds. If sending fails, S2P falls back to software
+  input.
+- To remove the keyboard and mouse from Bridge mode, send `bridge_hid off`
+  in the CDC console and replug the ESP32. `bridge_hid on` turns them back on.
 
 The controller's four player lights show the measured battery level: one for
 low, two for mid-low, three for mid-high, and four for high. Standalone mode
@@ -1265,7 +1421,7 @@ firmware version…" for a few seconds.
 
 ![Confirm the firmware version](assets/v0.8.2/flash-confirm.png)
 
-The confirmation lists the installed version and the bundled **S2P-FW 1.0.9**.
+The confirmation lists the installed version and the bundled **S2P-FW 1.0.10**.
 Choose **Yes** to continue or **No** to cancel. If the version check paused the
 connector, canceling resumes it. You can also reflash the same version.
 
@@ -1347,7 +1503,7 @@ for the completion message before closing the program or starting another operat
 
 1. Choose the profile to write, finish your changes, and select **Save/Apply**.
    Changes to `System Default` must first be saved with **Save New**.
-2. Check that the ESP32 is connected and has the bundled S2P-FW 1.0.9.
+2. Check that the ESP32 is connected and has the bundled S2P-FW 1.0.10.
 3. Select **ESP32 ▼ → Write and enable standalone**.
 4. Review the compatibility notice. If the profile uses Windows-only outputs,
    cancel to change them or confirm skipping the unsupported items.
@@ -1409,7 +1565,7 @@ are not supported. For hardware validation status, see
 
 ### 9.8 Build your own firmware
 
-The bundled S2P-FW 1.0.9 comes with its complete source. You can change it to
+The bundled S2P-FW 1.0.10 comes with its complete source. You can change it to
 suit your needs, rebuild it, and flash the result with **Flash custom
 firmware…**. The source is in:
 
@@ -1555,8 +1711,8 @@ In the compensation windows, **Restore Saved** follows what was saved last:
 
 ### 10.4 Help
 
-The **?** beside a field explains it. Hover over the text below the 6-band
-graph for band ranges, what LF/HF Balance does, and the point controls.
+The **?** beside a field explains it. The 6-band ranges, what LF/HF Balance
+does, and the point controls are under the **?** beside **LF/HF Balance**.
 
 > [!WARNING]
 > Select **Save/Apply** before **Restart**. Otherwise unsaved changes on screen are not applied.
@@ -1564,6 +1720,29 @@ graph for band ranges, what LF/HF Balance does, and the point controls.
 ---
 
 ## 11. Troubleshooting
+
+### Windows or antivirus blocks the program
+
+S2P-XInput-Lite, GamepadTester, and the S2P-Extensions tools are not
+code-signed, so Windows and antivirus software may treat a newly downloaded
+copy with caution. Download only from the official
+[Releases](https://github.com/duoduo-88/S2P-XInput-Lite/releases) page.
+
+- **"Windows protected your PC"** (SmartScreen): choose **More info**, then
+  **Run anyway**. To avoid it for every file, right-click the downloaded ZIP
+  *before extracting*, choose **Properties**, tick **Unblock**, select **OK**,
+  and then extract.
+- **Antivirus removes or quarantines a file**: if it came from the official
+  Releases page, restore it and add the installation folder as an exclusion.
+  False detections by Microsoft Defender can be reported at
+  [Microsoft's file submission page](https://www.microsoft.com/wdsi/filesubmission).
+- **Smart App Control** (some new Windows 11 installations) blocks unsigned
+  programs with no **Run anyway** option. It can only be turned off in
+  **Windows Security > App & browser control > Smart App Control settings**.
+  On many Windows versions it cannot be turned back on without resetting
+  Windows, so decide carefully.
+- **Work or school PCs** may only allow approved programs. Ask the
+  administrator.
 
 ### Save and operation messages
 
@@ -1586,6 +1765,68 @@ graph for band ranges, what LF/HF Balance does, and the point controls.
 - Check whether Steam Input converts the input again.
 - Make sure the game does not read both the physical controller and the
   virtual XInput controller.
+
+<a name="rumble-write-timeout"></a>
+
+### USB rumble times out or the controller keeps reconnecting
+
+If the connector window shows "USB rumble write timed out (1000 ms)" or "USB
+rumble output congested (about 1000 ms)", the controller is not accepting the
+rumble reports. It is not a bandwidth problem, and a USB 3.0 port does not help.
+
+The usual cause is sound playing through the controller itself. Over USB the
+controller is also a sound device (its headphone jack and microphone), and
+Windows often makes it the default playback device. When sound plays to it
+while it rumbles, the controller rejects one rumble report and then refuses
+every later one until the USB cable is replugged. Buttons and gyro keep
+working. Game menus with music and the aim test's hit sounds trigger it easily.
+
+The connector therefore disables the controller's headphone and microphone in
+Windows Sound settings each time the controller connects, and says so in the
+window. If rumble has already stopped, unplug and replug the controller's USB
+cable once. If the connector cannot disable them, run `mmsys.cpl` and disable
+"Switch 2 Pro Controller" on the **Playback** and **Recording** tabs yourself.
+You can turn them back on there, but the connector disables them again the next
+time the controller connects.
+
+If it still happens, another program may also be controlling the same physical
+controller:
+
+- **The game itself**: a game that sees both the physical and the virtual
+  controller may send rumble straight to the physical one. Install HidHide and
+  click the HidHide status at the bottom of the window to finish setup, so the
+  game sees only the virtual controller.
+- **Steam**: turn off Switch controller support (Steam Input) under Steam
+  Settings > Controller, and check that the game's Properties > Controller does
+  not force Steam Input on.
+- **Other controller tools**: for example BetterJoy, DS4Windows, reWASD, or
+  emulators that read the controller directly.
+
+At startup and when a timeout happens, the connector lists any such programs it
+finds and whether HidHide hides the physical controller. After a timeout,
+rumble pauses for 2 to 16 seconds before trying again; buttons and gyro keep
+working and the connection is not reopened. To turn rumble off completely, set
+both **LF Strength** and **HF Strength** to `0.00`.
+
+<a name="usb-messages"></a>
+
+### Wired USB messages in the connector window
+
+| Message | What it means | What to do |
+|---|---|---|
+| Disabled the controller's headphone and microphone in Windows Sound settings | Normal. The connector turned off the controller's own sound device so it cannot stop rumble (see [above](#rumble-write-timeout)). | Nothing. |
+| Could not disable the controller's headphone and microphone | Windows refused the change. | Run `mmsys.cpl`, disable "Switch 2 Pro Controller" on the **Playback** and **Recording** tabs, then unplug and replug the controller. |
+| USB rumble write timed out (1000 ms) / USB rumble output congested | The controller is refusing rumble. Buttons and gyro still work. | Unplug and replug the controller's USB cable once. See [above](#rumble-write-timeout). |
+| Error reported by Windows: ... `0x1F` | The controller rejected a rumble report. This is the first error when sound and rumble reach it together. | Same as above. |
+| Error reported by Windows: ... `0x3E5` | A rumble report was still waiting after 1000 ms because the controller keeps refusing rumble after the first error. | Same as above. |
+| Native WinUSB initialization failed / USB startup commands were not confirmed | The connector could not send the controller's startup commands, usually because another program has the controller open. Basic input still works. | Fully exit Steam and other controller tools, then unplug and replug the controller. |
+| The controller is connected through N external USB hub(s) | The controller is behind a hub or a front-panel extension. | If rumble or input misbehaves, plug it into a port directly on the PC. |
+| USB input stalled for 2 seconds; reconnecting / Wired USB controller disconnected | The controller stopped sending input, for example because the cable moved. | The connector reconnects by itself. If it keeps happening, try another cable or port. |
+
+To send these details to the developer, use **Export Support Log** on Gamepad
+Tester's **Diagnostics** page (section 8.8): it includes
+the last rumble error, the USB path and driver filters, and the state of the
+controller's headphone and microphone.
 
 ### HidHide shows Error
 

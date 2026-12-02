@@ -30,6 +30,7 @@ from extension_bridge import (
     load_extension_settings,
     new_tool_id,
     normalized_path,
+    request_tool_quit,
     settings_problems,
     store_extension_settings,
 )
@@ -80,7 +81,20 @@ UPDATE_TEXT = {
     CHECK_FAILED: "更新檢查失敗",
 }
 STICK_TEXT = {"left": "左搖桿", "right": "右搖桿"}
-PERMISSION_TEXT = {"input": "允許提交輸入", "read": "允許讀取控制器狀態"}
+PERMISSION_TEXT = {
+    "input": "允許提交輸入",
+    "read": "允許讀取控制器狀態",
+    "hardware_output": "允許實體鍵鼠輸出",
+    "desktop_input": "允許送出鍵盤／滑鼠",
+}
+# Capability name -> ToolSettings field.
+PERMISSION_FIELDS = {
+    "input": "allow_input",
+    "read": "allow_read",
+    "hardware_output": "allow_hardware",
+    "desktop_input": "allow_desktop",
+}
+CAPABILITY_OF_FIELD = {field: item for item, field in PERMISSION_FIELDS.items()}
 
 
 def read_connector_status(path=None, now=None):
@@ -103,9 +117,50 @@ def _runtime(connector_status):
     return status if isinstance(status, dict) else {}
 
 
+def denied_permissions(connector_status, tool_id):
+    """Settings fields a running tool asked for but is not allowed, in order."""
+    denied = set()
+    for conflict in _runtime(connector_status).get("conflicts") or ():
+        if (isinstance(conflict, dict) and conflict.get("kind") == "permission"
+                and conflict.get("tool") == tool_id):
+            denied.update(item for item in conflict.get("denied") or () if item in PERMISSION_FIELDS)
+    return tuple(field for item, field in PERMISSION_FIELDS.items() if item in denied)
+
+
 def tool_name(tool, connector_status=None):
     entry = (_runtime(connector_status).get("tools") or {}).get(tool.tool_id) or {}
     return str(entry.get("name") or "").strip() or Path(tool.path).stem
+
+
+def permission_request(connector_status, settings, dismissed=()):
+    """``(tool, capabilities)`` for the first enabled tool that asks for
+    permissions the user has neither allowed nor declined, else None.
+
+    ``dismissed`` holds ``(tool_id, capabilities)`` pairs whose prompt was
+    closed without an answer; they are not asked again while S2P runs."""
+    for tool in settings.active_tools:
+        asked = tuple(
+            CAPABILITY_OF_FIELD[field]
+            for field in denied_permissions(connector_status, tool.tool_id)
+            if not getattr(tool, field) and CAPABILITY_OF_FIELD[field] not in tool.declined
+        )
+        if asked and (tool.tool_id, asked) not in dismissed:
+            return tool, asked
+    return None
+
+
+def answer_permission_request(settings, tool_id, allowed, declined):
+    """Settings with ``allowed`` turned on and ``declined`` remembered."""
+    tool = settings.tool(tool_id)
+    if tool is None:
+        return settings
+    changes = {PERMISSION_FIELDS[item]: True for item in allowed}
+    remembered = (set(tool.declined) | set(declined)) - set(allowed)
+    changes["declined"] = tuple(item for item in PERMISSION_FIELDS if item in remembered)
+    updated = replace(tool, **changes)
+    return ExtensionSettings(tools=tuple(
+        updated if item.tool_id == tool_id else item for item in settings.tools
+    ))
 
 
 def tool_status_text(tr, settings, tool, connector_status):
@@ -239,6 +294,152 @@ def save_extension_settings(settings, config_path=None):
         atomic_write_config(latest, config_path)
 
 
+def apply_extension_settings(gui, settings):
+    """Save ``settings``, hand them to a running connector and refresh the tray
+    and an open Extensions window. Raises OSError when saving fails.
+
+    Tools that were running and are now disabled or removed are asked to quit;
+    without S2P they could only be reached through S2P's own tray menu."""
+    previous = _load_settings()
+    save_extension_settings(settings)
+    still_active = {normalized_path(tool.path) for tool in settings.active_tools}
+    for tool in previous.active_tools:
+        if normalized_path(tool.path) not in still_active:
+            request_tool_quit(tool.path)
+    if read_connector_status() is not None:
+        # Changed tools are dropped and reconnect with the new permissions.
+        try:
+            enqueue_controller_command("extensions_apply")
+        except OSError:
+            pass
+    refresh_tray = getattr(gui, "refresh_extension_tray_items", None)
+    if refresh_tray is not None:
+        refresh_tray()
+    reload = getattr(getattr(gui, "_extensions_window", None), "_s2p_reload", None)
+    if reload is not None:
+        try:
+            reload(settings)
+        except tk.TclError:
+            pass
+
+
+def check_permission_requests(gui, connector_status):
+    """Ask about permissions a running tool wants but the user has not decided.
+
+    Called by the main window's status poll. One prompt at a time; nothing is
+    asked while S2P sits in the tray, so the prompt never opens unseen."""
+    existing = getattr(gui, "_permission_prompt", None)
+    if existing is not None:
+        try:
+            if existing.winfo_exists():
+                return existing
+        except tk.TclError:
+            pass
+        gui._permission_prompt = None
+    refusals = [
+        conflict for conflict in _runtime(connector_status).get("conflicts") or ()
+        if isinstance(conflict, dict) and conflict.get("kind") == "permission"
+    ]
+    if not refusals:
+        return None
+    try:
+        if not gui.root.winfo_viewable():
+            return None
+    except tk.TclError:
+        return None
+    dismissed = getattr(gui, "_permission_prompt_dismissed", ())
+    # A tool the user said "Don't Allow" to stays refused, so the same refusal
+    # is reported every poll: read the settings again only when something
+    # changed, not twice a second for as long as the tool runs.
+    try:
+        stamp = Path(CONFIG_PATH).stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    key = (repr(refusals), stamp, len(dismissed))
+    if getattr(gui, "_permission_prompt_checked", None) == key:
+        return None
+    gui._permission_prompt_checked = key
+    request = permission_request(connector_status, _load_settings(), dismissed)
+    if request is None:
+        return None
+    return show_permission_prompt(gui, *request, connector_status=connector_status)
+
+
+def show_permission_prompt(gui, tool, capabilities, connector_status=None):
+    """Ask whether ``tool`` may have ``capabilities``; each one is ticked by default."""
+    tr = gui.tr
+    dialog = tk.Toplevel(gui.root)
+    dialog.withdraw()
+    dialog.transient(gui.root)
+    dialog.title(tr("擴充工具要求權限"))
+    dialog.resizable(False, False)
+    gui._permission_prompt = dialog
+
+    body = ttk.Frame(dialog, padding=16)
+    body.pack(fill="both", expand=True)
+    ttk.Label(
+        body, text=tr("「{name}」要求以下權限：").format(name=tool_name(tool, connector_status)),
+        justify="left",
+    ).pack(anchor="w")
+    variables = {}
+    for item in capabilities:
+        variable = tk.BooleanVar(value=True)
+        ttk.Checkbutton(body, text=tr(PERMISSION_TEXT[item]), variable=variable).pack(
+            anchor="w", padx=(12, 0), pady=(4, 0),
+        )
+        variables[item] = variable
+    ttk.Label(
+        body, text=tr("請只允許信任的工具。之後可在「擴充工具」視窗修改。"),
+        foreground="#666666", justify="left",
+    ).pack(anchor="w", pady=(10, 0))
+
+    def finish(allow):
+        allowed = tuple(item for item in capabilities if allow and variables[item].get())
+        declined = tuple(item for item in capabilities if item not in allowed)
+        dialog.destroy()
+        current = _load_settings()
+        if current.tool(tool.tool_id) is None:
+            # Removed meanwhile, or the settings could not be read: saving now
+            # would write an empty or outdated tool list.
+            return
+        settings = answer_permission_request(current, tool.tool_id, allowed, declined)
+        try:
+            apply_extension_settings(gui, settings)
+        except OSError as exc:
+            messagebox.showerror(
+                tr("儲存失敗"),
+                tr("無法安全寫入 config.ini。\n\n錯誤資訊：{error}").format(error=exc),
+                parent=gui.root,
+            )
+
+    def dismiss():
+        # Closed without an answer: ask again the next time S2P starts.
+        if not hasattr(gui, "_permission_prompt_dismissed"):
+            gui._permission_prompt_dismissed = set()
+        gui._permission_prompt_dismissed.add((tool.tool_id, tuple(capabilities)))
+        dialog.destroy()
+
+    buttons = ttk.Frame(body)
+    buttons.pack(anchor="e", pady=(14, 0))
+    deny_button = ttk.Button(buttons, text=tr("不允許"), command=lambda: finish(False))
+    deny_button.pack(side="right")
+    allow_button = ttk.Button(buttons, text=tr("允許"), command=lambda: finish(True))
+    allow_button.pack(side="right", padx=(0, 8))
+    dialog.protocol("WM_DELETE_WINDOW", dismiss)
+    dialog.bind("<Escape>", lambda _event: dismiss())
+
+    def on_destroy(event):
+        if event.widget is dialog and getattr(gui, "_permission_prompt", None) is dialog:
+            gui._permission_prompt = None
+
+    dialog.bind("<Destroy>", on_destroy)
+    dialog._s2p_variables = variables
+    dialog._s2p_buttons = {"allow": allow_button, "deny": deny_button}
+    gui._center_child_window(dialog)
+    gui._bring_child_to_front(dialog, allow_button)
+    return dialog
+
+
 # Built-in tools ship with S2P and open through the GUI's own launcher; they do
 # not use the Extensions pipe, so they work even when no tool is enabled.
 BUILTIN_GAMEPAD_TESTER = "builtin.gamepad_tester"
@@ -246,7 +447,7 @@ BUILTIN_TOOLS = ((BUILTIN_GAMEPAD_TESTER, "手把測試", "open_gamepad_test_win
 
 NOTES_TITLE = "擴充工具注意事項："
 NOTES = (
-    "擴充工具是另外安裝的獨立程式，只能依你允許的權限提交輸入或讀取控制器狀態。",
+    "擴充工具是另外安裝的獨立程式，只能依你允許的權限提交輸入、讀取控制器狀態或送出鍵盤／滑鼠。",
     "請只安裝信任來源的工具。擴充工具由其開發者提供，使用後的操作與結果由使用者自行負責。",
     "部分遊戲或線上服務可能禁止外部輸入或自動化操作，使用前請先確認相關規範。",
     "S2P 仍是唯一的虛擬手把輸出；同一支搖桿只能由一個工具控制，實體搖桿優先。",
@@ -348,7 +549,10 @@ def open_extensions_window(gui):
     columns = (
         ("enabled", "啟用", ("✓",), "center"),
         ("name", "工具", ("S2P-Joystick-Macro",), "w"),
-        ("permissions", "權限", (tr("輸入") + " / " + tr("讀取"), tr("內建")), "w"),
+        # Wide enough for all four permissions, so none is ever cut off.
+        ("permissions", "權限", (
+            " / ".join(tr(item) for item in ("輸入", "讀取", "實體鍵鼠", "送出鍵鼠")), tr("內建"),
+        ), "w"),
         ("status", "狀態", (
             tr("等待連線（連接程式未啟動）"),
             tr("已連接") + " · " + tr(UPDATE_TEXT[UPDATE_AVAILABLE]).format(latest="0.10.10"),
@@ -397,21 +601,28 @@ def open_extensions_window(gui):
     # -- permissions of the selected tool ----------------------------------------
     options = ttk.Frame(frame)
     options.grid(row=3, column=0, sticky="w", pady=(8, 0))
-    text_widget(ttk.Label, options, "權限").pack(side="left", padx=(0, 8))
+    text_widget(ttk.Label, options, "權限").grid(row=0, column=0, sticky="nw", padx=(0, 8))
     allow_input_var = tk.BooleanVar(value=False)
     allow_read_var = tk.BooleanVar(value=False)
+    allow_hardware_var = tk.BooleanVar(value=False)
+    allow_desktop_var = tk.BooleanVar(value=False)
     option_boxes = []
     for source, variable, key in (
         ("允許提交輸入", allow_input_var, "allow_input"),
         ("允許讀取控制器狀態", allow_read_var, "allow_read"),
+        ("允許實體鍵鼠輸出", allow_hardware_var, "allow_hardware"),
+        ("允許送出鍵盤／滑鼠", allow_desktop_var, "allow_desktop"),
     ):
         box = text_widget(
             ttk.Checkbutton, options, source, variable=variable,
             command=lambda key=key, variable=variable: update_selected(**{key: bool(variable.get())}),
         )
-        box.pack(side="left", padx=(0, 12))
+        # Two per row: four permissions side by side are too wide in English.
+        index = len(option_boxes)
+        box.grid(row=index // 2, column=1 + index % 2, sticky="w", padx=(0, 12))
         option_boxes.append(box)
-    window._s2p_options = dict(zip(("allow_input", "allow_read"), option_boxes))
+    window._s2p_options = dict(zip(
+        ("allow_input", "allow_read", "allow_hardware", "allow_desktop"), option_boxes))
 
     # -- conflict check ------------------------------------------------------
     check_row = ttk.Frame(frame)
@@ -454,7 +665,7 @@ def open_extensions_window(gui):
 
     def persist(settings):
         try:
-            save_extension_settings(settings)
+            apply_extension_settings(gui, settings)  # reloads this window
         except OSError as exc:
             messagebox.showerror(
                 tr("儲存失敗"),
@@ -462,17 +673,6 @@ def open_extensions_window(gui):
                 parent=window,
             )
             return False
-        model["settings"] = settings
-        if read_connector_status() is not None:
-            # Changed tools are dropped and reconnect with the new permissions.
-            try:
-                enqueue_controller_command("extensions_apply")
-            except OSError:
-                pass
-        refresh_tray = getattr(gui, "refresh_extension_tray_items", None)
-        if refresh_tray is not None:
-            refresh_tray()
-        refresh(schedule=False)
         return True
 
     def replace_tool(new_tool):
@@ -546,7 +746,17 @@ def open_extensions_window(gui):
         if tool is None:
             return
         updated = replace(tool, **changes)
-        if not (updated.allow_input or updated.allow_read):
+        # A box the user unticks counts as an answer, so S2P does not ask
+        # about it; ticking it again forgets that answer.
+        declined = set(updated.declined)
+        for field, value in changes.items():
+            if field in CAPABILITY_OF_FIELD:
+                (declined.discard if value else declined.add)(CAPABILITY_OF_FIELD[field])
+        updated = replace(
+            updated, declined=tuple(item for item in PERMISSION_FIELDS if item in declined),
+        )
+        if not (updated.allow_input or updated.allow_read or updated.allow_hardware
+                or updated.allow_desktop):
             messagebox.showwarning(
                 tr("擴充工具"),
                 tr("工具至少需要一項權限才能連線。"),
@@ -618,6 +828,8 @@ def open_extensions_window(gui):
         for box, value, variable in (
             (option_boxes[0], tool.allow_input if tool else False, allow_input_var),
             (option_boxes[1], tool.allow_read if tool else False, allow_read_var),
+            (option_boxes[2], tool.allow_hardware if tool else False, allow_hardware_var),
+            (option_boxes[3], tool.allow_desktop if tool else False, allow_desktop_var),
         ):
             variable.set(value)
             box.state(["!disabled"] if tool else ["disabled"])
@@ -633,6 +845,7 @@ def open_extensions_window(gui):
             return
         settings = model["settings"]
         connector = read_connector_status()
+        model["connector"] = connector
         rows = []
         for key, label, _method in BUILTIN_TOOLS:
             rows.append((key, ("✓", tr(label), tr("內建"), tr("內建工具，隨 S2P 提供")), STATE_CONNECTED))
@@ -649,7 +862,10 @@ def open_extensions_window(gui):
             if result not in (None, "checking") and result.state == UPDATE_AVAILABLE:
                 state = UPDATE_AVAILABLE
             permissions = " / ".join(
-                tr(label) for label, allowed in (("輸入", tool.allow_input), ("讀取", tool.allow_read))
+                tr(label) for label, allowed in (
+                    ("輸入", tool.allow_input), ("讀取", tool.allow_read),
+                    ("實體鍵鼠", tool.allow_hardware), ("送出鍵鼠", tool.allow_desktop),
+                )
                 if allowed
             ) or "—"
             values = ("✓" if tool.enabled else "—", tool_name(tool, connector), permissions, text)
@@ -693,6 +909,13 @@ def open_extensions_window(gui):
 
     window.bind("<Destroy>", on_destroy)
     window._s2p_model = model
+    window._s2p_refresh = lambda: refresh(schedule=False)
+
+    def reload(settings):
+        model["settings"] = settings
+        refresh(schedule=False)
+
+    window._s2p_reload = reload
     refresh()
     gui._center_child_window(window)
     gui._bring_child_to_front(window)

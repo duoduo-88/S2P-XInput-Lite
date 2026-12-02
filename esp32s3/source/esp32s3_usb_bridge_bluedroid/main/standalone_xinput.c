@@ -3,6 +3,7 @@
  * interface or driver is exposed over USB. Third-party notices are retained
  * under third_party/licenses in the repository and release package. */
 #include "standalone_xinput.h"
+#include "bridge_hid_output.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -24,6 +25,7 @@
 #define STANDALONE_USB_MODE_KEY  "usb_hid"
 #define STANDALONE_OUTPUT_MODE_KEY "output_mode"
 #define STANDALONE_MIGRATION_KEY "mode_migration"
+#define STANDALONE_BRIDGE_HID_KEY "bridge_hid"
 static uint8_t s_mode_migration;
 #define MODE_CHORD_BRIDGE           (0x00001000u | 0x00000002u)
 #define MODE_CHORD_HID              (0x00001000u | 0x00000008u)
@@ -32,6 +34,7 @@ static uint8_t s_mode_migration;
 
 #define HID_EP_IN                0x83
 #define HID_EP_SIZE              32
+#define BRIDGE_HID_EP_SIZE       16
 
 enum {
     ITF_NUM_CDC = 0,
@@ -202,7 +205,37 @@ static const uint8_t s_bridge_configuration_descriptor[] = {
     ),
 };
 
+/* Bridge keyboard/mouse (on unless NVS bridge_hid=0). Same device identity as
+ * plain Bridge; the CDC interface keeps its number so the COM port binding is
+ * unchanged. Report layouts match bridge_hid_output.h. */
+static const uint8_t s_bridge_hid_report_descriptor[] = {
+    TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(BRIDGE_HID_KEYBOARD_REPORT_ID)),
+    TUD_HID_REPORT_DESC_MOUSE(HID_REPORT_ID(BRIDGE_HID_MOUSE_REPORT_ID)),
+};
+
+#define BRIDGE_HID_CONFIG_LENGTH \
+    (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN + TUD_HID_DESC_LEN)
+
+static const uint8_t s_bridge_hid_configuration_descriptor[] = {
+    TUD_CONFIG_DESCRIPTOR(
+        1, ITF_NUM_TOTAL, 0, BRIDGE_HID_CONFIG_LENGTH,
+        TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 100
+    ),
+    TUD_CDC_DESCRIPTOR(
+        ITF_NUM_CDC, 0, 0x81, 8, 0x02, 0x82, 64
+    ),
+    TUD_HID_DESCRIPTOR(
+        ITF_NUM_HID, 0, HID_ITF_PROTOCOL_NONE,
+        sizeof(s_bridge_hid_report_descriptor), HID_EP_IN, BRIDGE_HID_EP_SIZE, 1
+    ),
+};
+
 static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
+/* Written by the CDC RX callback, consumed by cdc_task. */
+static portMUX_TYPE s_bridge_hid_mux = portMUX_INITIALIZER_UNLOCKED;
+static bridge_hid_state_t s_bridge_hid;
+static bool s_bridge_hid_requested;
+static bool s_bridge_hid_active;
 static xinput_report_t s_pending_report = {.report_size = 20};
 static bool s_hid_report_dirty;
 static bool s_usb_hid_mode;
@@ -3440,6 +3473,89 @@ esp_err_t standalone_output_mode_store(standalone_output_mode_t mode) {
     return err;
 }
 
+/* On by default: Bridge always offers the keyboard/mouse, which stays idle
+ * until the desktop switches its output to it. Only an explicit stored 0
+ * (bridge_hid off) removes the interface. */
+bool standalone_bridge_hid_load(void) {
+    nvs_handle_t nvs;
+    if (nvs_open(STANDALONE_NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK)
+        return true;
+    uint8_t value = 1;
+    esp_err_t err = nvs_get_u8(nvs, STANDALONE_BRIDGE_HID_KEY, &value);
+    nvs_close(nvs);
+    return !(err == ESP_OK && value == 0);
+}
+
+esp_err_t standalone_bridge_hid_store(bool enabled) {
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(
+        STANDALONE_NVS_NAMESPACE, NVS_READWRITE, &nvs
+    );
+    if (err != ESP_OK) return err;
+    err = nvs_set_u8(nvs, STANDALONE_BRIDGE_HID_KEY, enabled ? 1u : 0u);
+    if (err == ESP_OK) err = nvs_commit(nvs);
+    nvs_close(nvs);
+    return err;
+}
+
+void standalone_xinput_request_bridge_hid(bool enabled) {
+    s_bridge_hid_requested = enabled;
+}
+
+bool standalone_xinput_bridge_hid_active(void) {
+    return s_bridge_hid_active;
+}
+
+static uint32_t bridge_hid_now_ms(void) {
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+void standalone_xinput_bridge_hid_command(const char *line) {
+    bridge_hid_command_t command;
+    bridge_hid_parse_command(line, &command);
+    uint32_t now = bridge_hid_now_ms();
+    portENTER_CRITICAL(&s_bridge_hid_mux);
+    if (s_bridge_hid_active) bridge_hid_apply(&s_bridge_hid, &command, now);
+    portEXIT_CRITICAL(&s_bridge_hid_mux);
+}
+
+void standalone_xinput_bridge_hid_pump(bool host_ok) {
+    if (!s_bridge_hid_active) return;
+    bool usb_ready = tud_ready() && tud_hid_ready();
+    uint8_t report[BRIDGE_HID_KEYBOARD_REPORT_LEN];
+    uint8_t report_id = 0;
+    uint16_t length = 0;
+    uint32_t now = bridge_hid_now_ms();
+    portENTER_CRITICAL(&s_bridge_hid_mux);
+    (void)bridge_hid_poll(&s_bridge_hid, host_ok, now);
+    if (usb_ready) {
+        if (bridge_hid_take_keyboard_report(&s_bridge_hid, report)) {
+            report_id = BRIDGE_HID_KEYBOARD_REPORT_ID;
+            length = BRIDGE_HID_KEYBOARD_REPORT_LEN;
+        } else if (bridge_hid_take_mouse_report(&s_bridge_hid, report)) {
+            report_id = BRIDGE_HID_MOUSE_REPORT_ID;
+            length = BRIDGE_HID_MOUSE_REPORT_LEN;
+        }
+    }
+    portEXIT_CRITICAL(&s_bridge_hid_mux);
+    if (!length || tud_hid_report(report_id, report, length)) return;
+    portENTER_CRITICAL(&s_bridge_hid_mux);
+    if (report_id == BRIDGE_HID_KEYBOARD_REPORT_ID)
+        bridge_hid_restore_keyboard(&s_bridge_hid);
+    else
+        bridge_hid_restore_mouse(&s_bridge_hid, report);
+    portEXIT_CRITICAL(&s_bridge_hid_mux);
+}
+
+void standalone_xinput_bridge_hid_stats(
+    uint32_t *invalid_commands, uint32_t *timeout_releases
+) {
+    portENTER_CRITICAL(&s_bridge_hid_mux);
+    if (invalid_commands) *invalid_commands = s_bridge_hid.invalid_commands;
+    if (timeout_releases) *timeout_releases = s_bridge_hid.timeout_releases;
+    portEXIT_CRITICAL(&s_bridge_hid_mux);
+}
+
 const char *standalone_usb_serial(void) {
     if (!s_usb_serial[0]) {
         uint8_t mac[6];
@@ -3459,6 +3575,11 @@ void standalone_xinput_configure(
     (void)standalone_usb_serial();
     s_configured_output_mode = mode;
     s_usb_hid_mode = mode == STANDALONE_OUTPUT_HID;
+    s_bridge_hid_active =
+        mode == STANDALONE_OUTPUT_BRIDGE && s_bridge_hid_requested;
+    portENTER_CRITICAL(&s_bridge_hid_mux);
+    memset(&s_bridge_hid, 0, sizeof(s_bridge_hid));
+    portEXIT_CRITICAL(&s_bridge_hid_mux);
     s_mode_chord_candidate = (standalone_output_mode_t)-1;
     s_mode_chord_channel = -1;
     s_mode_chord_started_us = 0;
@@ -3473,7 +3594,9 @@ void standalone_xinput_configure(
             sizeof(s_hid_string_descriptors) / sizeof(s_hid_string_descriptors[0]);
     } else {
         config->device_descriptor = &s_bridge_device_descriptor;
-        config->configuration_descriptor = s_bridge_configuration_descriptor;
+        config->configuration_descriptor = s_bridge_hid_active
+            ? s_bridge_hid_configuration_descriptor
+            : s_bridge_configuration_descriptor;
         config->string_descriptor = s_bridge_string_descriptors;
         config->string_descriptor_count =
             sizeof(s_bridge_string_descriptors) / sizeof(s_bridge_string_descriptors[0]);
@@ -3797,6 +3920,11 @@ static void wake_output_if_pending(void) {
     portENTER_CRITICAL(&s_state_mux);
     pending = s_hid_report_dirty;
     portEXIT_CRITICAL(&s_state_mux);
+    if (!pending && s_bridge_hid_active) {
+        portENTER_CRITICAL(&s_bridge_hid_mux);
+        pending = bridge_hid_report_pending(&s_bridge_hid);
+        portEXIT_CRITICAL(&s_bridge_hid_mux);
+    }
     if (pending && s_wakeup_cb) s_wakeup_cb();
 }
 
@@ -3973,7 +4101,30 @@ bool standalone_xinput_take_rumble(
 
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance) {
     (void)instance;
-    return s_hid_report_descriptor;
+    return s_bridge_hid_active
+        ? s_bridge_hid_report_descriptor : s_hid_report_descriptor;
+}
+
+static uint16_t bridge_hid_get_report(
+    uint8_t report_id, uint8_t *buffer, uint16_t requested_length
+) {
+    uint8_t report[BRIDGE_HID_KEYBOARD_REPORT_LEN] = {0};
+    uint16_t length;
+    portENTER_CRITICAL(&s_bridge_hid_mux);
+    if (report_id == BRIDGE_HID_KEYBOARD_REPORT_ID) {
+        report[0] = s_bridge_hid.modifiers;
+        memcpy(report + 2, s_bridge_hid.keys, BRIDGE_HID_KEYS);
+        length = BRIDGE_HID_KEYBOARD_REPORT_LEN;
+    } else if (report_id == BRIDGE_HID_MOUSE_REPORT_ID) {
+        report[0] = s_bridge_hid.buttons;  /* no motion in a polled report */
+        length = BRIDGE_HID_MOUSE_REPORT_LEN;
+    } else {
+        length = 0;
+    }
+    portEXIT_CRITICAL(&s_bridge_hid_mux);
+    if (length > requested_length) length = requested_length;
+    memcpy(buffer, report, length);
+    return length;
 }
 
 uint16_t tud_hid_get_report_cb(
@@ -3981,7 +4132,12 @@ uint16_t tud_hid_get_report_cb(
     uint8_t *buffer, uint16_t requested_length
 ) {
     (void)instance;
-    (void)report_id;
+    if (s_bridge_hid_active) {
+        if (report_type != HID_REPORT_TYPE_INPUT || !buffer ||
+                requested_length == 0)
+            return 0;
+        return bridge_hid_get_report(report_id, buffer, requested_length);
+    }
     if (!s_usb_hid_mode || report_type != HID_REPORT_TYPE_INPUT ||
             !buffer || requested_length == 0) {
         return 0;

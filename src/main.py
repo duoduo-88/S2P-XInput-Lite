@@ -22,6 +22,7 @@ from xinput_controller import (
 from audio_haptics import AudioHaptics
 from input_dispatcher import InputDispatcher
 from extension_bridge import ExtensionManager, describe_tool_changes, load_extension_settings
+from hardware_desktop_output import HardwareOutputController
 import serial
 from version import APP_TITLE, VERSION
 from config_utils import (
@@ -50,6 +51,11 @@ from console_i18n import current_language, set_language_from_config
 from console_i18n import localized_print as print
 from console_i18n import localized_input as input
 from hidhide_manager import reconcile_active_hidhide
+from conflict_detection import (
+    conflict_warning,
+    detect_conflicting_programs,
+    hidhide_warning,
+)
 from idle_disconnect import (
     IdleActivityTracker,
     load_idle_disconnect_minutes,
@@ -334,6 +340,13 @@ def _run_connector():
             "若其他工具已先開啟，請完全退出後重新插拔手把。",
             "If another tool was already open, fully exit it and reconnect the controller.",
         ))
+        conflict_message = conflict_warning(
+            detect_conflicting_programs(), current_language()
+        )
+        if conflict_message:
+            print(conflict_message)
+        if hidhide_status.get("state") != "ready":
+            print(hidhide_warning(current_language()))
         connection_mode = "wired"
     else:
         print(tr("正在自動偵測 ESP32...", "Detecting ESP32 automatically..."))
@@ -416,6 +429,9 @@ def _run_connector():
     try:
         if connection_mode == "wired":
             controller = WiredController(wired_entry)
+            controller.physical_hidden = (
+                hidhide_status.get("state") == "ready"
+            )
             controller.set_audio_haptics_active(
                 config.get("audio_haptics", "mode", fallback="GAME")
                 .strip().upper() in ("AUDIO", "MIX")
@@ -456,6 +472,7 @@ def _run_connector():
     cleanup_complete = False
     input_dispatcher = None
     extensions = None
+    hardware_output = None
     gc_was_enabled = gc.isenabled()
 
     def set_input_gc_suppressed(active):
@@ -481,6 +498,13 @@ def _run_connector():
                 extensions.close()
             except Exception as exc:
                 print(tr(f"擴充工具清理失敗：{exc}", f"Extensions cleanup failed: {exc}"))
+        if hardware_output is not None:
+            # Release ESP32 keyboard/mouse keys while the bridge is still open.
+            try:
+                hardware_output.close()
+            except Exception as exc:
+                print(tr(f"實體鍵鼠輸出清理失敗：{exc}",
+                         f"Hardware keyboard/mouse cleanup failed: {exc}"))
 
         def close_transport():
             try:
@@ -991,6 +1015,8 @@ def _run_connector():
         nonlocal gyro_initialization_tracking
         nonlocal gyro_initialization_announced
         nonlocal active_connection
+        if hardware_output is not None:
+            hardware_output.transport_lost()
         active_connection = None
         transport_lost = True
         stop_requested = True
@@ -1216,10 +1242,32 @@ def _run_connector():
         extension_tools_seen = current
         return status
 
+    # Optional ESP32 USB keyboard/mouse; an extension tool switches to it.
+    def report_hardware_output(active, reason):
+        if active:
+            print(tr(
+                "實體鍵鼠輸出已開啟：鍵盤／滑鼠映射改由 ESP32 的 USB 鍵盤與滑鼠送出。",
+                "Hardware keyboard/mouse output is on: mappings leave the ESP32's USB keyboard and mouse.",
+            ))
+        else:
+            print(tr(
+                f"實體鍵鼠輸出已關閉，改回軟體模擬（{reason}）。",
+                f"Hardware keyboard/mouse output is off; back to injected output ({reason}).",
+            ))
+
+    desktop_backend = getattr(xinput, "desktop_output_backend", None)
+    if desktop_backend is not None:
+        hardware_output = HardwareOutputController(
+            desktop_backend,
+            transport=controller if isinstance(controller, ESP32Bridge) else None,
+            log=report_hardware_output,
+        )
+
     # Nothing runs for Extensions unless the user enabled it.
     extensions = ExtensionManager(
         xinput, server_version=VERSION, controller_info=extension_controller_info,
         host_pid=gui_pid,  # tools close together with the S2P window
+        hardware_output=hardware_output,
     )
     try:
         extension_settings = apply_extension_settings(startup=True)

@@ -70,7 +70,7 @@ class ProfileTests(unittest.TestCase):
             "Audio": ("AUDIO", "OFF"),
             "FPS-COMP": ("GAME", "HOLD"),
             "FPS-IMM": ("MIX", "HOLD"),
-            "Racing": ("GAME", "OFF"),
+            "Racing": ("GAME", "TOGGLE"),
             "Rhythm": ("AUDIO", "OFF"),
             "Movie": ("AUDIO", "OFF"),
         }
@@ -107,8 +107,11 @@ class ProfileTests(unittest.TestCase):
             )
             for target in dict(profile.items("buttons")).values():
                 validate_button_target(target)
+            # Racing steers by tilting, toggled on C so ZL stays LT (brake).
             self.assertEqual(
-                profile.get("gyro_mapping", "activation_buttons"), "ZL", name
+                profile.get("gyro_mapping", "activation_buttons"),
+                "C" if name == "Racing" else "ZL",
+                name,
             )
             self.assertEqual(
                 profile.get("audio_haptics", "mode"), audio_mode, name
@@ -260,7 +263,9 @@ class ProfileTests(unittest.TestCase):
                         dict(packaged.items(section)),
                     )
                 self.assertEqual(
-                    profile.get("gyro_mapping", "activation_buttons"), "ZL"
+                    profile.get("gyro_mapping", "activation_buttons"),
+                    "C" if name == "Racing" else "ZL",
+                    name,
                 )
 
     def test_bundled_profile_copies_match_packaged_release_sources(self):

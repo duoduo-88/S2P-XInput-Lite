@@ -17,6 +17,23 @@ from collections import deque
 from console_i18n import current_language
 from console_i18n import localized_print as print
 from config_utils import CONFIG_PATH, resolve_wired_calibration_id
+from conflict_detection import (
+    conflict_warning,
+    detect_conflicting_programs,
+    hidhide_warning,
+)
+from controller_audio import (
+    audio_disable_failed_notice,
+    audio_disabled_notice,
+    controller_audio_endpoints,
+    disable_controller_audio,
+)
+from usb_environment import (
+    describe_usb_environment,
+    external_hub_warning,
+    release_label,
+    summarize_usb_environment,
+)
 from rumble_protocol import (
     CONNECTION_FEEDBACK_PATTERN,
     CONNECTION_HF_FREQUENCY,
@@ -38,6 +55,13 @@ OUTPUT_REPORT_ID_PRO2 = 0x02
 PRO2_OUTPUT_REPORT_BODY_SIZE = 0x2A
 USB_COMMAND_INTERFACE = 1
 USB_COMMAND_ENDPOINT_OUT = 0x02
+
+# hidapi cancels a Windows HID write after 1000 ms; a failure this slow means
+# the controller refused the output report.
+RUMBLE_WRITE_TIMEOUT_S = 0.9
+RUMBLE_TIMEOUT_PAUSE_S = 2.0
+RUMBLE_TIMEOUT_PAUSE_MAX_S = 16.0
+RUMBLE_TIMEOUT_NOTICE_INTERVAL_S = 30.0
 
 USB_INIT_COMMAND = bytes([
     0x03, 0x91, 0x00, 0x0D, 0x00, 0x08,
@@ -74,6 +98,17 @@ def usb_startup_commands():
     )
 _native_winusb_warned = False
 _native_winusb_last_error = "not attempted"
+# The same result per thread: the delayed re-init worker can call
+# initialize_usb_reports() while a new connection reads its own result.
+_winusb_thread_state = threading.local()
+# WinUSB opens interface 1 exclusively, so two overlapping startups (a
+# delayed re-init from the previous connection and a new connection) would
+# make one fail with error 5 and log it as "used by another program".
+_usb_init_lock = threading.Lock()
+# A WinUSB write has no pipe timeout; never let a stuck startup block a new
+# connection forever. Normal startups take about 0.1-0.2 s.
+USB_INIT_LOCK_TIMEOUT_S = 3.0
+USB_INIT_BUSY_ERROR = "previous USB startup still running"
 
 
 def tr(zh, en):
@@ -304,7 +339,7 @@ def _write_commands_native_winusb(commands):
     for guid in _pro2_winusb_interface_guids():
         paths.extend(_winusb_device_paths(guid))
     if not paths:
-        _native_winusb_last_error = "no WinUSB interface path"
+        _native_winusb_last_error = _winusb_thread_state.last_error = "no WinUSB interface path"
         return False
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -372,7 +407,7 @@ def _write_commands_native_winusb(commands):
             None, open_existing, normal | overlapped, None,
         )
         if file_handle == invalid_handle:
-            _native_winusb_last_error = (
+            _native_winusb_last_error = _winusb_thread_state.last_error = (
                 f"CreateFileW failed: {ctypes.get_last_error()}"
             )
             continue
@@ -405,10 +440,10 @@ def _write_commands_native_winusb(commands):
                         ctypes.get_last_error(), "WinUsb_WritePipe failed"
                     )
                 time.sleep(0.02)
-            _native_winusb_last_error = "success"
+            _native_winusb_last_error = _winusb_thread_state.last_error = "success"
             return True
         except Exception as exc:
-            _native_winusb_last_error = repr(exc)
+            _native_winusb_last_error = _winusb_thread_state.last_error = repr(exc)
             if not _native_winusb_warned:
                 _native_winusb_warned = True
                 print(tr(
@@ -425,11 +460,50 @@ def _write_commands_native_winusb(commands):
     return False
 
 
-def initialize_usb_reports():
-    """Best-effort interface-1 startup needed for full 0x05 motion reports."""
+def initialize_usb_reports(details=None, should_run=None):
+    """Best-effort interface-1 startup needed for full 0x05 motion reports.
+
+    ``details`` (a dict) receives ``route`` ("WinUSB", "libusb" or None) and
+    ``winusb_error`` for this call only, unaffected by other threads.
+    Startups run one at a time; ``should_run`` is checked once this call
+    holds the lock, and returning False skips the startup. If another
+    startup holds the lock past ``USB_INIT_LOCK_TIMEOUT_S``, this call gives
+    up so the caller can fall back to HID.
+    """
+    def skipped(reason):
+        if details is not None:
+            details["route"] = None
+            details["winusb_error"] = reason
+        return False
+
+    if not _usb_init_lock.acquire(timeout=USB_INIT_LOCK_TIMEOUT_S):
+        return skipped(USB_INIT_BUSY_ERROR)
+    try:
+        if should_run is not None and not should_run():
+            return skipped("skipped")
+        return _initialize_usb_reports_locked(details)
+    finally:
+        _usb_init_lock.release()
+
+
+def _initialize_usb_reports_locked(details):
     commands = usb_startup_commands()
+    _winusb_thread_state.last_error = "not attempted"
     if _write_commands_native_winusb(commands):
+        if details is not None:
+            details["route"] = "WinUSB"
+            details["winusb_error"] = _winusb_thread_state.last_error
         return True
+    if details is not None:
+        details["route"] = None
+        details["winusb_error"] = _winusb_thread_state.last_error
+    libusb_ok = _initialize_usb_reports_libusb(commands)
+    if libusb_ok and details is not None:
+        details["route"] = "libusb"
+    return libusb_ok
+
+
+def _initialize_usb_reports_libusb(commands):
     usb_core, usb_util, backend = _pyusb_backend()
     if usb_core is None:
         return False
@@ -601,6 +675,20 @@ class WiredController:
         self._rumble_priority_intervals_ms = deque(maxlen=512)
         self._rumble_zero_latencies_ms = deque(maxlen=128)
         self._last_rumble_warning = 0.0
+        self._rumble_paused_until = 0.0
+        self._rumble_paused_generation = None
+        self._rumble_timeout_streak = 0
+        self._last_rumble_timeout_notice = 0.0
+        # Set by the connector from HidHide status: True when games cannot see
+        # the physical controller, False when they can, None when unknown.
+        self.physical_hidden = None
+        # Per-path device-tree summary (cfgmgr32 walk) and the current
+        # connection's USB setup, reported in the diagnostic log.
+        self._usb_path_summaries = {}
+        self._usb_environment = None
+        self._audio_disable_failure_reported = False
+        self._rumble_write_timeouts = 0
+        self._last_rumble_write_error = None
         self._recover_requested = threading.Event()
         self._connection_generation = 0
 
@@ -809,6 +897,9 @@ class WiredController:
         self._recover_requested.clear()
         self._rumble_write_failures = 0
         self._rumble_congested_until = 0.0
+        self._rumble_paused_until = 0.0
+        self._rumble_timeout_streak = 0
+        self._last_rumble_timeout_notice = 0.0
         self.preferred_path = path
         serial = str(entry.get("serial_number") or "").strip()
         normalized = "".join(char for char in serial.upper() if char.isalnum())
@@ -832,9 +923,14 @@ class WiredController:
         self.full_report = bool(probe and probe[0] == REPORT_ID_COMMON)
         # Always enable the complete motion feature mask, including the
         # magnetometer used by 9-axis orientation.
-        initialized = initialize_usb_reports()
+        init_details = {}
+        initialized = initialize_usb_reports(init_details)
+        init_route = init_details.get("route")
+        native_init_error = init_details.get("winusb_error")
         if not initialized:
             initialized = self._send_startup_reports_hid(device)
+            if initialized:
+                init_route = "HID"
         with self._state_lock:
             self._connection_generation += 1
             generation = self._connection_generation
@@ -879,7 +975,11 @@ class WiredController:
                 "USB 初始化命令未確認；請關閉 Steam 或其他手把程式後重新插拔。基本輸入仍可使用。",
                 "USB startup commands were not confirmed. Close Steam or other controller apps, then reconnect the cable. Basic input remains available.",
             ))
+        # Before the first rumble, and before the diagnostics snapshot so it
+        # records the endpoints' state after disabling them.
+        self._ensure_controller_audio_disabled()
         self._start_connection_rumble(generation)
+        self._record_usb_environment(entry, path, init_route, native_init_error)
 
         deltas = []
         last_report = None
@@ -933,6 +1033,37 @@ class WiredController:
             if callback is not None:
                 callback(payload)
 
+    def _record_usb_environment(self, entry, path, init_route, native_init_error):
+        """Keep this connection's USB setup for the diagnostic log.
+
+        The console stays quiet unless there is something to act on: an
+        external hub is named once per path. A failed startup already has its
+        own console message.
+        """
+        try:
+            first_time = path not in self._usb_path_summaries
+            if first_time:
+                self._usb_path_summaries[path] = summarize_usb_environment(
+                    describe_usb_environment(path)
+                )
+            summary = self._usb_path_summaries[path]
+            self._usb_environment = {
+                "firmware": release_label(entry.get("release_number")),
+                "init_route": init_route,
+                "winusb_error": native_init_error,
+                "controller_audio": [
+                    f"{flow}:{'enabled' if enabled else 'disabled'}"
+                    for flow, _endpoint, enabled in controller_audio_endpoints()
+                ],
+                **summary,
+            }
+            if first_time:
+                warning = external_hub_warning(summary, current_language())
+                if warning:
+                    print(warning)
+        except Exception as exc:
+            self._usb_environment = {"error": repr(exc)}
+
     def _path_present(self, path):
         return any(entry.get("path") == path for entry in enumerate_wired_controllers())
 
@@ -955,10 +1086,34 @@ class WiredController:
         def worker():
             for delay in (0.8, 1.8):
                 time.sleep(delay)
-                if not self.running or generation != self._connection_generation:
+                if not self._generation_is_current(generation):
                     return
-                initialize_usb_reports()
+                initialize_usb_reports(
+                    should_run=lambda: self._generation_is_current(generation)
+                )
+            # A newly plugged controller's sound endpoints can appear after
+            # its HID interface; check again once they have settled.
+            if self._generation_is_current(generation):
+                self._ensure_controller_audio_disabled()
         threading.Thread(target=worker, daemon=True, name="WiredUsbReinit").start()
+
+    def _ensure_controller_audio_disabled(self):
+        """Disable the controller's own headphone and microphone endpoints.
+
+        Verified on hardware: sound played through the controller while
+        rumble is written makes it refuse rumble until it is replugged.
+        """
+        disabled, error = disable_controller_audio()
+        language = current_language()
+        if disabled:
+            print(audio_disabled_notice(language))
+        elif error and not self._audio_disable_failure_reported:
+            self._audio_disable_failure_reported = True
+            print(audio_disable_failed_notice(error, language))
+        return disabled
+
+    def _generation_is_current(self, generation):
+        return bool(self.running and generation == self._connection_generation)
 
     def _start_connection_rumble(self, generation):
         def worker():
@@ -1286,6 +1441,19 @@ class WiredController:
                 # able to replace that older state and shorten a 16.6 ms wait
                 # to the 7.5 ms priority cadence. Claim only when it is time to
                 # start the HID write.
+                # After a write timeout the controller is not accepting output
+                # reports. Hold the latest state (newer submissions still
+                # replace it) and retry once the pause ends; input is unaffected.
+                # The pause belongs to the connection that timed out; a
+                # reconnect must not inherit it.
+                paused_for = self._rumble_paused_until - time.perf_counter()
+                if (
+                    paused_for > 0.0
+                    and self._rumble_paused_generation == generation
+                ):
+                    time.sleep(min(paused_for, 0.02))
+                    continue
+
                 with self._rumble_lock:
                     if self._rumble_slot is not state:
                         continue
@@ -1428,9 +1596,21 @@ class WiredController:
                                     written = device.write(report)
                                 except TypeError:
                                     written = device.write(list(report))
-                            except Exception:
+                            except Exception as exc:
                                 written = None
+                                self._last_rumble_write_error = repr(exc)
                             finished = time.perf_counter()
+                            if written is None or written <= 0:
+                                # hidapi keeps the Windows error of the last
+                                # failed call; read it before the next write.
+                                try:
+                                    error_text = device.error()
+                                except Exception:
+                                    error_text = None
+                                if error_text:
+                                    self._last_rumble_write_error = str(
+                                        error_text
+                                    ).strip()
 
                 if not attempted:
                     if sleep_for > 0.0:
@@ -1438,6 +1618,33 @@ class WiredController:
                     continue
 
                 elapsed = finished - started
+                succeeded = written is not None and written > 0
+                # hidapi gives a Windows HID write 1000 ms and then cancels it.
+                # A failure that took that long means the controller refused
+                # the report (usually another program also controls it), not
+                # a slow link. Reopening does not help, so pause rumble instead.
+                if not succeeded and elapsed >= RUMBLE_WRITE_TIMEOUT_S:
+                    with self._rumble_lock:
+                        self._rumble_send_failures += 1
+                        self._rumble_write_timeouts += 1
+                        # A refused stop frame would leave the motors running
+                        # with nothing left to send; keep it for the retry
+                        # unless a newer state has already replaced it.
+                        if is_zero and self._rumble_slot is None:
+                            self._rumble_slot = (
+                                data,
+                                submitted_at,
+                                pending_since,
+                                True,
+                                True,
+                                generation,
+                            )
+                    if is_zero:
+                        inactive = max(0, inactive - 1)
+                    self._handle_rumble_write_timeout(
+                        finished, elapsed, generation
+                    )
+                    continue
                 # Pace write *starts*. A slow HID call already consumes the
                 # interval; waiting again from its completion would double the
                 # intended backoff (for example 45 ms + another 45 ms).
@@ -1454,8 +1661,9 @@ class WiredController:
                             f"USB rumble output congested ({elapsed * 1000:.1f} ms); temporarily reducing the send rate.",
                         ))
 
-                if written is not None and written > 0:
+                if succeeded:
                     self._rumble_write_failures = 0
+                    self._rumble_timeout_streak = 0
                     with self._rumble_lock:
                         self._rumble_send_successes += 1
                 else:
@@ -1472,6 +1680,57 @@ class WiredController:
                 except Exception:
                     pass
 
+    def _handle_rumble_write_timeout(self, finished, elapsed, generation=None):
+        """Pause rumble after a refused write and explain the likely cause."""
+        self._rumble_timeout_streak += 1
+        exponent = min(self._rumble_timeout_streak - 1, 5)
+        pause = min(
+            RUMBLE_TIMEOUT_PAUSE_MAX_S,
+            RUMBLE_TIMEOUT_PAUSE_S * (2 ** exponent),
+        )
+        self._rumble_paused_generation = generation
+        self._rumble_paused_until = finished + pause
+        now = time.monotonic()
+        if (
+            now - self._last_rumble_timeout_notice
+            < RUMBLE_TIMEOUT_NOTICE_INTERVAL_S
+        ):
+            return
+        self._last_rumble_timeout_notice = now
+        print(tr(
+            f"USB 震動寫入逾時（{elapsed * 1000:.0f} ms）：手把沒有接收震動指令，"
+            f"暫停震動 {pause:.0f} 秒後再試；按鍵與陀螺儀不受影響。",
+            f"USB rumble write timed out ({elapsed * 1000:.0f} ms): the controller "
+            f"did not accept the rumble report. Rumble paused for {pause:.0f} s; "
+            "buttons and gyro are unaffected.",
+        ))
+        if self._last_rumble_write_error:
+            print(tr(
+                f"Windows 回報的錯誤：{self._last_rumble_write_error}",
+                f"Error reported by Windows: {self._last_rumble_write_error}",
+            ))
+        language = current_language()
+        # The usual cause, verified on hardware: sound playing through the
+        # controller's headphone endpoint. Disable it now so a replug sticks.
+        self._ensure_controller_audio_disabled()
+        hints = [tr(
+            "最常見的原因是聲音經由手把的耳機孔播放：手把同時播放聲音與震動時會出錯，"
+            "之後一直拒收震動。S2P 會自動停用手把的耳機與麥克風，"
+            "請拔插手把 USB 線一次即可恢復。",
+            "The usual cause is sound playing through the controller's headphone "
+            "jack: the controller fails while playing sound and rumbling at once, "
+            "then keeps refusing rumble. S2P disables the controller's headphone "
+            "and microphone; unplug and replug the controller's USB cable once to "
+            "recover.",
+        )]
+        message = conflict_warning(detect_conflicting_programs(), language)
+        if message is not None:
+            hints.append(message.rstrip())
+        if self.physical_hidden is False:
+            hints.append(hidhide_warning(language))
+        for hint in hints:
+            print(hint)
+
     def reset_rumble_diagnostics(self):
         """Reset counters after connection haptics and before a measurement."""
         with self._rumble_lock:
@@ -1480,6 +1739,7 @@ class WiredController:
             self._rumble_send_attempts = 0
             self._rumble_send_successes = 0
             self._rumble_send_failures = 0
+            self._rumble_write_timeouts = 0
             self._rumble_send_intervals_ms.clear()
             self._rumble_direct_intervals_ms.clear()
             self._rumble_priority_intervals_ms.clear()
@@ -1498,6 +1758,9 @@ class WiredController:
                 "send_attempts": self._rumble_send_attempts,
                 "send_successes": self._rumble_send_successes,
                 "send_failures": self._rumble_send_failures,
+                "write_timeouts": self._rumble_write_timeouts,
+                "last_write_error": self._last_rumble_write_error,
+                "usb_environment": self._usb_environment,
                 "interval_samples": len(intervals),
                 "zero_latency_samples": len(zero_latencies),
             }

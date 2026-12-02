@@ -158,6 +158,7 @@ from gui_sections.direction_deadzone import DirectionDeadzonePreview
 from gui_sections.extensions import open_extensions_window as _open_extensions_window
 from gui_sections.extensions import open_extension_tool as _open_extension_tool
 from gui_sections.extensions import tray_items as _extension_tray_items
+from gui_sections.extensions import check_permission_requests as _check_extension_permissions
 from gui_sections import (
     build_main_layout,
     build_stick_section,
@@ -5474,6 +5475,12 @@ class ConfigGUI:
                 self._show_esp32_mode_migration(
                     diagnostics.get("identity") or diagnostics.get("capabilities") or {}
                 )
+            if age <= 3.0 and data.get("state") != "stopped":
+                try:
+                    # A tool asked for permissions the user has not decided on.
+                    _check_extension_permissions(self, data)
+                except Exception:  # never break the status poll
+                    pass
             state = data.get("state", "stopped")
             if age > 3.0 and state != "stopped":
                 state = "stopped"

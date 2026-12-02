@@ -48,17 +48,20 @@ S2P-XInput-Lite 透過本機 Windows Named Pipe 接收獨立擴充工具（S2P-E
 設定（`config.ini`，全域，不隨方案切換）：
 
 ```ini
-[extensions]
-enabled = true
-
 [extensions.tool.1a2b3c4d]
 order = 0
-path = C:\Tools\S2P-Joystick-Macro.exe
+path = C:\Tools\S2P-KBM-Macro.exe
 enabled = true
 auto_launch = false
 allow_input = true
-allow_read = false
+allow_read = true
+allow_hardware = false
+allow_desktop = true
+declined = hardware_output
 ```
+
+`declined` 列出使用者按了「不允許」（或取消勾選）的權限，S2P 不會再詢問；在擴充工具視窗重新勾選即從清單移除。
+清單為空時不寫入這個鍵。
 
 ## 連線與安全
 
@@ -78,7 +81,9 @@ allow_read = false
   同一位使用者連線。
 - 辨識：客戶端行程的映像檔路徑必須等於清單中某個啟用工具的 EXE，或 hello 帶有 S2P 啟動該工具時發出的
   權杖（`.py` 開發用腳本走這條路徑）。其他程式會收到 `unauthorized`。
-- 權限分開授予：`input`（提交輸入）預設允許，`read`（讀取控制器狀態）預設關閉，由使用者在清單中逐一開啟。
+- 權限分開授予：`input`（提交輸入）預設允許，`read`、`hardware_output`、`desktop_input` 預設關閉。
+  工具取得的是 hello 宣告與使用者允許的交集。已連線的工具宣告了使用者既未允許也未拒絕的權限時，
+  S2P 主視窗會詢問一次（每項預設勾選），工具依回答自動重新連線。只宣告真正需要的權限，避免使用者被要求更多。
   工具只會得到「hello 宣告」與「使用者允許」兩者的交集。
 
 ## 衝突規則
@@ -109,19 +114,24 @@ JSON。單則訊息上限 4096 bytes。
 
 | 欄位 | 說明 |
 |---|---|
-| `capabilities` | 要求的權限：`input`、`read`。省略時視為 `["input"]`。 |
+| `capabilities` | 要求的權限：`input`、`read`、`hardware_output`、`desktop_input`。省略時視為 `["input"]`。 |
 | `sticks` | 要獨占控制的搖桿：`left`、`right`。不控制搖桿可省略。 |
 | `token` | S2P 啟動工具時提供的權杖；自行啟動的 EXE 不需要。 |
 
 成功：
 
 ```json
-{"type": "welcome", "protocol": 1, "server": "S2P-XInput-Lite", "server_version": "0.8.3",
+{"type": "welcome", "protocol": 1, "server": "S2P-XInput-Lite", "server_version": "0.8.4",
  "capabilities": ["input"], "sticks": ["left"], "input_timeout_ms": 1000, "host_pid": 12345}
 ```
 
 `host_pid` 是 S2P 視窗的程序 ID。要跟著 S2P 一起關閉的工具，可等待該程序結束（例如 `OpenProcess(SYNCHRONIZE)`
 加 `WaitForSingleObject`）。只重新啟動 S2P 連線時它不會改變；舊版 S2P 不會提供此欄位。
+
+使用者在擴充工具視窗停用或移除工具時，S2P 會設定具名事件 `Local\S2P-XInput-Lite.Extension.Quit.<hash>`。
+`<hash>` 是工具路徑經 `os.path.normcase(os.path.abspath(path))` 正規化、以 UTF-8 編碼後 SHA-256 的前 16 個十六進位字元
+（`extension_bridge.tool_quit_event_name`）。工具建立並等待這個事件，就能在使用者關閉它時結束。S2P 只會開啟已存在的事件，
+沒有建立事件的工具會繼續執行。S2P-Extensions SDK 的 `s2p_ext.single_instance.SingleInstance`（`on_quit`）已實作。
 
 失敗時 S2P 回覆後中斷連線（最多等 200 ms 讓工具讀到回覆）：
 
@@ -154,12 +164,75 @@ JSON。單則訊息上限 4096 bytes。
 | 請求 | 回覆 |
 |---|---|
 | `{"type": "get_controller"}` | `{"type": "controller", "connected": true, "mode": "bluetooth", "battery_percent": 80}` |
-| `{"type": "get_input"}` | `{"type": "input", "frame": 1234, "age_ms": 1.8, "buttons": ["A"], "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0}` |
+| `{"type": "get_input"}` | `{"type": "input", "frame": 1234, "age_ms": 1.8, "buttons": ["A"], "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0, "switch_buttons": ["B"]}` |
 
 `get_input` 回傳 S2P 在合併任何擴充工具「之前」的輸出（已套用曲線、陀螺儀與映射），所以工具不會讀回
-自己或其他工具送出的輸入；`frame` 每份實體報告加 1。只有連線中且擁有 `read` 的工具存在時才會擷取。
+自己或其他工具送出的輸入；`frame` 每份實體報告加 1。`switch_buttons` 是手把映射前的實體按鍵
+（`A B X Y L R ZL ZR MINUS PLUS L_STK R_STK HOME CAPT C UP DOWN LEFT RIGHT GL GR SL_L SR_L SL_R SR_R`），
+所以在 S2P 映射成「無」的按鍵也能觸發工具。只有連線中且擁有 `read` 的工具存在時才會擷取。
 
-### 4. 其他
+### 4. 實體鍵鼠（需要 `hardware_output`）
+
+`hardware_output` 預設關閉，要在擴充工具視窗逐一允許（**允許實體鍵鼠輸出**）。它讓工具把 S2P 的鍵盤／滑鼠
+映射，從 `keybd_event`／`mouse_event` 的軟體模擬，改由 ESP32 自己的 USB 鍵盤與滑鼠送出。需要 ESP32 橋接
+連線，以及 S2P-FW 1.0.10 以上版本（鍵盤與滑鼠預設開啟）。按住重複由 Windows 鍵盤設定產生，跟一般 USB 鍵盤
+相同。媒體與音量鍵沒有 USB 鍵盤代碼，仍維持軟體模擬。
+
+| 請求 | 效果 |
+|---|---|
+| `{"type": "get_hardware_output"}` | 只回覆狀態。 |
+| `{"type": "set_hardware_output", "enable": true}` | 把 S2P 的鍵鼠輸出切到 ESP32（`false` 切回）。 |
+| `{"type": "set_bridge_hid", "enable": true}` | 寫入韌體開關（預設開啟）；變更要在 ESP32 重新啟動（重新插拔）後才生效。 |
+| `{"type": "get_desktop_mappings"}` | 擁有 `read` 也可使用。 |
+
+前三項都回覆目前狀態：
+
+```json
+{"type": "hardware_output", "available": true, "firmware_supported": true,
+ "firmware_enabled": true, "firmware_active": true, "restart_required": false,
+ "active": true, "owned": true, "reason": ""}
+```
+
+`available` 表示 ESP32 目前提供鍵盤與滑鼠；`active` 表示 S2P 的輸出正經過它；`owned` 表示是這個工具開啟的。
+被拒絕時連線保持，並多一個 `error`：`no_esp32`（USB 有線、藍牙或沒有 ESP32）、`firmware_unsupported`（舊韌體）、
+`firmware_disabled`、`restart_required`、`in_use`（其他工具已開啟）、`firmware_write_failed`。`reason` 說明為何退回
+軟體模擬，例如 `transport_failed`、`transport_lost`。
+
+實體輸出只在開啟它的工具連線期間有效。工具中斷、ESP32 連線失敗或 S2P 關閉時，按住的鍵會移回軟體模擬，
+ESP32 全部放開。按鍵不會卡住：韌體 0.5 秒沒收到 S2P 更新就自動全部放開。
+
+`get_desktop_mappings` 列出目前方案與映射層中，映射到鍵盤或滑鼠的按鍵與搖桿方向：
+
+```json
+{"type": "desktop_mappings", "buttons": [
+  {"button": "A", "kind": "keyboard", "target": "SPACE"},
+  {"button": "ZR", "kind": "mouse", "target": "LEFT"},
+  {"button": "LS_UP", "kind": "keyboard", "target": "W",
+   "stick": "LEFT", "direction": "UP"}]}
+```
+
+搖桿方向多帶 `stick`（`LEFT`、`RIGHT`）與 `direction`（`UP`、`UP_RIGHT`、`RIGHT`、`DOWN_RIGHT`、
+`DOWN`、`DOWN_LEFT`、`LEFT`、`UP_LEFT`），`button` 則是 `LS_UP`、`RS_DOWN_LEFT` 這類名稱，
+只看 `button` 的舊工具照樣能顯示。只列出目前搖桿模式會用到的方向（4 方向模式不含斜向，類比模式不列出）；
+方向映射到滑鼠時只有 `WHEEL_UP`、`WHEEL_DOWN`。
+
+### 5. 送出鍵盤／滑鼠（需要 `desktop_input`）
+
+`desktop_input` 預設關閉，要逐一允許（**允許送出鍵盤／滑鼠**）。它讓工具經由 S2P 自己的鍵鼠輸出按下鍵盤鍵與
+滑鼠鍵；實體鍵鼠輸出開啟時，就會從 ESP32 送出。
+
+```json
+{"type": "desktop_state", "keys": ["CTRL", "C"], "mouse": ["LEFT"]}
+```
+
+完整狀態，跟 `state` 一樣：每則取代該工具上一則的按鍵；`"keys": []`（或 `release_all`）全部放開。`keys` 使用
+S2P 鍵盤映射的名稱（`A`-`Z`、`0`-`9`、`F1`-`F12`、`CTRL`、`SHIFT`、`ALT`、`WIN`、`ENTER`、`ESC`、`SPACE`、
+`TAB`、`BACKSPACE`、`DELETE`、`INSERT`、`HOME`、`END`、`PAGEUP`、`PAGEDOWN`、`UP`、`DOWN`、`LEFT`、`RIGHT`
+與媒體、音量鍵），最多 16 個；`mouse` 接受 `LEFT`、`RIGHT`、`MIDDLE`。修飾鍵先按下、最後放開。S2P 自己的映射
+也按住同一個鍵時，要兩邊都放開才會放開。按住任何鍵期間沿用 `state` 的心跳規則：超過 `input_timeout_ms`
+沒有訊息就放開該工具的按鍵，中斷連線時也會放開。
+
+### 6. 其他
 
 | 訊息 | 動作 |
 |---|---|

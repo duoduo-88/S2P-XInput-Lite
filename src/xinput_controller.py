@@ -56,7 +56,9 @@ from desktop_output import (
     DesktopOutputManager,
     MOUSE_BUTTON_FLAGS,
     accumulate_wheel_detents,
+    _resolve_user32,
 )
+from hardware_desktop_output import SwitchableDesktopBackend
 from mapping_runtime import (
     MAP_BUTTON,
     MAP_COMBO,
@@ -244,6 +246,7 @@ class XInputController:
     def __init__(
         self, config, calibration, pad=None, activate_runtime=True,
         layer_state_config_path=None, *, mapping_layers=None,
+        desktop_output_backend=None,
     ):
         # Parsing a profile/snapshot is read-only unless the real connector
         # explicitly grants the path used to reconcile missing layer IDs.
@@ -391,7 +394,18 @@ class XInputController:
         # All Windows keyboard/mouse source tracking is owned by one manager.
         # It emits only the first KeyDown/MouseDown and the final KeyUp/MouseUp
         # when multiple mappings share the same physical output.
-        self._desktop_output = DesktopOutputManager()
+        # The backend starts as injected user32 output; the optional ESP32
+        # hardware keyboard/mouse can take its place while S2P runs.  A live
+        # settings reload passes the running backend in, so a switch to the
+        # ESP32 survives it.
+        self.desktop_output_backend = (
+            desktop_output_backend
+            if desktop_output_backend is not None
+            else SwitchableDesktopBackend(_resolve_user32())
+        )
+        self._desktop_output = DesktopOutputManager(
+            backend=self.desktop_output_backend
+        )
 
         # =========================
         # 搖桿方向映射設定
@@ -759,6 +773,8 @@ class XInputController:
             activate_runtime=False,
             layer_state_config_path=self._layer_state_config_path,
             mapping_layers=mapping_layers,
+            # The hardware output controller holds this backend: keep it.
+            desktop_output_backend=self.desktop_output_backend,
         )
 
         # Release outputs under the old mapping before its transient tracking
@@ -789,6 +805,7 @@ class XInputController:
                 "_rumble_input_count": self._rumble_input_count,
                 "_rumble_peak_input": self._rumble_peak_input,
                 "_rumble_peak_output": self._rumble_peak_output,
+                "desktop_output_backend": self.desktop_output_backend,
             }
             replacement_state = dict(snapshot.__dict__)
             replacement_state.update(preserved)
@@ -1149,6 +1166,66 @@ class XInputController:
 
     def release_all_mouse_buttons(self):
         self._desktop_output.release_all_mouse_buttons()
+
+    _MODIFIER_KEYS = ("CTRL", "SHIFT", "ALT", "WIN")
+
+    def apply_extension_desktop(self, source, previous, current):
+        """Move one extension tool's held keys/buttons from ``previous`` to ``current``.
+
+        Called from IPC threads; DesktopOutputManager serialises with the
+        input thread.  Modifiers go down first and come up last, so a state
+        such as {CTRL, C} reaches applications as Ctrl+C.
+        """
+        output = self._desktop_output
+        (old_keys, old_mouse), (keys, mouse) = previous, current
+
+        def order(names):
+            return sorted(names, key=lambda name: (name not in self._MODIFIER_KEYS, name))
+
+        for button in sorted(old_mouse - mouse):
+            output.release_mouse_button(button, source)
+        for key in reversed(order(old_keys - keys)):
+            output.release_keyboard_combo_source(key, source)
+        for key in order(keys):
+            output.acquire_keyboard_combo(key, source)
+        for button in sorted(mouse):
+            output.acquire_mouse_button(button, source)
+
+    def desktop_mapping_snapshot(self):
+        """Buttons currently mapped to keyboard or mouse output.
+
+        Safe from another thread: the compiled mapping is replaced as a whole
+        when a profile or mapping layer changes, never edited in place.
+        """
+        kinds = {MAP_KEYBOARD: "keyboard", MAP_MOUSE: "mouse"}
+        rows = [
+            {"button": switch_name, "kind": kinds[kind], "target": value}
+            for switch_name, mask, kind, value, _source in self._compiled_mapping
+            # A target that compiled to no output (value None) does nothing.
+            if mask is not None and kind in kinds and value
+        ]
+        # Stick directions mapped to the keyboard or mouse. "button" stays a
+        # readable name for tools that only show that field.
+        stick_config = self.stick_direction_config
+        prefixes = (("KEYBOARD:", "keyboard"), ("MOUSE:", "mouse"))
+        for side, short in (("LEFT", "LS"), ("RIGHT", "RS")):
+            config_data = stick_config.get(side) or {}
+            mappings = config_data.get("mappings") or {}
+            for direction in self._active_stick_direction_names(
+                config_data.get("mode")
+            ):
+                target = str(mappings.get(direction) or "").strip().upper()
+                for prefix, kind in prefixes:
+                    value = target[len(prefix):].strip()
+                    if target.startswith(prefix) and value:
+                        rows.append({
+                            "button": f"{short}_{direction}",
+                            "kind": kind,
+                            "target": value,
+                            "stick": side,
+                            "direction": direction,
+                        })
+        return rows
 
     def reset_output_state(self):
         """Immediately release every virtual gamepad and keyboard output."""
@@ -2229,18 +2306,10 @@ class XInputController:
         return self._is_stick_direction_config_enabled(config_data)
 
     @staticmethod
-    def _is_stick_direction_config_enabled(config_data):
-        """Pure variant used while precompiling secondary layer settings."""
+    def _active_stick_direction_names(mode):
+        """Directions a stick mode emits; none for the analog modes."""
 
-        mode = config_data[
-            "mode"
-        ]
-
-        mappings = config_data[
-            "mappings"
-        ]
-
-        # 映射為另一邊類比搖桿時，
+        # 映射為另一邊類比搖桿、滑鼠或扳機時，
         # 不屬於方向按鍵映射。
         if mode in (
             "映射為右搖桿",
@@ -2250,46 +2319,31 @@ class XInputController:
             "XINPUT_LT_LINEAR",
             "XINPUT_RT_LINEAR",
         ):
-            return False
-
+            return ()
         if mode == "4WAY":
-            active_directions = (
-                "UP",
-                "RIGHT",
-                "DOWN",
-                "LEFT",
-            )
+            return ("UP", "RIGHT", "DOWN", "LEFT")
+        return (
+            "UP",
+            "UP_RIGHT",
+            "RIGHT",
+            "DOWN_RIGHT",
+            "DOWN",
+            "DOWN_LEFT",
+            "LEFT",
+            "UP_LEFT",
+        )
 
-        else:
-            active_directions = (
-                "UP",
-                "UP_RIGHT",
-                "RIGHT",
-                "DOWN_RIGHT",
-                "DOWN",
-                "DOWN_LEFT",
-                "LEFT",
-                "UP_LEFT",
-            )
+    @staticmethod
+    def _is_stick_direction_config_enabled(config_data):
+        """Pure variant used while precompiling secondary layer settings."""
 
-        for direction in active_directions:
-            target = mappings.get(
-                direction,
-                "NONE"
-            )
-
-            target = (
-                target
-                .strip()
-                .upper()
-            )
-
-            if target not in (
-                "",
-                "NONE"
-            ):
+        mappings = config_data["mappings"]
+        for direction in XInputController._active_stick_direction_names(
+            config_data["mode"]
+        ):
+            target = mappings.get(direction, "NONE").strip().upper()
+            if target not in ("", "NONE"):
                 return True
-
         return False
 
     @staticmethod
@@ -4826,7 +4880,7 @@ class XInputController:
         # the only virtual pad.  Disabled costs a single attribute check.
         extension_input = self._extension_input
         if extension_input is not None:
-            extension_input.merge_into(report)
+            extension_input.merge_into(report, state.buttons)
 
         self._publish_test_telemetry(
             state,

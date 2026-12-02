@@ -1,6 +1,6 @@
 # S2P-XInput-Lite
 
-[English](README.md) · [使用手冊](manual/USER_GUIDE_zh-TW.md) · [English Guide](manual/USER_GUIDE.md) · [v0.8.3 更新說明](RELEASE_NOTES_v0.8.3.md)
+[English](README.md) · [使用手冊](manual/USER_GUIDE_zh-TW.md) · [English Guide](manual/USER_GUIDE.md) · [v0.8.4 更新說明](RELEASE_NOTES_v0.8.4.md)
 
 **[下載最新 Windows 版本](https://github.com/duoduo-88/S2P-XInput-Lite/releases/latest)** · **[在 Ko-fi 贊助本專案](https://ko-fi.com/duoduo88)**
 
@@ -10,9 +10,9 @@ S2P-XInput-Lite 讓 Windows 遊戲把 Switch 2 Pro Controller 當成 XInput 相�
 瞄準測試。
 
 > [!IMPORTANT]
-> **v0.8.3 隨附 ESP32-S3 韌體 S2P-FW 1.0.9，與 v0.8.2 相同。** 已用 v0.8.2 刷過韌體的話不必重刷。
-> 從更早的版本升級且使用 ESP32-S3 橋接器時，請在主視窗按 **刷入韌體 ▼ → 刷入內建韌體**
-> 確認並更新韌體。[刷寫步驟](manual/USER_GUIDE_zh-TW.md#flash-esp32-s3)
+> **v0.8.4 隨附新的 ESP32-S3 韌體 S2P-FW 1.0.10，為橋接模式加入 USB 鍵盤與滑鼠。**
+> 使用 ESP32-S3 橋接器時，請在主視窗按 **刷入韌體 ▼ → 刷入內建韌體** 確認並更新韌體。
+> [刷寫步驟](manual/USER_GUIDE_zh-TW.md#flash-esp32-s3)
 
 ![S2P-XInput-Lite 橫幅](image/S2P-XInput-Lite-banner.jpg)
 
@@ -89,12 +89,17 @@ S2P-XInput-Lite 讓 Windows 遊戲把 Switch 2 Pro Controller 當成 XInput 相�
 **ESP32-S3**
 - 將方案寫入 ESP32，不需 Windows 程式即可當成 Android USB HID 手把使用；手把組合鍵與 CDC 主控台
   可用於救援。
+- 橋接模式下 ESP32 同時是 USB 鍵盤與滑鼠。擴充工具可把 S2P 的鍵盤與滑鼠映射改由它送出，
+  輸入來自真正的 USB 裝置，按住不放時由 Windows 自己重複輸入。
 - 內建韌體刷寫，刷寫前會先檢查已安裝的版本；也能刷入自己編譯的韌體，刷寫前會先確認檔案符合規格。
   [自行編譯韌體](manual/USER_GUIDE_zh-TW.md#build-firmware)
 
 **擴充工具**
 - [S2P-Joystick-Macro](https://github.com/duoduo-88/S2P-Extensions) 等獨立工具可透過 S2P 送出輸入或讀取控制器輸出，
   只能使用你允許的權限。S2P 仍是唯一的虛擬手把，實體搖桿永遠優先。
+  [S2P-KBM-Macro](https://github.com/duoduo-88/S2P-Extensions) 等工具也能按下鍵盤與滑鼠按鍵，
+  S2P-Sim-Hardware 則可把 S2P 的鍵鼠輸出改由 ESP32 送出。
+- 工具要求你還沒決定過的權限時，S2P 會詢問一次並記住你的選擇。
 - 啟用的工具會隨 S2P 啟動與關閉。衝突檢查會列出搖桿衝突、缺少的權限與不明程式，「檢查更新」可查看哪些工具有新版本。
   [擴充工具手冊](manual/USER_GUIDE_zh-TW.md#27-extensions擴充工具)
 
@@ -127,7 +132,7 @@ Direct2D 以螢幕目前的更新率繪圖，角落顯示 FPS 與 99% Low。
 
 | 模式 | Windows 程式 | 輸出 |
 |---|---|---|
-| **Bridge**（橋接） | 需要保持開啟 | 透過 ViGEmBus 輸出 XInput，支援震動與音訊震動 |
+| **Bridge**（橋接） | 需要保持開啟 | 透過 ViGEmBus 輸出 XInput，支援震動與音訊震動；另有平常閒置的 USB 鍵盤與滑鼠，擴充工具可把 S2P 的鍵鼠輸出改由它送出 |
 | **Android USB HID 獨立模式** | 不需要 | 標準 USB HID 手把（`S2P Mobile Gamepad`），僅輸入 |
 
 獨立模式目前支援具備 USB OTG、且能正確辨識此 HID 手把的 Android 裝置。相容性依裝置、Android 版本與
@@ -153,6 +158,7 @@ Windows 鍵盤／滑鼠輸出、音訊震動、依程式自動切換方案、陀
   每個發佈包都必須保留 `System Default.ini`。
 - 首次啟動提供 General、Audio、Movie、FPS-COMP、FPS-IMM、Racing、Action 與 Rhythm 方案。
   **System Default** 是唯讀基準；**還原預設** 只重設目前畫面，不會刪除已儲存的方案或校正資料。
+  各方案適合的情境與設計原因，請見使用手冊的[內建方案](manual/USER_GUIDE_zh-TW.md#bundled-profiles)。
 - 映射層檔案是全域資源，存放在 `app/src/layers`；各方案會保存啟用哪些映射層與其順序。
   同一時間只套用優先權最高的符合映射層：按住優先於切換，其餘依清單順序決定。
 - 每次連線後都會重新量測陀螺儀零偏。請保持手把靜止約 0.5 秒；收集 16 個穩定樣本後才開始輸出陀螺儀，
@@ -165,7 +171,7 @@ Windows 鍵盤／滑鼠輸出、音訊震動、依程式自動切換方案、陀
 - 振幅 `0`～`1023` 是協議欄位範圍，不是經認證的連續輸出安全上限。預設最大振幅為 `500`
   （約欄位上限的 49%），因為振幅越高，震動快速變化時越容易出現輕微撞擊聲；出現撞擊聲或異音時請調低。
 - 連線與 **Pin** 提示在所有連線方式都使用兩次短震動（LF `225`、HF `481`、振幅 `800`）；HF `481` 只用於這個提示。
-- 刷寫前會比對 ESP32 韌體與隨附的 `S2P-FW 1.0.9`，並確認實際 Flash 容量為 16 MB；容量不足或無法確認時不會刷寫。
+- 刷寫前會比對 ESP32 韌體與隨附的 `S2P-FW 1.0.10`，並確認實際 Flash 容量為 16 MB；容量不足或無法確認時不會刷寫。
 - Bridge 模式下，CDC 連續消失 3 秒或主機心跳逾時 8 秒，ESP32 會解除 BLE。詳見[關閉流程調查](docs/bridge-host-shutdown.md)。
 - 持續收到磁力計資料時狀態列顯示 9 軸，只有陀螺儀與加速度計時顯示 6 軸。USB 有線一律要求完整的感測報告。
 

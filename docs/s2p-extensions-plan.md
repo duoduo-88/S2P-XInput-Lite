@@ -1,7 +1,12 @@
 # S2P-Extensions 規劃
 
-S2P-Extensions 是 S2P-XInput-Lite 的獨立擴充工具專案（預定 Repository：`duoduo-88/S2P-Extensions`，
-尚未建立）。原先規劃的 S2P-Macro 併入此專案，巨集只是其中一個工具。
+S2P-Extensions 是 S2P-XInput-Lite 的獨立擴充工具專案（Repository：
+[`duoduo-88/S2P-Extensions`](https://github.com/duoduo-88/S2P-Extensions)）。原先規劃的 S2P-Macro 併入此專案，巨集只是其中一個工具。
+
+> [!NOTE]
+> 本文件是建立 S2P-Extensions 之前的規劃紀錄。該專案已建立並發佈 S2P-Joystick-Macro、S2P-KBM-Macro、
+> S2P-Sim-Hardware 等工具；目前的使用方式請見使用手冊的
+> [2.7 Extensions](../manual/USER_GUIDE_zh-TW.md#extensions)，協定請見 [extensions-ipc_zh-TW.md](extensions-ipc_zh-TW.md)。
 
 ## 分工
 
@@ -59,6 +64,5 @@ Extensions 完成。已有「單一 ESP32 多 BLE 連線時回報率約降到 67
 
 ## 尚未完成
 
-- S2P-Extensions Repository 本身（依指示未建立或修改任何遠端 Repository）。
 - 實機驗證：實體手把＋真實 ViGEm 下的合併、震動與延遲量測（目前只有自動測試與模擬節拍量測）。
 - 讀取權限目前只提供請求／回覆；若巨集錄製需要逐幀串流，可在協定 v2 加入訂閱機制。

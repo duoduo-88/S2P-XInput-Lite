@@ -1,5 +1,6 @@
 from pathlib import Path
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 import os
 import shutil
@@ -293,10 +294,12 @@ class GUIUserWorkflowTests(unittest.TestCase):
         warnings = []
         picks = []
         opened = []
+        quits = []
         for patcher in (
             patch.object(extensions_window, "CONFIG_PATH", self.config_path),
             patch.object(extensions_window, "STATUS_PATH", status_path),
             patch.object(extensions_window, "enqueue_controller_command", commands.append),
+            patch.object(extensions_window, "request_tool_quit", quits.append),
             patch.object(
                 extensions_window.filedialog, "askopenfilename",
                 side_effect=lambda **_kwargs: picks.pop(0),
@@ -368,6 +371,19 @@ class GUIUserWorkflowTests(unittest.TestCase):
         window._s2p_options["allow_read"].invoke()
         self.assertTrue(saved().tool(macro_id).allow_read)
         self.assertEqual(tree.set(macro_id, "permissions"), "Input / Read")
+        # Hardware keyboard/mouse output is a separate opt-in permission.
+        hardware_box = window._s2p_options["allow_hardware"]
+        hardware_box.invoke()
+        self.assertTrue(saved().tool(macro_id).allow_hardware)
+        self.assertEqual(tree.set(macro_id, "permissions"), "Input / Read / Hardware KB/M")
+        hardware_box.invoke()
+        self.assertFalse(saved().tool(macro_id).allow_hardware)
+        desktop_box = window._s2p_options["allow_desktop"]
+        desktop_box.invoke()
+        self.assertTrue(saved().tool(macro_id).allow_desktop)
+        self.assertEqual(tree.set(macro_id, "permissions"), "Input / Read / KB/M input")
+        desktop_box.invoke()
+        self.assertFalse(saved().tool(macro_id).allow_desktop)
 
         status_path.write_text(json.dumps({
             "state": "connected", "updated_at": time_module.time(),
@@ -399,12 +415,65 @@ class GUIUserWorkflowTests(unittest.TestCase):
 
         tree.selection_set(multi_id)
         self.root.update()
+        self.assertEqual(quits, [])
         buttons["toggle"].invoke()
         self.assertFalse(saved().tool(multi_id).enabled)
         self.assertEqual(tree.set(multi_id, "status"), "Disabled")
         self.assertTrue(buttons["open"].instate(["disabled"]))
+        # Disabling a tool asks its running copy to quit.
+        self.assertEqual(quits, [multi])
         buttons["remove"].invoke()
         self.assertEqual([tool.tool_id for tool in saved().tools], [macro_id])
+        self.assertEqual(quits, [multi])  # it was no longer running
+
+        # Unticking a box counts as an answer, so S2P will not ask about it.
+        tree.selection_set(macro_id)
+        self.root.update()
+        self.assertEqual(
+            saved().tool(macro_id).declined, ("read", "hardware_output", "desktop_input"),
+        )
+        status = {
+            "state": "connected", "updated_at": time_module.time(),
+            "extensions": {"state": "waiting", "tools": {
+                macro_id: {"state": "error", "code": "permission_denied", "name": "Macro Tool"},
+            }, "conflicts": [{
+                "kind": "permission", "tool": macro_id, "name": "Macro Tool",
+                "denied": ["read", "desktop_input"],
+            }]},
+        }
+        status_path.write_text(json.dumps(status), encoding="utf-8")
+        viewable = patch.object(self.root, "winfo_viewable", return_value=True)
+        viewable.start()
+        self.addCleanup(viewable.stop)
+        self.assertIsNone(extensions_window.check_permission_requests(self.gui, status))
+
+        # Permissions nobody has answered for open one prompt, each ticked.
+        extensions_window.apply_extension_settings(self.gui, extension_bridge.ExtensionSettings(
+            tools=(replace(saved().tool(macro_id), declined=("hardware_output",)),),
+        ))
+        prompt = extensions_window.check_permission_requests(self.gui, status)
+        self.assertEqual(prompt.title(), "Extension Permission Request")
+        self.assertIs(extensions_window.check_permission_requests(self.gui, status), prompt)
+        self.assertEqual(list(prompt._s2p_variables), ["read", "desktop_input"])
+        self.assertTrue(all(item.get() for item in prompt._s2p_variables.values()))
+        prompt._s2p_variables["desktop_input"].set(False)
+        applied = len(commands)
+        prompt._s2p_buttons["allow"].invoke()
+        answered = saved().tool(macro_id)
+        self.assertTrue(answered.allow_read)
+        self.assertFalse(answered.allow_desktop)
+        self.assertEqual(answered.declined, ("hardware_output", "desktop_input"))
+        self.assertEqual(commands[applied:], ["extensions_apply"])
+        self.assertIsNone(getattr(self.gui, "_permission_prompt", None))
+        # The open Extensions window follows the answer.
+        self.assertTrue(window._s2p_options["allow_read"].instate(["selected"]))
+        # Until the tool reconnects the connector still reports the old
+        # refusal; it is answered, so nothing is asked again.
+        self.assertIsNone(extensions_window.check_permission_requests(self.gui, status))
+        # Ticking the box later forgets the "don't allow".
+        window._s2p_options["allow_desktop"].invoke()
+        self.assertTrue(saved().tool(macro_id).allow_desktop)
+        self.assertEqual(saved().tool(macro_id).declined, ("hardware_output",))
         window.destroy()
         self.assertIsNone(self.gui._extensions_window)
 

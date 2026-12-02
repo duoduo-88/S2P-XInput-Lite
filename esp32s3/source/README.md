@@ -2,7 +2,7 @@
 
 `esp32s3_usb_bridge_bluedroid/` contains the complete bundled firmware source.
 
-- Product/version: `S2P-FW 1.0.9`
+- Product/version: `S2P-FW 1.0.10`
 - Protocol: `s2p_bridge 1.0.0`; firmware profile: `s2p_usb_bridge`
 - Build: `standalone_diagnostics`; target: ESP32-S3 with 16 MB flash
 - Locked toolchain: ESP-IDF `5.5.4`, esp_tinyusb `1.7.6~2`, tinyusb `0.19.0~3`
@@ -14,7 +14,9 @@ Switch2Connect. The historical source reference records provenance.
 
 ## USB modes and runtime
 
-Bridge exposes CDC as `303A:4001`, product `S2P ESP32 Bridge`. Android standalone
+Bridge exposes CDC as `303A:4001`, product `S2P ESP32 Bridge`, and by default
+also an idle USB keyboard and mouse under the same identity
+(see the [firmware README](esp32s3_usb_bridge_bluedroid/README.md)). Android standalone
 exposes CDC + standard HID as `303A:4005`, product `S2P Mobile Gamepad`.
 These are Espressif/TinyUSB shared defaults, not dedicated PID allocations or
 USB certification. Physical USB XInput, XUSB20 and Auto probing are removed.
@@ -56,7 +58,7 @@ Earlier firmware A/B tests measured host input p50/p95 improving from
 send failures while input remained above 132 Hz. Earlier HID input measured
 131 Hz with 7.68/9.01 ms p50/p95 intervals.
 
-These are historical results, not evidence for S2P-FW 1.0.7, its shared USB IDs,
-mode migration or descriptors. No new hardware validation has occurred. Every
-hardware check in the linked checklist remains pending. This revision is prepared
-for a Draft PR and local verification, not a formal release.
+These are historical results from firmware before S2P-FW 1.0.7. They do not
+validate the shared USB IDs, mode migration or descriptors introduced since then;
+see [USB HID standardization](../../docs/usb-hid-standardization.md) for the
+current hardware checklist.

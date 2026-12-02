@@ -16,6 +16,7 @@ report.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import math
 import os
@@ -26,6 +27,10 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+
+from desktop_output import VK_KEYS
+from hardware_desktop_output import HardwareOutputError
+from switch2_input import SWITCH_BUTTONS
 
 try:
     from ctypes import wintypes
@@ -52,7 +57,14 @@ FLOOD_WINDOW_MESSAGES = 100
 INPUT_TIMEOUT_MS = 1000
 CAPABILITY_INPUT = "input"   # submit controller input (write)
 CAPABILITY_READ = "read"     # read controller information and S2P's output
-KNOWN_CAPABILITIES = (CAPABILITY_INPUT, CAPABILITY_READ)
+# Switch S2P's keyboard/mouse mappings to the ESP32's USB keyboard and mouse.
+CAPABILITY_HARDWARE = "hardware_output"
+# Press S2P keyboard keys and mouse buttons (sent through S2P's own output).
+CAPABILITY_DESKTOP = "desktop_input"
+KNOWN_CAPABILITIES = (CAPABILITY_INPUT, CAPABILITY_READ, CAPABILITY_HARDWARE, CAPABILITY_DESKTOP)
+DESKTOP_MOUSE_BUTTONS = ("LEFT", "RIGHT", "MIDDLE")
+MAX_DESKTOP_KEYS = 16
+EMPTY_DESKTOP = (frozenset(), frozenset())
 # Sticks are exclusive: two tools steering one stick would fight each other.
 # Buttons (OR) and triggers (max) merge without conflict.
 STICKS = ("left", "right")
@@ -99,6 +111,9 @@ STATE_ERROR = "error"
 # program, a second copy) stays listed after its last attempt.  Rejected
 # tools retry every few seconds, so a lasting problem stays visible.
 RECENT_CONFLICT_SECONDS = 30.0
+# A tool the user just disabled or removed may reconnect once before it quits;
+# for this long it is refused quietly instead of listed as an unknown program.
+RETIRED_TOOL_SECONDS = 10.0
 # Launch tokens kept per tool (each start of a tool adds one).
 LAUNCH_TOKENS_PER_TOOL = 4
 
@@ -115,6 +130,11 @@ class ToolSettings:
     auto_launch: bool = False
     allow_input: bool = True
     allow_read: bool = False
+    allow_hardware: bool = False
+    allow_desktop: bool = False
+    # Capabilities the user answered "don't allow" to; S2P does not ask again
+    # until the user changes them in the Extensions window.
+    declined: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -149,6 +169,42 @@ def normalized_path(path):
         return str(path)
 
 
+# A running tool may wait on this named event; S2P sets it when the user
+# disables or removes the tool, and the tool quits.  The name depends only on
+# the tool's path, so S2P needs nothing from the tool to find it, and a tool
+# that does not know the event is simply left running.
+QUIT_EVENT_PREFIX = "Local\\S2P-XInput-Lite.Extension.Quit."
+EVENT_MODIFY_STATE = 0x0002
+
+
+def tool_quit_event_name(path):
+    digest = hashlib.sha256(normalized_path(path).encode("utf-8")).hexdigest()[:16]
+    return QUIT_EVENT_PREFIX + digest
+
+
+def request_tool_quit(path):
+    """Ask the running copy of the tool at ``path`` to quit.
+
+    False when no copy listens (not running, or too old to know the event)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenEventW.restype = ctypes.c_void_p
+        kernel32.OpenEventW.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_wchar_p)
+        kernel32.SetEvent.argtypes = (ctypes.c_void_p,)
+        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+        handle = kernel32.OpenEventW(EVENT_MODIFY_STATE, False, tool_quit_event_name(path))
+        if not handle:
+            return False
+        try:
+            return bool(kernel32.SetEvent(handle))
+        finally:
+            kernel32.CloseHandle(handle)
+    except (AttributeError, OSError):
+        return False
+
+
 def settings_problems(settings: ExtensionSettings):
     """Configuration conflicts, as (code, tool_id) pairs, in list order."""
     problems = []
@@ -165,7 +221,7 @@ def settings_problems(settings: ExtensionSettings):
         enabled += 1
         if enabled > MAX_TOOLS:
             problems.append(("too_many_tools", tool.tool_id))
-        if not (tool.allow_input or tool.allow_read):
+        if not (tool.allow_input or tool.allow_read or tool.allow_hardware or tool.allow_desktop):
             problems.append(("no_permission", tool.tool_id))
     return problems
 
@@ -200,6 +256,9 @@ def load_extension_settings(config) -> ExtensionSettings:
             auto_launch=flag(section, "auto_launch"),
             allow_input=flag(section, "allow_input", True),
             allow_read=flag(section, "allow_read"),
+            allow_hardware=flag(section, "allow_hardware"),
+            allow_desktop=flag(section, "allow_desktop"),
+            declined=_capability_list(config.get(section, "declined", fallback="")),
         )))
     entries.sort(key=lambda item: item[0])
     legacy_path = str(config.get(SETTINGS_SECTION, "tool_path", fallback="")).strip()
@@ -226,6 +285,11 @@ def load_extension_settings(config) -> ExtensionSettings:
     return ExtensionSettings(tools=tuple(tools))
 
 
+def _capability_list(text):
+    names = {item.strip() for item in str(text or "").split(",")}
+    return tuple(item for item in KNOWN_CAPABILITIES if item in names)
+
+
 def store_extension_settings(config, settings: ExtensionSettings):
     if not config.has_section(SETTINGS_SECTION):
         config.add_section(SETTINGS_SECTION)
@@ -240,8 +304,12 @@ def store_extension_settings(config, settings: ExtensionSettings):
         config.add_section(section)
         config.set(section, "order", str(order))
         config.set(section, "path", tool.path)
-        for key in ("enabled", "auto_launch", "allow_input", "allow_read"):
+        for key in ("enabled", "auto_launch", "allow_input", "allow_read", "allow_hardware",
+                    "allow_desktop"):
             config.set(section, key, "true" if getattr(tool, key) else "false")
+        declined = _capability_list(",".join(tool.declined))
+        if declined:
+            config.set(section, "declined", ",".join(declined))
 
 
 # ---------------------------------------------------------------------------
@@ -316,6 +384,32 @@ def decode_state(message: dict) -> ExternalState:
         left_stick=_stick(message, "lx", "ly"),
         right_stick=_stick(message, "rx", "ry"),
     )
+
+
+def decode_desktop_state(message: dict):
+    """(keys, mouse buttons) from a desktop_state message, as frozensets."""
+    keys, mouse = message.get("keys", []), message.get("mouse", [])
+    if not isinstance(keys, list) or not isinstance(mouse, list):
+        raise ProtocolError("bad_message", "keys and mouse must be lists")
+    if len(keys) > MAX_DESKTOP_KEYS or len(mouse) > len(DESKTOP_MOUSE_BUTTONS):
+        raise ProtocolError("bad_message", "too many keys")
+    names = set()
+    for key in keys:
+        name = key.strip().upper() if isinstance(key, str) else None
+        if name not in VK_KEYS:
+            raise ProtocolError("bad_message", f"unknown key {key!r}")
+        names.add(name)
+    buttons = set()
+    for button in mouse:
+        name = button.strip().upper() if isinstance(button, str) else None
+        if name not in DESKTOP_MOUSE_BUTTONS:
+            raise ProtocolError("bad_message", f"unknown mouse button {button!r}")
+        buttons.add(name)
+    return frozenset(names), frozenset(buttons)
+
+
+def switch_button_names(mask):
+    return [name for name, bit in SWITCH_BUTTONS.items() if mask & bit]
 
 
 def decode_message(raw: bytes) -> list[dict]:
@@ -415,8 +509,9 @@ class ExtensionInputMixer:
             return False
         return True
 
-    def merge_into(self, report):
+    def merge_into(self, report, physical_buttons=0):
         """Called by the input thread right before the one pad.update()."""
+        del physical_buttons  # same call shape as the hub; one tool ignores it
         with self._lock:
             state = self._state
             latched = self._latched
@@ -697,8 +792,12 @@ class ExtensionInputHub:
                     self.physical_snapshot = None
         mixer.clear()
 
-    def merge_into(self, report):
-        """Called by the input thread right before the one pad.update()."""
+    def merge_into(self, report, physical_buttons=0):
+        """Called by the input thread right before the one pad.update().
+
+        ``physical_buttons`` is the controller's own Switch button mask from
+        before any S2P mapping.
+        """
         if self._readers:
             self._frame += 1
             # S2P's own output from before any tool merge; one tuple
@@ -708,6 +807,7 @@ class ExtensionInputHub:
                 int(report.bLeftTrigger), int(report.bRightTrigger),
                 int(report.sThumbLX), int(report.sThumbLY),
                 int(report.sThumbRX), int(report.sThumbRY),
+                int(physical_buttons),
             )
         for mixer in self._mixers:
             mixer.merge_into(report)
@@ -721,6 +821,12 @@ class ExtensionSession:
     sticks: tuple
     denied: tuple = ()  # capabilities the tool asked for but may not use
     mixer: ExtensionInputMixer = field(default_factory=ExtensionInputMixer)
+    # Keyboard keys and mouse buttons this tool holds through S2P's output.
+    desktop: tuple = EMPTY_DESKTOP
+
+    @property
+    def desktop_holding(self):
+        return bool(self.desktop[0] or self.desktop[1])
 
 
 class _Dropped(Exception):
@@ -906,13 +1012,15 @@ class _PipeInstance:
         snapshot = self.server.hub.physical_snapshot
         if snapshot is None:
             return {"type": "input", "frame": 0}
-        frame, stamp, buttons, lt, rt, lx, ly, rx, ry = snapshot
+        frame, stamp, buttons, lt, rt, lx, ly, rx, ry, physical = snapshot
         return {
             "type": "input",
             "frame": frame,
             "age_ms": round((time.perf_counter() - stamp) * 1000.0, 2),
             "buttons": button_names(buttons),
             "lt": lt, "rt": rt, "lx": lx, "ly": ly, "rx": rx, "ry": ry,
+            # The controller's own buttons before any S2P mapping.
+            "switch_buttons": switch_button_names(physical),
         }
 
     def _handle(self, message):
@@ -926,6 +1034,11 @@ class _PipeInstance:
             self.session.mixer.submit(state)
         elif kind == "release_all":
             self.session.mixer.clear()
+            if CAPABILITY_DESKTOP in self.session.granted:
+                self.server.owner.set_desktop_state(self.session, *EMPTY_DESKTOP)
+        elif kind == "desktop_state":
+            self._require(CAPABILITY_DESKTOP)
+            self.server.owner.set_desktop_state(self.session, *decode_desktop_state(message))
         elif kind == "get_controller":
             self._require(CAPABILITY_READ)
             info = dict(self.server.controller_info() or {})
@@ -934,6 +1047,16 @@ class _PipeInstance:
         elif kind == "get_input":
             self._require(CAPABILITY_READ)
             self.write(self._input_reply())
+        elif kind in ("get_hardware_output", "set_hardware_output", "set_bridge_hid"):
+            self._require(CAPABILITY_HARDWARE)
+            self.write(self.server.owner.hardware_request(self.session, kind, message))
+        elif kind == "get_desktop_mappings":
+            if not ({CAPABILITY_READ, CAPABILITY_HARDWARE} & set(self.session.granted)):
+                raise ProtocolError("permission_denied", CAPABILITY_READ)
+            self.write({
+                "type": "desktop_mappings",
+                "buttons": self.server.owner.desktop_mappings(),
+            })
         elif kind == "bye":
             raise _ClientGone()
         elif kind == "ping":
@@ -953,11 +1076,13 @@ class _PipeInstance:
             # Heartbeat: while the tool holds input, silence longer than
             # INPUT_TIMEOUT_MS (a hung tool) clears that input.  An idle tool
             # may stay connected without sending anything.
-            timeout = INPUT_TIMEOUT_MS if mixer.has_input else INFINITE
+            holding = mixer.has_input or self.session.desktop_holding
+            timeout = INPUT_TIMEOUT_MS if holding else INFINITE
             try:
                 raw = self._read(timeout)
             except _Timeout:
                 mixer.clear()
+                self.server.owner.set_desktop_state(self.session, *EMPTY_DESKTOP)
                 timed_out = True
                 self.server.session_event(self.session, "input_timeout")
                 continue
@@ -1168,7 +1293,12 @@ _CONSOLE_REASONS = {
     "pipe_failed": ("通訊管道發生錯誤", "pipe error"),
     "input_timeout": ("輸入逾時，已清除工具輸入", "input timed out and was cleared"),
 }
-_CONSOLE_PERMISSIONS = {"input": ("輸入", "input"), "read": ("讀取", "read")}
+_CONSOLE_PERMISSIONS = {
+    "input": ("輸入", "input"),
+    "read": ("讀取", "read"),
+    "hardware_output": ("實體鍵鼠", "hardware keyboard/mouse"),
+    "desktop_input": ("送出鍵鼠", "keyboard/mouse input"),
+}
 
 
 def describe_tool_changes(previous, current, settings=None):
@@ -1240,9 +1370,11 @@ class ExtensionManager:
 
     def __init__(
         self, xinput, *, pipe_name=PIPE_NAME, server_version="", server_factory=None,
-        controller_info=None, host_pid=0,
+        controller_info=None, host_pid=0, hardware_output=None,
     ):
         self._xinput = xinput
+        # HardwareOutputController, or None when no ESP32 Bridge is in use.
+        self._hardware_output = hardware_output
         self.host_pid = int(host_pid or 0)
         self._pipe_name = pipe_name
         self._server_version = server_version
@@ -1259,6 +1391,7 @@ class ExtensionManager:
         self._state = STATE_DISABLED
         self._code = ""
         self._launch_tokens = {}  # token -> tool_id
+        self._retired = {}        # normalized path or launch token -> monotonic time
         self._processes = {}      # tool_id -> Popen
         # Refused connections, kept so the Extensions window can explain them
         # after the tool has moved on (a macro gives up the stick and plays
@@ -1356,9 +1489,22 @@ class ExtensionManager:
                 return tool
         return None
 
+    def _recently_retired(self, image_path, token):
+        now = time.monotonic()
+        keys = [normalized_path(image_path)] if image_path else []
+        if isinstance(token, str):
+            keys.append(token)
+        with self._lock:
+            for key, since in list(self._retired.items()):
+                if now - since > RETIRED_TOOL_SECONDS:
+                    del self._retired[key]
+            return any(key in self._retired for key in keys)
+
     def open_session(self, pid, image_path, hello):
         tool = self._identify(image_path, hello)
         if tool is None:
+            if self._recently_retired(image_path, hello.get("token")):
+                raise ProtocolError("unauthorized", "disabled in S2P")
             program = Path(str(image_path or "")).name or "?"
             self._record_conflict(("unauthorized", program.lower()), kind="unauthorized", program=program)
             with self._lock:
@@ -1376,7 +1522,12 @@ class ExtensionManager:
             refuse("bad_message", "capabilities must be a list")
         if not isinstance(sticks, list) or any(item not in STICKS for item in sticks):
             refuse("bad_message", "sticks must list left/right")
-        allowed = {CAPABILITY_INPUT: tool.allow_input, CAPABILITY_READ: tool.allow_read}
+        allowed = {
+            CAPABILITY_INPUT: tool.allow_input,
+            CAPABILITY_READ: tool.allow_read,
+            CAPABILITY_HARDWARE: tool.allow_hardware,
+            CAPABILITY_DESKTOP: tool.allow_desktop,
+        }
         granted = tuple(item for item in KNOWN_CAPABILITIES if item in requested and allowed[item])
         denied = tuple(item for item in KNOWN_CAPABILITIES if item in requested and not allowed[item])
         if not granted:
@@ -1439,6 +1590,10 @@ class ExtensionManager:
         if hub is not None:
             hub.remove(session.mixer, reader=CAPABILITY_READ in session.granted)
         session.mixer.clear()
+        self.set_desktop_state(session, *EMPTY_DESKTOP)
+        if self._hardware_output is not None:
+            # Hardware output lasts only while the tool that chose it is here.
+            self._hardware_output.disable(session.tool_id)
         with self._lock:
             if self._sessions.get(session.tool_id) is session:
                 del self._sessions[session.tool_id]
@@ -1452,6 +1607,60 @@ class ExtensionManager:
             # The tool reconnects by itself and gets the new permissions.
             state = STATE_WAITING
         self._set_tool(session.tool_id, state, code, name=session.name)
+
+    # keyboard/mouse input from tools --------------------------------------------
+
+    def set_desktop_state(self, session, keys, mouse):
+        """Hold exactly ``keys`` and ``mouse`` for this tool through S2P's output.
+
+        Pressing is repeated on every state (it is a no-op while still held),
+        so keys come back by themselves after a live settings reload replaced
+        S2P's output manager and released everything.
+        """
+        apply = getattr(self._xinput, "apply_extension_desktop", None)
+        previous, session.desktop = session.desktop, (frozenset(keys), frozenset(mouse))
+        if apply is not None and (previous != EMPTY_DESKTOP or session.desktop != EMPTY_DESKTOP):
+            apply(f"extension:{session.tool_id}", previous, session.desktop)
+
+    # hardware keyboard/mouse ------------------------------------------------
+
+    def desktop_mappings(self):
+        snapshot = getattr(self._xinput, "desktop_mapping_snapshot", None)
+        return list(snapshot()) if snapshot is not None else []
+
+    def hardware_request(self, session, kind, message):
+        """Reply to get/set_hardware_output and set_bridge_hid.
+
+        Refusals (no ESP32, old firmware, another tool owns the output) are
+        answered in ``error`` and keep the connection open.
+        """
+        hardware = self._hardware_output
+        if kind != "get_hardware_output" and not isinstance(message.get("enable"), bool):
+            raise ProtocolError("bad_message", "enable must be true or false")
+        if hardware is None:
+            reply = {
+                "available": False, "firmware_supported": False, "firmware_enabled": False,
+                "firmware_active": False, "restart_required": False, "active": False,
+                "owned": False, "reason": "no_esp32",
+            }
+            if kind != "get_hardware_output":
+                reply["error"] = "no_esp32"
+            return {"type": "hardware_output", **reply}
+        owner = session.tool_id
+        try:
+            if kind == "set_hardware_output":
+                if message["enable"]:
+                    reply = hardware.enable(owner)
+                else:
+                    hardware.disable(owner)
+                    reply = hardware.status(owner)
+            elif kind == "set_bridge_hid":
+                reply = hardware.set_firmware(message["enable"], owner)
+            else:
+                reply = hardware.status(owner)
+        except HardwareOutputError as exc:
+            reply = dict(hardware.status(owner), error=exc.code)
+        return {"type": "hardware_output", **reply}
 
     def session_event(self, session, code):
         self._set_tool(
@@ -1468,9 +1677,21 @@ class ExtensionManager:
     def apply(self, settings: ExtensionSettings, *, startup=False):
         previous = self._settings
         self._settings = settings
+        now = time.monotonic()
+        kept = {tool.tool_id for tool in settings.active_tools}
+        still_active = {normalized_path(tool.path) for tool in settings.active_tools}
+        with self._lock:
+            # Disabled or removed tools are asked to quit; remember them briefly
+            # so a reconnect in the meantime is not reported as unknown.
+            for tool in previous.active_tools:
+                key = normalized_path(tool.path)
+                if key not in still_active:
+                    self._retired[key] = now
+            for token, tool_id in self._launch_tokens.items():
+                if tool_id not in kept:
+                    self._retired[token] = now
         self._launch_tokens = {
-            token: tool_id for token, tool_id in self._launch_tokens.items()
-            if tool_id in {tool.tool_id for tool in settings.active_tools}
+            token: tool_id for token, tool_id in self._launch_tokens.items() if tool_id in kept
         }
         if not settings.enabled:  # no tool enabled in the list
             self._paused.clear()
@@ -1598,8 +1819,13 @@ class ExtensionManager:
         if server is not None:
             server.stop()
         with self._lock:
+            sessions = list(self._sessions.values())
             self._sessions.clear()
             self._stick_owner.clear()
+        for session in sessions:
+            self.set_desktop_state(session, *EMPTY_DESKTOP)
+        if self._hardware_output is not None:
+            self._hardware_output.disable(None)
 
     def launch_tool(self, tool_id, reopen=False, background=False):
         """Start a tool.  ``reopen`` (the Open button) starts it even when it is
