@@ -10,11 +10,13 @@ from conflict_detection import (
 )
 from usb_environment import (
     describe_usb_environment,
-    format_usb_environment,
+    external_hub_warning,
     instance_id_from_path,
     release_label,
+    summarize_usb_environment,
 )
-from wired_controller import WiredController
+import wired_controller
+from wired_controller import WiredController, initialize_usb_reports
 
 
 class ConflictDetectionTests(unittest.TestCase):
@@ -66,8 +68,8 @@ class UsbEnvironmentTests(unittest.TestCase):
         self.assertEqual(release_label(513), "REV_0201")
         self.assertEqual(release_label(None), "REV_unknown")
 
-    def test_format_names_hubs_controller_and_filters(self):
-        info = {
+    def _info(self):
+        return {
             "chain": [
                 {"id": r"HID\VID_057E&PID_2069&MI_00\9&1", "name": "HID",
                  "service": "", "upper": [], "lower": []},
@@ -86,13 +88,46 @@ class UsbEnvironmentTests(unittest.TestCase):
             "usb_class_upper": [],
             "usb_class_lower": [],
         }
-        lines = format_usb_environment(info, "en")
-        self.assertIn(r"Generic USB Hub [USB\VID_05E3&PID_0610]", lines[0])
-        self.assertIn(r"Intel xHCI [PCI\VEN_8086&DEV_7AE0]", lines[0])
-        self.assertNotIn("Composite", lines[0])
-        self.assertIn("1 external hub", lines[1])
-        self.assertIn("HidHide", lines[2])
-        self.assertIn(r"xusbfilter(lower@USB\VID_057E&PID_2069)", lines[2])
+
+    def test_summary_names_hubs_controller_and_filters(self):
+        summary = summarize_usb_environment(self._info())
+        self.assertEqual(summary["path"], [
+            r"Generic USB Hub [USB\VID_05E3&PID_0610]",
+            r"Root Hub [USB\ROOT_HUB30]",
+            r"Intel xHCI [PCI\VEN_8086&DEV_7AE0]",
+        ])
+        self.assertEqual(summary["external_hubs"], 1)
+        self.assertEqual(summary["hid_class_upper"], ["HidHide"])
+        self.assertEqual(
+            summary["device_filters"],
+            [r"xusbfilter(lower@USB\VID_057E&PID_2069)"],
+        )
+        self.assertIn("1 external USB hub", external_hub_warning(summary, "en"))
+
+    def test_direct_connection_has_no_console_hint(self):
+        info = self._info()
+        del info["chain"][2]
+        summary = summarize_usb_environment(info)
+        self.assertEqual(summary["external_hubs"], 0)
+        self.assertIsNone(external_hub_warning(summary, "zh"))
+
+    def test_controller_reports_environment_in_diagnostics_quietly(self):
+        info = self._info()
+        del info["chain"][2]
+        controller = WiredController()
+        printed = []
+        with (
+            patch("wired_controller.describe_usb_environment", return_value=info),
+            patch("wired_controller.print", side_effect=printed.append),
+        ):
+            controller._record_usb_environment(
+                {"release_number": 0x0201}, b"path", "WinUSB", "success"
+            )
+        self.assertEqual(printed, [])
+        environment = controller.get_rumble_diagnostics()["usb_environment"]
+        self.assertEqual(environment["firmware"], "REV_0201")
+        self.assertEqual(environment["init_route"], "WinUSB")
+        self.assertEqual(environment["external_hubs"], 0)
 
     def test_describe_never_raises(self):
         with patch(
@@ -196,10 +231,27 @@ class WiredRumbleTimeoutTests(unittest.TestCase):
         # One explanation per 30 s of wall time, naming the conflict and
         # the unhidden physical controller.
         detect.assert_called_once()
-        self.assertEqual(len(printed), 4)
+        self.assertEqual(len(printed), 5)
         self.assertTrue(any("timed out" in line for line in printed))
+        self.assertTrue(any(
+            "replug" in line or "拔插" in line for line in printed
+        ))
         self.assertTrue(any("Steam" in line for line in printed))
         self.assertTrue(any("HidHide" in line for line in printed))
+
+    def test_timeout_without_known_programs_still_says_to_replug(self):
+        controller = WiredController()
+        controller.physical_hidden = True
+        printed = []
+        with (
+            patch("wired_controller.print", side_effect=printed.append),
+            patch("wired_controller.detect_conflicting_programs", return_value=[]),
+            patch("wired_controller.current_language", return_value="en"),
+        ):
+            controller._handle_rumble_write_timeout(100.0, 1.0)
+        self.assertEqual(len(printed), 2)
+        self.assertIn("replug", printed[-1])
+        self.assertNotIn("another USB port", "".join(printed))
 
     def test_refused_stop_frame_is_retried_after_the_pause(self):
         clock = _Clock()
@@ -264,6 +316,88 @@ class WiredRumbleTimeoutTests(unittest.TestCase):
 
         self.assertTrue(controller._recover_requested.is_set())
         self.assertEqual(controller._rumble_timeout_streak, 0)
+
+
+class UsbInitSerializationTests(unittest.TestCase):
+    def test_overlapping_startups_run_one_at_a_time(self):
+        inside = [0]
+        peak = [0]
+        first_entered = threading.Event()
+        release = threading.Event()
+
+        def fake_locked(details):
+            inside[0] += 1
+            peak[0] = max(peak[0], inside[0])
+            first_entered.set()
+            release.wait(2.0)
+            inside[0] -= 1
+            return True
+
+        with patch(
+            "wired_controller._initialize_usb_reports_locked",
+            side_effect=fake_locked,
+        ) as locked:
+            first = threading.Thread(target=initialize_usb_reports)
+            first.start()
+            self.assertTrue(first_entered.wait(2.0))
+            second = threading.Thread(target=initialize_usb_reports)
+            second.start()
+            second.join(0.2)
+            self.assertTrue(second.is_alive())
+            release.set()
+            first.join(2.0)
+            second.join(2.0)
+        self.assertEqual(locked.call_count, 2)
+        self.assertEqual(peak[0], 1)
+
+    def test_stuck_startup_does_not_block_a_new_connection_forever(self):
+        details = {}
+        with (
+            patch("wired_controller.USB_INIT_LOCK_TIMEOUT_S", 0.05),
+            patch("wired_controller._initialize_usb_reports_locked") as locked,
+        ):
+            self.assertTrue(wired_controller._usb_init_lock.acquire(timeout=1.0))
+            try:
+                self.assertFalse(initialize_usb_reports(details))
+            finally:
+                wired_controller._usb_init_lock.release()
+        locked.assert_not_called()
+        self.assertEqual(details["winusb_error"], wired_controller.USB_INIT_BUSY_ERROR)
+
+    def test_skipped_startup_does_not_touch_the_device(self):
+        details = {}
+        with patch("wired_controller._initialize_usb_reports_locked") as locked:
+            self.assertFalse(
+                initialize_usb_reports(details, should_run=lambda: False)
+            )
+        locked.assert_not_called()
+        self.assertEqual(details, {"route": None, "winusb_error": "skipped"})
+
+    def test_delayed_reinit_rechecks_the_connection_under_the_lock(self):
+        controller = WiredController()
+        controller.running = True
+        generation = controller._connection_generation
+        captured = []
+        both_called = threading.Event()
+
+        def fake_init(details=None, should_run=None):
+            captured.append(should_run)
+            if len(captured) == 2:
+                both_called.set()
+            return True
+
+        # Keep the patches until the worker's last (second) attempt, so it
+        # never reaches the real USB startup.
+        with (
+            patch("wired_controller.time.sleep"),
+            patch("wired_controller.initialize_usb_reports", side_effect=fake_init),
+        ):
+            controller._start_delayed_reinit(generation)
+            self.assertTrue(both_called.wait(2.0))
+        self.assertTrue(captured[0]())
+        # A reconnect while the worker waits for the lock retires it.
+        controller._connection_generation += 1
+        self.assertFalse(captured[0]())
 
 
 if __name__ == "__main__":

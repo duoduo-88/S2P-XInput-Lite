@@ -24,8 +24,9 @@ from conflict_detection import (
 )
 from usb_environment import (
     describe_usb_environment,
-    format_usb_environment,
+    external_hub_warning,
     release_label,
+    summarize_usb_environment,
 )
 from rumble_protocol import (
     CONNECTION_FEEDBACK_PATTERN,
@@ -94,6 +95,14 @@ _native_winusb_last_error = "not attempted"
 # The same result per thread: the delayed re-init worker can call
 # initialize_usb_reports() while a new connection reads its own result.
 _winusb_thread_state = threading.local()
+# WinUSB opens interface 1 exclusively, so two overlapping startups (a
+# delayed re-init from the previous connection and a new connection) would
+# make one fail with error 5 and log it as "used by another program".
+_usb_init_lock = threading.Lock()
+# A WinUSB write has no pipe timeout; never let a stuck startup block a new
+# connection forever. Normal startups take about 0.1-0.2 s.
+USB_INIT_LOCK_TIMEOUT_S = 3.0
+USB_INIT_BUSY_ERROR = "previous USB startup still running"
 
 
 def tr(zh, en):
@@ -445,12 +454,33 @@ def _write_commands_native_winusb(commands):
     return False
 
 
-def initialize_usb_reports(details=None):
+def initialize_usb_reports(details=None, should_run=None):
     """Best-effort interface-1 startup needed for full 0x05 motion reports.
 
     ``details`` (a dict) receives ``route`` ("WinUSB", "libusb" or None) and
     ``winusb_error`` for this call only, unaffected by other threads.
+    Startups run one at a time; ``should_run`` is checked once this call
+    holds the lock, and returning False skips the startup. If another
+    startup holds the lock past ``USB_INIT_LOCK_TIMEOUT_S``, this call gives
+    up so the caller can fall back to HID.
     """
+    def skipped(reason):
+        if details is not None:
+            details["route"] = None
+            details["winusb_error"] = reason
+        return False
+
+    if not _usb_init_lock.acquire(timeout=USB_INIT_LOCK_TIMEOUT_S):
+        return skipped(USB_INIT_BUSY_ERROR)
+    try:
+        if should_run is not None and not should_run():
+            return skipped("skipped")
+        return _initialize_usb_reports_locked(details)
+    finally:
+        _usb_init_lock.release()
+
+
+def _initialize_usb_reports_locked(details):
     commands = usb_startup_commands()
     _winusb_thread_state.last_error = "not attempted"
     if _write_commands_native_winusb(commands):
@@ -646,7 +676,10 @@ class WiredController:
         # Set by the connector from HidHide status: True when games cannot see
         # the physical controller, False when they can, None when unknown.
         self.physical_hidden = None
-        self._logged_environment_paths = set()
+        # Per-path device-tree summary (cfgmgr32 walk) and the current
+        # connection's USB setup, reported in the diagnostic log.
+        self._usb_path_summaries = {}
+        self._usb_environment = None
         self._rumble_write_timeouts = 0
         self._last_rumble_write_error = None
         self._recover_requested = threading.Event()
@@ -936,7 +969,7 @@ class WiredController:
                 "USB startup commands were not confirmed. Close Steam or other controller apps, then reconnect the cable. Basic input remains available.",
             ))
         self._start_connection_rumble(generation)
-        self._log_usb_environment(entry, path, init_route, native_init_error)
+        self._record_usb_environment(entry, path, init_route, native_init_error)
 
         deltas = []
         last_report = None
@@ -990,44 +1023,32 @@ class WiredController:
             if callback is not None:
                 callback(payload)
 
-    def _log_usb_environment(self, entry, path, init_route, native_init_error):
-        """Print the controller's USB setup once per path for support logs."""
-        if path in self._logged_environment_paths:
-            return
-        self._logged_environment_paths.add(path)
+    def _record_usb_environment(self, entry, path, init_route, native_init_error):
+        """Keep this connection's USB setup for the diagnostic log.
+
+        The console stays quiet unless there is something to act on: an
+        external hub is named once per path. A failed startup already has its
+        own console message.
+        """
         try:
-            revision = release_label(entry.get("release_number"))
-            if str(native_init_error).rstrip().endswith(": 5"):
-                # ERROR_ACCESS_DENIED: WinUSB opens interface 1 exclusively.
-                native_init_error = tr(
-                    f"{native_init_error}，介面被其他程式佔用，例如 Steam",
-                    f"{native_init_error}, interface in use by another program such as Steam",
+            first_time = path not in self._usb_path_summaries
+            if first_time:
+                self._usb_path_summaries[path] = summarize_usb_environment(
+                    describe_usb_environment(path)
                 )
-            if init_route == "WinUSB":
-                init_text = tr("WinUSB 成功", "WinUSB succeeded")
-            elif init_route is not None:
-                init_text = tr(
-                    f"WinUSB 失敗（{native_init_error}），改用 {init_route} 成功",
-                    f"WinUSB failed ({native_init_error}); {init_route} succeeded",
-                )
-            else:
-                init_text = tr(
-                    f"失敗（WinUSB：{native_init_error}）",
-                    f"failed (WinUSB: {native_init_error})",
-                )
-            print(tr(
-                f"USB 環境：手把韌體 {revision}；USB 初始化 {init_text}",
-                f"USB environment: controller firmware {revision}; USB startup {init_text}",
-            ))
-            for line in format_usb_environment(
-                describe_usb_environment(path), current_language()
-            ):
-                print(line)
+            summary = self._usb_path_summaries[path]
+            self._usb_environment = {
+                "firmware": release_label(entry.get("release_number")),
+                "init_route": init_route,
+                "winusb_error": native_init_error,
+                **summary,
+            }
+            if first_time:
+                warning = external_hub_warning(summary, current_language())
+                if warning:
+                    print(warning)
         except Exception as exc:
-            print(tr(
-                f"無法讀取 USB 環境：{exc}",
-                f"Could not read the USB environment: {exc}",
-            ))
+            self._usb_environment = {"error": repr(exc)}
 
     def _path_present(self, path):
         return any(entry.get("path") == path for entry in enumerate_wired_controllers())
@@ -1051,10 +1072,15 @@ class WiredController:
         def worker():
             for delay in (0.8, 1.8):
                 time.sleep(delay)
-                if not self.running or generation != self._connection_generation:
+                if not self._generation_is_current(generation):
                     return
-                initialize_usb_reports()
+                initialize_usb_reports(
+                    should_run=lambda: self._generation_is_current(generation)
+                )
         threading.Thread(target=worker, daemon=True, name="WiredUsbReinit").start()
+
+    def _generation_is_current(self, generation):
+        return bool(self.running and generation == self._connection_generation)
 
     def _start_connection_rumble(self, generation):
         def worker():
@@ -1654,17 +1680,22 @@ class WiredController:
         hints = []
         message = conflict_warning(detect_conflicting_programs(), language)
         if message is not None:
-            hints.append(message)
+            hints.append(message.rstrip())
         if self.physical_hidden is False:
             hints.append(hidhide_warning(language))
-        if not hints:
-            hints.append(tr(
-                "未偵測到已知的手把程式。若持續發生，請改用其他 USB 插槽或線材；"
-                "也可在「震動設定」把低頻與高頻震動強度都設為 0.00 以完全關閉震動。",
-                "No known controller programs were detected. If this keeps "
-                "happening, try another USB port or cable, or set both LF and HF "
-                "Strength to 0.00 under Rumble settings to turn rumble off.",
-            ))
+        # Seen on real hardware: once Steam has set up the controller (for
+        # example when it starts after this connector), the controller keeps
+        # refusing rumble even after Steam exits, until the cable is replugged.
+        hints.append(tr(
+            "若震動一直無法恢復：請完全結束 Steam（包括系統匣圖示）與其他手把程式，"
+            "再拔插手把 USB 線一次。S2P 連線後才開啟的 Steam 會讓手把拒收震動，"
+            "關閉 Steam 後仍需拔插才會恢復。",
+            "If rumble does not come back: fully exit Steam (including its tray "
+            "icon) and other controller programs, then unplug and replug the "
+            "controller's USB cable. If Steam starts after this connector, the "
+            "controller refuses rumble until it is replugged, even after Steam "
+            "exits.",
+        ))
         for hint in hints:
             print(hint)
 
@@ -1697,6 +1728,7 @@ class WiredController:
                 "send_failures": self._rumble_send_failures,
                 "write_timeouts": self._rumble_write_timeouts,
                 "last_write_error": self._last_rumble_write_error,
+                "usb_environment": self._usb_environment,
                 "interval_samples": len(intervals),
                 "zero_latency_samples": len(zero_latencies),
             }

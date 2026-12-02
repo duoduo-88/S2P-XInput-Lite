@@ -1781,15 +1781,18 @@ Usually another program also controls the same physical controller:
   game sees only the virtual controller.
 - **Steam**: turn off Switch controller support (Steam Input) under Steam
   Settings > Controller, and check that the game's Properties > Controller does
-  not force Steam Input on.
+  not force Steam Input on. If Steam starts after the connector has connected,
+  the controller keeps refusing rumble even after Steam exits, until you unplug
+  and replug the USB cable. Start the connector before Steam.
 - **Other controller tools**: for example BetterJoy, DS4Windows, reWASD, or
   emulators that read the controller directly.
 
 At startup and when a timeout happens, the connector lists any such programs it
 finds and whether HidHide hides the physical controller. After a timeout,
 rumble pauses for 2 to 16 seconds before trying again; buttons and gyro keep
-working and the connection is not reopened. If it continues after removing the
-cause, try another USB port or cable. To turn rumble off completely, set both
+working and the connection is not reopened. If rumble does not come back, fully
+exit Steam (including its tray icon) and other controller tools, then unplug and
+replug the controller's USB cable. To turn rumble off completely, set both
 **LF Strength** and **HF Strength** to `0.00`.
 
 ### HidHide shows Error

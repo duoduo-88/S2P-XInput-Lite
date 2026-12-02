@@ -1,6 +1,6 @@
 """Describe where a wired controller sits in the Windows USB device tree.
 
-Used only for support logs: the chain from the HID interface up to the USB
+Used for the diagnostic log: the chain from the HID interface up to the USB
 host controller (and any external hub on the way), plus the filter drivers on
 those devices and on the HID/USB device classes. A filter driver or an unusual
 host controller can stall HID output reports, so these lines let a support log
@@ -198,66 +198,45 @@ def _short_id(device_id):
     return "\\".join(parts[:2])
 
 
-def format_usb_environment(info, language="zh"):
-    """Return console lines: connection path and filter drivers."""
+def summarize_usb_environment(info):
+    """Return a JSON-safe summary for the diagnostic log."""
     chain = info.get("chain") or []
-    lines = []
     # Skip the controller's own HID and USB interface nodes in the path.
     hops = [
         node for node in chain
         if not node["id"].upper().startswith(("HID\\", "USB\\VID_057E&PID_2069"))
     ]
-    if hops:
-        path_text = " → ".join(
-            f"{node['name'] or '?'} [{_short_id(node['id'])}]" for node in hops
-        )
-    else:
-        path_text = "unknown" if language == "en" else "無法讀取"
-    hubs = [
-        node for node in hops
-        if node["id"].upper().startswith("USB\\VID_")
-    ]
-    if language == "en":
-        lines.append(f"USB path: controller → {path_text}")
-        if hubs:
-            lines.append(
-                f"USB path: the controller goes through {len(hubs)} external "
-                "hub(s); if rumble stalls, try a port directly on the PC."
-            )
-    else:
-        lines.append(f"USB 連接路徑：手把 → {path_text}")
-        if hubs:
-            lines.append(
-                f"USB 連接路徑：手把經過 {len(hubs)} 個外接集線器；"
-                "若震動異常，請改接電腦本體的 USB 插槽。"
-            )
-
     device_filters = []
     for node in chain:
         for kind, names in (("upper", node["upper"]), ("lower", node["lower"])):
             for name in names:
                 device_filters.append(f"{name}({kind}@{_short_id(node['id'])})")
-    none = "none" if language == "en" else "無"
+    return {
+        "path": [
+            f"{node['name'] or '?'} [{_short_id(node['id'])}]" for node in hops
+        ],
+        "external_hubs": sum(
+            1 for node in hops if node["id"].upper().startswith("USB\\VID_")
+        ),
+        "hid_class_upper": list(info.get("hid_class_upper") or []),
+        "hid_class_lower": list(info.get("hid_class_lower") or []),
+        "usb_class_upper": list(info.get("usb_class_upper") or []),
+        "usb_class_lower": list(info.get("usb_class_lower") or []),
+        "device_filters": device_filters,
+    }
 
-    def joined(names):
-        return ", ".join(names) if names else none
 
+def external_hub_warning(summary, language="zh"):
+    """Return a console hint when the controller sits behind a hub, else None."""
+    hubs = int(summary.get("external_hubs") or 0)
+    if hubs <= 0:
+        return None
     if language == "en":
-        lines.append(
-            "Filter drivers: HID class upper "
-            f"{joined(info.get('hid_class_upper'))} / lower "
-            f"{joined(info.get('hid_class_lower'))}; USB class upper "
-            f"{joined(info.get('usb_class_upper'))} / lower "
-            f"{joined(info.get('usb_class_lower'))}; devices "
-            f"{joined(device_filters)}"
+        return (
+            f"The controller is connected through {hubs} external USB hub(s). "
+            "If rumble stalls, plug it into a port directly on the PC."
         )
-    else:
-        lines.append(
-            "過濾驅動：HID 類別 上層 "
-            f"{joined(info.get('hid_class_upper'))}／下層 "
-            f"{joined(info.get('hid_class_lower'))}；USB 類別 上層 "
-            f"{joined(info.get('usb_class_upper'))}／下層 "
-            f"{joined(info.get('usb_class_lower'))}；裝置 "
-            f"{joined(device_filters)}"
-        )
-    return lines
+    return (
+        f"手把經過 {hubs} 個外接 USB 集線器連接；"
+        "若震動異常，請改接電腦本體的 USB 插槽。"
+    )
