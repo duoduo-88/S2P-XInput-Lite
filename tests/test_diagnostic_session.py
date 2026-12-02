@@ -127,6 +127,28 @@ class DiagnosticSessionTests(unittest.TestCase):
         self.assertIn("[SAMPLES_JSONL]", log)
         self.assertIn("[AI_ANALYSIS_HINT]", log)
 
+    def test_wired_transport_rumble_failures_become_warning(self):
+        session = DiagnosticSession(60)
+        session.start(now=1.0, wall_time=1_700_000_000.0)
+        session.add_sample(
+            {},
+            {
+                "state": "connected",
+                "mode": "wired",
+                "rumble": {
+                    "send_failures": 0,
+                    "transport_send_failures": 3,
+                    "transport_write_timeouts": 3,
+                },
+            },
+            {},
+            now=1.25,
+        )
+        session.stop(now=1.5, wall_time=1_700_000_001.0)
+
+        self.assertIn("RUMBLE_SEND_FAILURES", session.summary()["warnings"])
+        self.assertIn("transport_write_timeouts", session.format_log())
+
     def test_occasional_source_gaps_are_notice_not_warning(self):
         session = DiagnosticSession(60)
         session.start(now=1.0, wall_time=1_700_000_000.0)

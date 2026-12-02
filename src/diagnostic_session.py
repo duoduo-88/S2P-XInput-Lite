@@ -320,7 +320,11 @@ class DiagnosticSession:
             else:
                 notices.append("OCCASIONAL_INPUT_SOURCE_GAPS")
         rumble = status.get("rumble") or firmware.get("rumble_status") or {}
-        if int(rumble.get("send_failures", 0) or 0) > 0:
+        # Wired USB reports its HID write results as transport_* counters.
+        if (
+            int(rumble.get("send_failures", 0) or 0) > 0
+            or int(rumble.get("transport_send_failures", 0) or 0) > 0
+        ):
             warnings.append("RUMBLE_SEND_FAILURES")
         sensor_mode = status.get("sensor_mode")
         if (

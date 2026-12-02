@@ -8,6 +8,12 @@ from conflict_detection import (
     hidhide_warning,
     match_conflicting_programs,
 )
+from usb_environment import (
+    describe_usb_environment,
+    format_usb_environment,
+    instance_id_from_path,
+    release_label,
+)
 from wired_controller import WiredController
 
 
@@ -44,6 +50,61 @@ class ConflictDetectionTests(unittest.TestCase):
             self.assertEqual(detect_conflicting_programs(), [])
 
 
+class UsbEnvironmentTests(unittest.TestCase):
+    def test_hid_path_becomes_instance_id(self):
+        path = (
+            rb"\\?\HID#VID_057E&PID_2069&MI_00#9&218170e3&0&0000#"
+            b"{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        )
+        self.assertEqual(
+            instance_id_from_path(path),
+            r"HID\VID_057E&PID_2069&MI_00\9&218170E3&0&0000",
+        )
+        self.assertIsNone(instance_id_from_path(b"garbage"))
+
+    def test_release_label_matches_windows_rev(self):
+        self.assertEqual(release_label(513), "REV_0201")
+        self.assertEqual(release_label(None), "REV_unknown")
+
+    def test_format_names_hubs_controller_and_filters(self):
+        info = {
+            "chain": [
+                {"id": r"HID\VID_057E&PID_2069&MI_00\9&1", "name": "HID",
+                 "service": "", "upper": [], "lower": []},
+                {"id": r"USB\VID_057E&PID_2069\00", "name": "Composite",
+                 "service": "usbccgp", "upper": [], "lower": ["xusbfilter"]},
+                {"id": r"USB\VID_05E3&PID_0610\6&1", "name": "Generic USB Hub",
+                 "service": "USBHUB3", "upper": [], "lower": []},
+                {"id": r"USB\ROOT_HUB30\5&1", "name": "Root Hub",
+                 "service": "USBHUB3", "upper": [], "lower": []},
+                {"id": r"PCI\VEN_8086&DEV_7AE0&SUBSYS_1&REV_11\3&1",
+                 "name": "Intel xHCI", "service": "USBXHCI",
+                 "upper": [], "lower": []},
+            ],
+            "hid_class_upper": ["HidHide"],
+            "hid_class_lower": [],
+            "usb_class_upper": [],
+            "usb_class_lower": [],
+        }
+        lines = format_usb_environment(info, "en")
+        self.assertIn(r"Generic USB Hub [USB\VID_05E3&PID_0610]", lines[0])
+        self.assertIn(r"Intel xHCI [PCI\VEN_8086&DEV_7AE0]", lines[0])
+        self.assertNotIn("Composite", lines[0])
+        self.assertIn("1 external hub", lines[1])
+        self.assertIn("HidHide", lines[2])
+        self.assertIn(r"xusbfilter(lower@USB\VID_057E&PID_2069)", lines[2])
+
+    def test_describe_never_raises(self):
+        with patch(
+            "usb_environment.device_chain", side_effect=OSError("no cfgmgr")
+        ), patch(
+            "usb_environment.class_filters", side_effect=OSError("no registry")
+        ):
+            info = describe_usb_environment(rb"\\?\HID#A#B#{x}")
+        self.assertEqual(info["chain"], [])
+        self.assertEqual(info["hid_class_upper"], [])
+
+
 class _Clock:
     def __init__(self):
         self.value = 100.0
@@ -69,6 +130,9 @@ class _RefusingHid:
         self.clock.value += self.write_seconds
         self.write_event.set()
         return -1
+
+    def error(self):
+        return "WaitForSingleObject: timed out"
 
 
 class WiredRumbleTimeoutTests(unittest.TestCase):
@@ -116,6 +180,11 @@ class WiredRumbleTimeoutTests(unittest.TestCase):
         self.assertFalse(controller._recover_requested.is_set())
         self.assertEqual(controller._rumble_write_failures, 0)
         self.assertEqual(controller._rumble_timeout_streak, 4)
+        diagnostics = controller.get_rumble_diagnostics()
+        self.assertEqual(diagnostics["write_timeouts"], 4)
+        self.assertEqual(
+            diagnostics["last_write_error"], "WaitForSingleObject: timed out"
+        )
         # Each retry waits out a doubling pause measured from the failed
         # write's completion: 2 s, 4 s, then 8 s.
         gaps = [
@@ -127,7 +196,8 @@ class WiredRumbleTimeoutTests(unittest.TestCase):
         # One explanation per 30 s of wall time, naming the conflict and
         # the unhidden physical controller.
         detect.assert_called_once()
-        self.assertEqual(len(printed), 3)
+        self.assertEqual(len(printed), 4)
+        self.assertTrue(any("timed out" in line for line in printed))
         self.assertTrue(any("Steam" in line for line in printed))
         self.assertTrue(any("HidHide" in line for line in printed))
 

@@ -22,6 +22,11 @@ from conflict_detection import (
     detect_conflicting_programs,
     hidhide_warning,
 )
+from usb_environment import (
+    describe_usb_environment,
+    format_usb_environment,
+    release_label,
+)
 from rumble_protocol import (
     CONNECTION_FEEDBACK_PATTERN,
     CONNECTION_HF_FREQUENCY,
@@ -619,6 +624,9 @@ class WiredController:
         # Set by the connector from HidHide status: True when games cannot see
         # the physical controller, False when they can, None when unknown.
         self.physical_hidden = None
+        self._logged_environment_paths = set()
+        self._rumble_write_timeouts = 0
+        self._last_rumble_write_error = None
         self._recover_requested = threading.Event()
         self._connection_generation = 0
 
@@ -854,8 +862,17 @@ class WiredController:
         # Always enable the complete motion feature mask, including the
         # magnetometer used by 9-axis orientation.
         initialized = initialize_usb_reports()
+        if _native_winusb_last_error == "success":
+            init_route = "WinUSB"
+        elif initialized:
+            init_route = "libusb"
+        else:
+            init_route = None
+        native_init_error = _native_winusb_last_error
         if not initialized:
             initialized = self._send_startup_reports_hid(device)
+            if initialized:
+                init_route = "HID"
         with self._state_lock:
             self._connection_generation += 1
             generation = self._connection_generation
@@ -901,6 +918,7 @@ class WiredController:
                 "USB startup commands were not confirmed. Close Steam or other controller apps, then reconnect the cable. Basic input remains available.",
             ))
         self._start_connection_rumble(generation)
+        self._log_usb_environment(entry, path, init_route, native_init_error)
 
         deltas = []
         last_report = None
@@ -953,6 +971,45 @@ class WiredController:
             callback = self.input_callback
             if callback is not None:
                 callback(payload)
+
+    def _log_usb_environment(self, entry, path, init_route, native_init_error):
+        """Print the controller's USB setup once per path for support logs."""
+        if path in self._logged_environment_paths:
+            return
+        self._logged_environment_paths.add(path)
+        try:
+            revision = release_label(entry.get("release_number"))
+            if str(native_init_error).rstrip().endswith(": 5"):
+                # ERROR_ACCESS_DENIED: WinUSB opens interface 1 exclusively.
+                native_init_error = tr(
+                    f"{native_init_error}，介面被其他程式佔用，例如 Steam",
+                    f"{native_init_error}, interface in use by another program such as Steam",
+                )
+            if init_route == "WinUSB":
+                init_text = tr("WinUSB 成功", "WinUSB succeeded")
+            elif init_route is not None:
+                init_text = tr(
+                    f"WinUSB 失敗（{native_init_error}），改用 {init_route} 成功",
+                    f"WinUSB failed ({native_init_error}); {init_route} succeeded",
+                )
+            else:
+                init_text = tr(
+                    f"失敗（WinUSB：{native_init_error}）",
+                    f"failed (WinUSB: {native_init_error})",
+                )
+            print(tr(
+                f"USB 環境：手把韌體 {revision}；USB 初始化 {init_text}",
+                f"USB environment: controller firmware {revision}; USB startup {init_text}",
+            ))
+            for line in format_usb_environment(
+                describe_usb_environment(path), current_language()
+            ):
+                print(line)
+        except Exception as exc:
+            print(tr(
+                f"無法讀取 USB 環境：{exc}",
+                f"Could not read the USB environment: {exc}",
+            ))
 
     def _path_present(self, path):
         return any(entry.get("path") == path for entry in enumerate_wired_controllers())
@@ -1457,9 +1514,21 @@ class WiredController:
                                     written = device.write(report)
                                 except TypeError:
                                     written = device.write(list(report))
-                            except Exception:
+                            except Exception as exc:
                                 written = None
+                                self._last_rumble_write_error = repr(exc)
                             finished = time.perf_counter()
+                            if written is None or written <= 0:
+                                # hidapi keeps the Windows error of the last
+                                # failed call; read it before the next write.
+                                try:
+                                    error_text = device.error()
+                                except Exception:
+                                    error_text = None
+                                if error_text:
+                                    self._last_rumble_write_error = str(
+                                        error_text
+                                    ).strip()
 
                 if not attempted:
                     if sleep_for > 0.0:
@@ -1475,6 +1544,7 @@ class WiredController:
                 if not succeeded and elapsed >= RUMBLE_WRITE_TIMEOUT_S:
                     with self._rumble_lock:
                         self._rumble_send_failures += 1
+                        self._rumble_write_timeouts += 1
                     self._handle_rumble_write_timeout(finished, elapsed)
                     continue
                 # Pace write *starts*. A slow HID call already consumes the
@@ -1535,6 +1605,11 @@ class WiredController:
             f"did not accept the rumble report. Rumble paused for {pause:.0f} s; "
             "buttons and gyro are unaffected.",
         ))
+        if self._last_rumble_write_error:
+            print(tr(
+                f"Windows 回報的錯誤：{self._last_rumble_write_error}",
+                f"Error reported by Windows: {self._last_rumble_write_error}",
+            ))
         language = current_language()
         hints = []
         message = conflict_warning(detect_conflicting_programs(), language)
@@ -1561,6 +1636,7 @@ class WiredController:
             self._rumble_send_attempts = 0
             self._rumble_send_successes = 0
             self._rumble_send_failures = 0
+            self._rumble_write_timeouts = 0
             self._rumble_send_intervals_ms.clear()
             self._rumble_direct_intervals_ms.clear()
             self._rumble_priority_intervals_ms.clear()
@@ -1579,6 +1655,8 @@ class WiredController:
                 "send_attempts": self._rumble_send_attempts,
                 "send_successes": self._rumble_send_successes,
                 "send_failures": self._rumble_send_failures,
+                "write_timeouts": self._rumble_write_timeouts,
+                "last_write_error": self._last_rumble_write_error,
                 "interval_samples": len(intervals),
                 "zero_latency_samples": len(zero_latencies),
             }
