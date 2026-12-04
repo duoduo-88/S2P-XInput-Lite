@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tkinter import ttk, filedialog, font as tkfont, messagebox
 
+from dialog_layout import has_grab
 from diagnostic_session import (
     DEFAULT_DIAGNOSTIC_SECONDS,
     DiagnosticSession,
@@ -2883,7 +2884,7 @@ class GamepadTestWindow:
 
     def _toggle_language(self):
         window = self.window
-        if window is None or window.grab_current() is not None:
+        if window is None or has_grab(window):
             return
         if (self.aim_pane.test_open or self.diagnostic_session.running
                 or self._raw_hid_measurement_active()):

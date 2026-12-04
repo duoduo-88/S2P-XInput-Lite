@@ -82,15 +82,17 @@ class ConfigGuiTrayTests(unittest.TestCase):
         gui.main_process = object()
         gui._system_tray = Mock(available=True)
         gui._system_tray.show.return_value = True
-        modal = Mock()
-        gui.root.grab_current.return_value = modal
+        # A modal dialog holds the grab; Tcl reports its path.
+        gui.root.tk.call.side_effect = (
+            lambda *args: ".modal" if args[:2] == ("grab", "current") else ""
+        )
 
         self.assertTrue(gui._hide_to_system_tray())
 
         self.assertTrue(gui._hidden_to_system_tray)
         self.assertTrue(gui._root_restore_pending)
         gui._system_tray.show.assert_called_once_with()
-        modal.grab_release.assert_called_once_with()
+        gui.root.tk.call.assert_any_call("grab", "release", ".modal")
         gui.root.withdraw.assert_called_once_with()
         self.assertIsNotNone(gui.main_process)
 

@@ -51,8 +51,10 @@ from dialog_layout import (
     StartupBannerText,
     centered_message_box,
     focus_new_window,
+    has_grab,
     install_centered_dialogs,
     install_focus_new_windows,
+    release_grab,
     startup_banner_geometry,
 )
 from direction_deadzones import CUSTOM_DEADZONE_KEY
@@ -2151,7 +2153,7 @@ class ConfigGUI:
         self._focus_save_job = None
         if (self._focus_save_prompt_open or getattr(self, "_close_in_progress", False)
                 or self.root.state() not in ("normal", "zoomed")
-                or self.root.grab_current() is not None or not self._another_app_has_focus()):
+                or has_grab(self.root) or not self._another_app_has_focus()):
             return
         self._sync_saved_gyro_compensation()
         if not self.has_unsaved_changes():
@@ -4257,9 +4259,7 @@ class ConfigGUI:
         self._hide_restore_splash()
         self._begin_root_restore_cycle()
         try:
-            current = self.root.grab_current()
-            if current is not None:
-                current.grab_release()
+            release_grab(self.root)
             self.root.withdraw()
             return True
         except (AttributeError, tk.TclError):
@@ -9771,9 +9771,7 @@ class ConfigGUI:
                 self._hide_restore_splash()
                 self._begin_root_restore_cycle()
                 self._hide_root_until_restore_painted()
-                current = self.root.grab_current()
-                if current is not None:
-                    current.grab_release()
+                release_grab(self.root)
             except (tk.TclError, AttributeError):
                 pass
 

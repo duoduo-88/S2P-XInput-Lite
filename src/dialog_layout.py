@@ -289,6 +289,35 @@ def _remembered_focus(window):
     return target
 
 
+def _grab_window_name(window):
+    """Return the Tk path holding the grab on ``window``'s display, or ''.
+
+    ``Misc.grab_current()`` maps that path to a Python widget and raises
+    KeyError when Tk itself owns the grab, such as an open combobox list
+    (``...popdown``).  Asking Tcl for the path avoids that lookup.
+    """
+    try:
+        return str(window.tk.call("grab", "current", window._w))
+    except (tk.TclError, AttributeError):
+        return ""
+
+
+def has_grab(window):
+    """True while any window, including a Tk-internal one, holds the grab."""
+    return bool(_grab_window_name(window))
+
+
+def release_grab(window):
+    """Release whatever grab is active on ``window``'s display."""
+    name = _grab_window_name(window)
+    if not name:
+        return
+    try:
+        window.tk.call("grab", "release", name)
+    except tk.TclError:
+        pass
+
+
 def focus_new_window(
     window, owns_foreground=process_owns_foreground, is_foreground=window_is_foreground,
 ):

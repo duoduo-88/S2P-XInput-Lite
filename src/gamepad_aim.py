@@ -53,6 +53,7 @@ from gamepad_aim_timing import (
 )
 from gyro_compensation import DEFAULT_COMPENSATION, CompensationSnapshot, compensation_connection
 from gyro_compensation_window import GyroCompensationCalculator, GyroCompensationPreview
+from dialog_layout import has_grab
 from tooltip_layout import HoverTip
 
 
@@ -811,7 +812,7 @@ class AimTestPane:
     def _start_shortcut(self, _event=None, *, at=None):
         if self._compensation_preview:
             return "break"
-        if (self.test_open or self._visible or self.job is not None) and self.owner.grab_current() is None:
+        if (self.test_open or self._visible or self.job is not None) and not has_grab(self.owner):
             focus = self.owner.focus_displayof()
             if focus is not None and focus.winfo_toplevel() in (self.owner, self.window):
                 if self.test_open and self._awaiting_finish():
