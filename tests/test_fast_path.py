@@ -481,11 +481,26 @@ class LiveReconfigureTests(unittest.TestCase):
             })
             changed.set("rumble", "lf_frequency", "205")
             changed.set("audio_haptics", "mode", "MIX")
+            # A motor spinning when settings change keeps spinning.
+            rotor = ((0.7, 0.4), (1.0, 0.0), 12.5)
+            (
+                controller._rotor_speed,
+                controller._rotor_drive,
+                controller._rotor_time,
+            ) = rotor
 
             for _ in range(25):
                 controller.reconfigure(changed, calibration)
                 controller.reconfigure(config, calibration)
 
+            self.assertEqual(
+                (
+                    controller._rotor_speed,
+                    controller._rotor_drive,
+                    controller._rotor_time,
+                ),
+                rotor,
+            )
             self.assertIs(controller.pad, pad)
             self.assertIs(controller._rumble_thread, original_thread)
             self.assertEqual(len(pad.notification_callbacks), 1)

@@ -825,6 +825,7 @@ class XInputController:
         self._rotor_speed = (0.0, 0.0)
         self._rotor_drive = (0.0, 0.0)
         self._rotor_time = None
+        self._rumble_output_state = None
         self._rumble_input = (0, 0)
         self._rumble_input_count = 0
         self._rumble_peak_input = (0, 0)
@@ -909,6 +910,12 @@ class XInputController:
                 "_rumble_input_count": self._rumble_input_count,
                 "_rumble_peak_input": self._rumble_peak_input,
                 "_rumble_peak_output": self._rumble_peak_output,
+                "_rumble_output_state": self._rumble_output_state,
+                # The dispatcher owns the virtual rotors across a settings
+                # change: a reset here would make the pitch jump mid-rumble.
+                "_rotor_speed": self._rotor_speed,
+                "_rotor_drive": self._rotor_drive,
+                "_rotor_time": self._rotor_time,
                 "desktop_output_backend": self.desktop_output_backend,
             }
             replacement_state = dict(snapshot.__dict__)
@@ -1406,11 +1413,14 @@ class XInputController:
             state = self._rumble_state or (
                 self.lf_frequency, 0, self.hf_frequency, 0
             )
+            # The frequency last sent, once the dispatcher has sent one: the
+            # queued state precedes the motor rotor and LF/HF separation.
+            sent = getattr(self, "_rumble_output_state", None) or state
             return {
                 "received": self._rumble_input_count,
                 "input": list(self._rumble_input),
                 "peak_input": list(self._rumble_peak_input),
-                "frequency": [int(state[0]), int(state[2])],
+                "frequency": [int(sent[0]), int(sent[2])],
                 "output": [int(state[1]), int(state[3])],
                 "peak_output": list(self._rumble_peak_output),
                 "audio_output": list(self._audio_rumble),
@@ -1435,13 +1445,18 @@ class XInputController:
         range_octaves = getattr(
             self, "frequency_range", DEFAULT_FREQUENCY_RANGE
         )
-        frequencies = (
+        # Separate before compensating: a separation that pushes LF below its
+        # configured frequency must earn the same amplitude back as Follow.
+        # The dispatcher separates again, which leaves this pair unchanged.
+        frequencies = _separate_channels(
             _followed_frequency(
                 self.lf_frequency, lf_tilt, follow, range_octaves
             ),
             _followed_frequency(
                 self.hf_frequency, hf_tilt, follow, range_octaves
             ),
+            self.lf_frequency,
+            self.hf_frequency,
         )
         lf_input = max(0.0, min(1.0, lf_level))
         hf_input = max(0.0, min(1.0, hf_level))
@@ -1639,27 +1654,32 @@ class XInputController:
         The active refresh keeps calling it every ~15 ms, so spin-up and a
         coast-down under the final-output tail are rendered as a sweep.
         Returns None when no game motor is being emulated.
+
+        The rotor step is one critical section under the rumble condition,
+        which ``reconfigure`` also holds while it swaps state, so a settings
+        change can neither reset a rotor mid-step nor be undone by it.
         """
-        last_time = getattr(self, "_rotor_time", None)
-        delta_time = 0.0 if last_time is None else now - last_time
-        self._rotor_time = now
-        # The elapsed interval ran under the drive in force before this
-        # update; a new drive only acts from now on.  Otherwise the first
-        # frame after an idle gap would jump straight to full speed.
-        speeds = tuple(
-            _advance_rotor(speed, drive, delta_time, spin_up, spin_down)
-            for speed, drive, spin_up, spin_down in zip(
-                getattr(self, "_rotor_speed", (0.0, 0.0)),
-                getattr(self, "_rotor_drive", (0.0, 0.0)),
-                ROTOR_SPIN_UP_SECONDS,
-                ROTOR_SPIN_DOWN_SECONDS,
+        with self._rumble_condition:
+            last_time = getattr(self, "_rotor_time", None)
+            delta_time = 0.0 if last_time is None else now - last_time
+            self._rotor_time = now
+            # The elapsed interval ran under the drive in force before this
+            # update; a new drive only acts from now on.  Otherwise the first
+            # frame after an idle gap would jump straight to full speed.
+            speeds = tuple(
+                _advance_rotor(speed, drive, delta_time, spin_up, spin_down)
+                for speed, drive, spin_up, spin_down in zip(
+                    getattr(self, "_rotor_speed", (0.0, 0.0)),
+                    getattr(self, "_rotor_drive", (0.0, 0.0)),
+                    ROTOR_SPIN_UP_SECONDS,
+                    ROTOR_SPIN_DOWN_SECONDS,
+                )
             )
-        )
-        self._rotor_speed = speeds
-        self._rotor_drive = (
-            (0.0, 0.0) if motor_plan is None
-            else (motor_plan[0][0], motor_plan[1][0])
-        )
+            self._rotor_speed = speeds
+            self._rotor_drive = (
+                (0.0, 0.0) if motor_plan is None
+                else (motor_plan[0][0], motor_plan[1][0])
+            )
         if motor_plan is None:
             return None
         emulation = getattr(self, "motor_emulation", 0.0)
@@ -1759,6 +1779,10 @@ class XInputController:
                 getattr(self, "hf_frequency", state[2]),
             )
             output_state = (lf_frequency, lf_output, hf_frequency, hf_output)
+            with self._rumble_condition:
+                # Diagnostics report what the controller is really sent,
+                # after the rotor, the tail and the LF/HF separation.
+                self._rumble_output_state = output_state
             try:
                 if supports_priority:
                     sender(

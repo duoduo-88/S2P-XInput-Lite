@@ -375,6 +375,68 @@ class XInputRumbleDispatchTests(unittest.TestCase):
             controller._rotor_frequencies(audio_only, 0.0), (240, 340)
         )
 
+    def test_separation_that_lowers_lf_is_compensated(self):
+        controller, queued = self._audio_controller("AUDIO", 1.0)
+        controller.set_audio_rumble(0.5, 0.5, 0.0, 0.0)
+        centred = queued[-1]
+        # A dull HF pulls toward LF; the separation then lowers LF itself.
+        controller.set_audio_rumble(0.5, 0.5, 0.0, -1.0)
+        lf_amp, _hf_amp, frequencies = queued[-1]
+        self.assertEqual(frequencies[1] - frequencies[0], FREQUENCY_MIN_GAP)
+        self.assertLess(frequencies[0], 215)
+        self.assertGreater(lf_amp, centred[0])
+        # Already separated: the dispatcher's pass leaves the pair alone.
+        self.assertEqual(
+            _separate_channels(*frequencies, 215, 320), frequencies
+        )
+
+    def test_diagnostics_report_the_frequency_actually_sent(self):
+        controller = self.make_controller()
+        controller._rumble_condition = threading.Condition()
+        controller._rumble_sender_supports_priority = False
+        # Queued closer than the gap; the dispatcher separates them.
+        controller._rumble_state = (260, 600, 280, 600)
+        controller._rumble_force_zero = False
+        controller._rumble_priority = False
+        controller.lf_frequency = 215
+        controller.hf_frequency = 320
+        controller.final_tail_decay_ms = 100.0
+        controller.final_tail_strength = 0.0
+        controller.max_amplitude = 1000
+        controller.audio_haptics_mode = "GAME"
+        controller._rumble_input_count = 1
+        controller._rumble_input = (255, 255)
+        controller._rumble_peak_input = (255, 255)
+        controller._rumble_peak_output = (600, 600)
+        controller._audio_rumble = (0, 0)
+
+        def sender(*_output):
+            with controller._rumble_condition:
+                controller._rumble_running = False
+                controller._rumble_condition.notify_all()
+
+        controller._rumble_sender = sender
+        controller._rumble_dispatch_loop()
+        diagnostics = controller.get_rumble_diagnostics()
+        self.assertEqual(diagnostics["frequency"], [220, 320])
+
+    def test_rotor_step_waits_for_a_settings_swap(self):
+        controller = self._rotor_controller()
+        plan = self._game_plan(1.0, 1.0)
+        finished = threading.Event()
+
+        def step():
+            controller._rotor_frequencies(plan, 1.0)
+            finished.set()
+
+        # reconfigure() swaps state while holding this condition.
+        with controller._rumble_condition:
+            worker = threading.Thread(target=step)
+            worker.start()
+            self.assertFalse(finished.wait(0.1))
+        self.assertTrue(finished.wait(1.0))
+        worker.join(1.0)
+
     def test_game_publish_carries_the_motor_plan(self):
         controller, _queued = self._audio_controller("GAME", 0.0)
         controller.motor_emulation = 1.0
