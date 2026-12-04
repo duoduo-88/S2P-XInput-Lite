@@ -34,6 +34,12 @@ from usb_environment import (
     release_label,
     summarize_usb_environment,
 )
+from thread_priority import (
+    THREAD_PRIORITY_ABOVE_NORMAL,
+    THREAD_PRIORITY_HIGHEST,
+    THREAD_PRIORITY_NORMAL,
+    set_current_thread_priority,
+)
 from rumble_protocol import (
     CONNECTION_FEEDBACK_PATTERN,
     CONNECTION_HF_FREQUENCY,
@@ -868,6 +874,9 @@ class WiredController:
                         f"Wired USB controller disconnected: {exc}",
                     ))
             finally:
+                # Only the read loop needs HIGHEST.  Teardown, the
+                # disconnect callback and HID enumeration run at Normal.
+                set_current_thread_priority(THREAD_PRIORITY_NORMAL)
                 with self._state_lock:
                     was_ready = self.connected and self._application_ready
                     self._application_ready = False
@@ -981,6 +990,10 @@ class WiredController:
         self._start_connection_rumble(generation)
         self._record_usb_environment(entry, path, init_route, native_init_error)
 
+        # The inline fast path runs xinput.update() and the ViGEm output on
+        # this reader, so it must not wait behind game threads at Normal.
+        # Only this manager thread is raised; it blocks in device.read().
+        set_current_thread_priority(THREAD_PRIORITY_HIGHEST)
         deltas = []
         last_report = None
         last_seen = time.monotonic()
@@ -1399,6 +1412,10 @@ class WiredController:
         self._rumble_thread.start()
 
     def _rumble_loop(self):
+        # Same 1 ms deadline slices as the ESP32 rumble worker, which also
+        # runs ABOVE_NORMAL so a busy game cannot stretch the 7.5 ms cadence.
+        # It sleeps between slices, so the raise costs no CPU; rumble only.
+        set_current_thread_priority(THREAD_PRIORITY_ABOVE_NORMAL)
         timer_raised = False
         if os.name == "nt":
             try:
