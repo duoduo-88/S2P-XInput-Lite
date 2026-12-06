@@ -82,7 +82,8 @@ class ProfileSaveSafetyTests(unittest.TestCase):
         gui = self.gui
         gui.root = Mock()
         gui.root.state.return_value = "normal"
-        gui.root.grab_current.return_value = None
+        # Tcl's ``grab current`` names no window: nothing holds the grab.
+        gui.root.tk.call.return_value = ""
         gui._another_app_has_focus = Mock(return_value=False)
         gui._focus_save_prompt_open = False
         gui.has_unsaved_changes = Mock(return_value=True)

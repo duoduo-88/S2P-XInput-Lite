@@ -1,12 +1,15 @@
 import json
-import ctypes
-import os
 import serial
 import secrets
 from collections import deque
 from esp32_detection import verified_firmware_status
 from console_i18n import current_language
 from console_i18n import localized_print as print
+from thread_priority import (
+    THREAD_PRIORITY_ABOVE_NORMAL,
+    THREAD_PRIORITY_HIGHEST,
+    set_current_thread_priority as _set_current_thread_priority,
+)
 from rumble_protocol import (
     CONNECTION_FEEDBACK_PATTERN,
     CONNECTION_HF_FREQUENCY,
@@ -30,20 +33,6 @@ def _tr(zh, en):
     return en if current_language() == "en" else zh
 import threading
 import time
-
-
-def _set_current_thread_priority(level):
-    """Best-effort Windows thread priority without raising the whole process."""
-    if os.name != "nt":
-        return
-    try:
-        kernel32 = ctypes.windll.kernel32
-        kernel32.SetThreadPriority(
-            kernel32.GetCurrentThread(),
-            int(level),
-        )
-    except Exception:
-        pass
 
 
 class ESP32Bridge:
@@ -677,7 +666,7 @@ class ESP32Bridge:
         deadlines.  Sleeping in at most 1 ms slices also lets a newly queued
         game/zero frame shorten an in-progress audio deadline promptly.
         """
-        _set_current_thread_priority(1)  # ABOVE_NORMAL, rumble only
+        _set_current_thread_priority(THREAD_PRIORITY_ABOVE_NORMAL)  # rumble only
         while True:
             with self._rumble_condition:
                 while (
@@ -1586,7 +1575,7 @@ class ESP32Bridge:
     def _read_loop(self):
         # Match Tommy's low-latency serial strategy: wait for the first byte
         # instead of polling every 1 ms, then drain everything already queued.
-        _set_current_thread_priority(2)  # HIGHEST, reader only
+        _set_current_thread_priority(THREAD_PRIORITY_HIGHEST)  # reader only
         buf = bytearray()
         port = self.serial
         if port is None:

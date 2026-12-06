@@ -51,8 +51,10 @@ from dialog_layout import (
     StartupBannerText,
     centered_message_box,
     focus_new_window,
+    has_grab,
     install_centered_dialogs,
     install_focus_new_windows,
+    release_grab,
     startup_banner_geometry,
 )
 from direction_deadzones import CUSTOM_DEADZONE_KEY
@@ -2151,7 +2153,7 @@ class ConfigGUI:
         self._focus_save_job = None
         if (self._focus_save_prompt_open or getattr(self, "_close_in_progress", False)
                 or self.root.state() not in ("normal", "zoomed")
-                or self.root.grab_current() is not None or not self._another_app_has_focus()):
+                or has_grab(self.root) or not self._another_app_has_focus()):
             return
         self._sync_saved_gyro_compensation()
         if not self.has_unsaved_changes():
@@ -3292,6 +3294,11 @@ class ConfigGUI:
                 "audio_haptics", "motor_emulation", fallback="0.00"
             )
         )
+        self.audio_haptics_freq_range_var = tk.StringVar(
+            value=self.config.get(
+                "audio_haptics", "freq_range", fallback="0.20"
+            )
+        )
 
         # =========================
         # 按鍵映射可選目標
@@ -4252,9 +4259,7 @@ class ConfigGUI:
         self._hide_restore_splash()
         self._begin_root_restore_cycle()
         try:
-            current = self.root.grab_current()
-            if current is not None:
-                current.grab_release()
+            release_grab(self.root)
             self.root.withdraw()
             return True
         except (AttributeError, tk.TclError):
@@ -8082,18 +8087,36 @@ class ConfigGUI:
     def bind_profile_popdown_context_menu(self):
         """Add right-click handling to the native ttk Combobox listbox."""
         try:
-            popdown = self.root.tk.call(
+            popdown = str(self.root.tk.call(
                 "ttk::combobox::PopdownWindow", str(self.profile_combo)
-            )
+            ))
+            self._profile_popdown = popdown
+            self._profile_popdown_menu = f"{popdown}.profilemenu"
+            self._profile_popdown_menu_target = None
             self._profile_popdown_listbox = f"{popdown}.f.l"
             self._profile_popdown_callback = self.root.register(
                 self.on_profile_popdown_right_click
             )
+            self._profile_popdown_action_callback = self.root.register(
+                self.on_profile_popdown_action
+            )
+            self._profile_popdown_unmap_callback = self.root.register(
+                self.on_profile_popdown_unmap
+            )
             self.root.tk.call(
                 "bind",
                 self._profile_popdown_listbox,
-                "<Button-3>",
+                # Open on release, as Windows context menus do.
+                "<ButtonRelease-3>",
                 f"{self._profile_popdown_callback} %X %Y %y",
+            )
+            # The menu goes away with the list: a click elsewhere, Escape, a
+            # left-click choosing a profile, or switching to another program.
+            self.root.tk.call(
+                "bind",
+                popdown,
+                "<Unmap>",
+                f"+{self._profile_popdown_unmap_callback} %W",
             )
         except tk.TclError:
             # Some Tk themes use a different native popdown implementation;
@@ -8104,14 +8127,113 @@ class ConfigGUI:
         try:
             listbox = self._profile_popdown_listbox
             index = self.root.tk.call(listbox, "nearest", int(list_y))
-            selected = self.root.tk.call(listbox, "get", index)
+            selected = str(self.root.tk.call(listbox, "get", index)).strip()
             if selected:
-                self._profile_context_target = str(selected)
-            self.root.after_idle(
-                lambda: self.open_profile_context_menu(x_root, y_root)
-            )
+                self.show_profile_popdown_menu(
+                    selected, int(x_root), int(y_root)
+                )
         except (tk.TclError, ValueError):
             pass
+
+    PROFILE_POPDOWN_MENU_ITEMS = (
+        ("rename", "重新命名方案"),
+        None,
+        ("delete", "刪除方案"),
+    )
+
+    def show_profile_popdown_menu(self, selected, x_root, y_root):
+        """Show the profile actions over the open dropdown list.
+
+        A native menu does not work here: while the list is open it holds a
+        global grab and closes as soon as it loses focus, so a native menu
+        either closes the list or loses the click.  This small window is a
+        child of the list's popdown, so it shares the grab, the list stays
+        open with focus, and clicks on it arrive normally.
+        """
+        call = self.root.tk.call
+        self.hide_profile_popdown_menu()
+        menu = self._profile_popdown_menu
+        self._profile_popdown_menu_target = selected
+        disabled = is_protected_profile(selected)
+        call(
+            "toplevel", menu,
+            "-borderwidth", 1, "-relief", "solid",
+            "-background", "SystemMenu",
+        )
+        call("wm", "withdraw", menu)
+        call("wm", "overrideredirect", menu, 1)
+        call("wm", "attributes", menu, "-topmost", 1)
+        for position, entry in enumerate(self.PROFILE_POPDOWN_MENU_ITEMS):
+            if entry is None:
+                separator = f"{menu}.separator{position}"
+                call(
+                    "frame", separator,
+                    "-height", 1, "-background", "SystemGrayText",
+                )
+                call("pack", separator, "-fill", "x", "-padx", 4, "-pady", 3)
+                continue
+            action, label = entry
+            item = f"{menu}.{action}"
+            call(
+                "label", item,
+                "-text", self.tr(label), "-anchor", "w",
+                "-padx", 20, "-pady", 3, "-font", "TkMenuFont",
+                "-background", "SystemMenu",
+                "-foreground", "SystemGrayText" if disabled else "SystemMenuText",
+            )
+            call("pack", item, "-fill", "x")
+            if disabled:
+                continue
+            call(
+                "bind", item, "<Enter>",
+                f"{item} configure "
+                "-background SystemHighlight -foreground SystemHighlightText",
+            )
+            call(
+                "bind", item, "<Leave>",
+                f"{item} configure "
+                "-background SystemMenu -foreground SystemMenuText",
+            )
+            call(
+                "bind", item, "<ButtonRelease-1>",
+                f"{self._profile_popdown_action_callback} {action}",
+            )
+        call("update", "idletasks")
+        width = int(call("winfo", "reqwidth", menu))
+        height = int(call("winfo", "reqheight", menu))
+        screen_width = int(call("winfo", "screenwidth", menu))
+        screen_height = int(call("winfo", "screenheight", menu))
+        x = max(0, min(x_root, screen_width - width))
+        y = y_root if y_root + height <= screen_height else y_root - height
+        call("wm", "geometry", menu, f"+{x}+{max(0, y)}")
+        call("wm", "deiconify", menu)
+        call("raise", menu)
+
+    def hide_profile_popdown_menu(self):
+        menu = getattr(self, "_profile_popdown_menu", None)
+        if menu and int(self.root.tk.call("winfo", "exists", menu)):
+            self.root.tk.call("destroy", menu)
+
+    def on_profile_popdown_unmap(self, window):
+        if str(window) == getattr(self, "_profile_popdown", None):
+            self.hide_profile_popdown_menu()
+
+    def on_profile_popdown_action(self, action):
+        selected = self._profile_popdown_menu_target
+        self._profile_popdown_menu_target = None
+        self.hide_profile_popdown_menu()
+        # The choice is made: close the list too, releasing its grab before
+        # the confirmation or rename dialog opens.
+        try:
+            self.root.tk.call("ttk::combobox::Unpost", str(self.profile_combo))
+        except tk.TclError:
+            pass
+        handler = {
+            "rename": self.rename_selected_profile,
+            "delete": self.delete_selected_profile,
+        }.get(str(action))
+        if handler is not None and selected:
+            self.root.after_idle(lambda: handler(selected))
 
     def rename_selected_profile(self, selected=None):
         selected = (
@@ -9649,9 +9771,7 @@ class ConfigGUI:
                 self._hide_restore_splash()
                 self._begin_root_restore_cycle()
                 self._hide_root_until_restore_painted()
-                current = self.root.grab_current()
-                if current is not None:
-                    current.grab_release()
+                release_grab(self.root)
             except (tk.TclError, AttributeError):
                 pass
 
@@ -11316,6 +11436,7 @@ class ConfigGUI:
             "motor_emulation": defaults.get(
                 "audio_haptics", "motor_emulation"
             ),
+            "freq_range": defaults.get("audio_haptics", "freq_range"),
         }
 
     def apply_audio_haptics_defaults(self, mode=None, set_mode=True):
@@ -11354,6 +11475,7 @@ class ConfigGUI:
             self.audio_haptics_motor_emulation_var.set(
                 defaults["motor_emulation"]
             )
+            self.audio_haptics_freq_range_var.set(defaults["freq_range"])
         finally:
             self._applying_audio_haptics_defaults = False
         self._audio_haptics_last_mode = normalized
@@ -11402,6 +11524,9 @@ class ConfigGUI:
             str(self.audio_haptics_motor_emulation_var): (
                 self.audio_haptics_motor_emulation_var,
                 defaults["motor_emulation"],
+            ),
+            str(self.audio_haptics_freq_range_var): (
+                self.audio_haptics_freq_range_var, defaults["freq_range"]
             ),
         }
         for index, variable in enumerate(self.audio_haptics_band_gain_vars):

@@ -4,6 +4,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -20,8 +21,11 @@ from audio_haptics import (
     _extract_audio_features,
     _route_band_levels,
     _channel_tilts,
+    _empty_texture_state,
     _follow_tilt,
     _spectral_band_rms,
+    _texture_offset,
+    _texture_tilt,
 )
 
 
@@ -716,8 +720,136 @@ class AudioHapticsBandTests(unittest.TestCase):
             capture.join(1.0)
             self.assertEqual(len(callbacks[0]), 4)
             results[frequency] = callbacks[hops - 1][2]
-        self.assertLess(results[45.0], -0.3)
+        # The onset's texture raise is still fading 200 ms in, so the low
+        # tone has not reached its full spectral depth yet.
+        self.assertLess(results[45.0], -0.2)
         self.assertGreater(results[220.0], 0.3)
+
+    def _capture_tilts(self, waveform):
+        stream, chunks = self._chunked_stream(waveform, 2)
+        hops = len(chunks)
+        audio, capture, callbacks = self._run_stream(
+            stream, 2, lambda seen, n=hops: len(seen) >= n, with_tilts=True,
+        )
+        audio._stop_event.set()
+        capture.join(1.0)
+        return callbacks[:hops]
+
+    def test_quiet_sound_lowers_frequency_more_than_loud_sound(self):
+        t = np.arange(48000 * 6 // 10) / 48000
+        loud = self._capture_tilts(0.5 * np.sin(2 * np.pi * 60 * t))
+        quiet = self._capture_tilts(0.08 * np.sin(2 * np.pi * 60 * t))
+        # 300 ms in: before the sustain drop dominates either tone.
+        self.assertLess(quiet[60][2], loud[60][2] - 0.2)
+
+    def test_ring_out_lowers_frequency_but_steady_sound_holds(self):
+        t = np.arange(48000 * 6 // 10) / 48000
+        rng = np.random.default_rng(11)
+        boom = 0.9 * rng.standard_normal(len(t)) * np.exp(-t / 0.25)
+        ring = self._capture_tilts(boom.astype(np.float32))
+        peak_index = max(range(len(ring)), key=lambda i: ring[i][3])
+        self.assertGreater(ring[peak_index][3], 0.5)
+        self.assertLess(
+            min(record[3] for record in ring[peak_index:]),
+            ring[peak_index][3] - 0.5,
+        )
+        t = np.arange(48000 * 2) / 48000
+        engine = self._capture_tilts(
+            0.35 * np.sin(2 * np.pi * 90 * t)
+            + 0.175 * np.sin(2 * np.pi * 180 * t)
+        )
+        settled = [record[2] for record in engine[200:]]
+        self.assertLess(max(settled) - min(settled), 0.1)
+        self.assertGreater(min(settled), -0.3)
+
+    def test_loudness_is_judged_against_recent_sound(self):
+        t = np.arange(48000 * 3) / 48000
+        tone = np.sin(2 * np.pi * 70 * t)
+        full = self._capture_tilts(0.6 * tone)
+        lowered = self._capture_tilts(0.2 * tone)
+        # Lowering the volume by 10 dB barely moves the frequency.
+        self.assertLess(abs(full[-1][2] - lowered[-1][2]), 0.15)
+        # The same soft passage right after a loud one reads as faint.
+        scene = np.concatenate([0.6 * tone[:96000], 0.15 * tone[:96000]])
+        tilts = self._capture_tilts(scene)
+        self.assertLess(tilts[440][2], tilts[380][2] - 0.2)
+
+    def test_sharp_hits_raise_frequency(self):
+        rng = np.random.default_rng(3)
+        clicks = np.zeros(48000, dtype=np.float32)
+        for start in range(0, len(clicks), 7200):
+            clicks[start:start + 480] = 0.9 * rng.standard_normal(480)
+        tilts = self._capture_tilts(clicks)
+        self.assertGreater(max(record[3] for record in tilts), 0.6)
+
+    def test_texture_offset_cues(self):
+        def features(slow, sustain, valid=True, fast=None):
+            return SimpleNamespace(
+                valid=valid, slow_envelope=slow, sustain_evidence=sustain,
+                fast_envelope=slow if fast is None else fast,
+            )
+
+        def tactile(punch):
+            return SimpleNamespace(punch=punch)
+
+        hit, state = _texture_offset(
+            features(0.0, 0.0), tactile(1.0), _empty_texture_state(), 0.005,
+        )
+        self.assertGreater(hit, 0.6)
+        quiet, _ = _texture_offset(
+            features(0.0, 0.0), tactile(0.0), _empty_texture_state(), 0.005,
+        )
+        loud, _ = _texture_offset(
+            features(0.2, 0.0), tactile(0.0), _empty_texture_state(), 0.005,
+        )
+        self.assertLess(quiet, -0.4)
+        self.assertAlmostEqual(loud, 0.0)
+        # A steady sound builds the sustain drop; a new hit restarts it.
+        state = _empty_texture_state()
+        for _ in range(200):
+            steady, state = _texture_offset(
+                features(0.2, 1.0), tactile(0.0), state, 0.005,
+            )
+        self.assertAlmostEqual(state.sustain_age, 1.0)
+        # Steady sound only sinks slightly.
+        self.assertAlmostEqual(steady, -0.2, places=2)
+        settled = state
+        _, state = _texture_offset(
+            features(0.2, 1.0), tactile(1.0), state, 0.005,
+        )
+        self.assertLess(state.sustain_age, 0.7)
+        # A ring-out (5 ms envelope well under the 80 ms one) lowers it more.
+        decay_state = settled
+        for _ in range(20):
+            decaying, decay_state = _texture_offset(
+                features(0.2, 0.0, fast=0.1), tactile(0.0), decay_state,
+                0.005,
+            )
+        self.assertLess(decaying, -0.5)
+        # After a loud stretch, a level that is loud from silence is faint.
+        fresh, _ = _texture_offset(
+            features(0.04, 0.0), tactile(0.0), _empty_texture_state(), 0.005,
+        )
+        adapted, _ = _texture_offset(
+            features(0.04, 0.0), tactile(0.0), settled, 0.005,
+        )
+        self.assertAlmostEqual(fresh, 0.0, places=2)
+        self.assertLess(adapted, -0.3)
+        # Silence adds no offset and lets both cues fade.
+        offset, faded = _texture_offset(
+            features(0.0, 0.0, valid=False), tactile(0.0), state, 0.1,
+        )
+        self.assertEqual(offset, 0.0)
+        self.assertLess(faded.transient, state.transient)
+        self.assertEqual(_texture_tilt(1.0, 1.0), 1.0)
+        self.assertEqual(_texture_tilt(-1.0, -1.0), -1.0)
+
+    def test_tilt_rises_faster_for_a_transient_and_falls_slower(self):
+        calm = _follow_tilt(0.0, 1.0, 1.0, 0.005)
+        urgent = _follow_tilt(0.0, 1.0, 1.0, 0.005, urgency=1.0)
+        falling = _follow_tilt(1.0, 0.0, 1.0, 0.005)
+        self.assertGreater(urgent, 2.0 * calm)
+        self.assertLess(1.0 - falling, urgent)
 
 
 if __name__ == "__main__":

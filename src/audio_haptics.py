@@ -99,6 +99,69 @@ HF_TILT_SPAN = 1.5
 TILT_PRESENCE = 0.05
 # Slower than the amplitude attack so the pitch moves as texture, not jitter.
 TILT_FOLLOW_SECONDS = 0.060
+# A sharp hit may lift the pitch this fast; ordinary spectral movement keeps
+# TILT_FOLLOW_SECONDS, so the fast rise cannot turn into an upward peak hold.
+TILT_RISE_SECONDS = 0.012
+# Falling back is slower, so a hit is felt as a crisp high flick that settles.
+TILT_FALL_SECONDS = 0.100
+
+# Texture follow.  Spectral position alone only tracks pitch; the felt
+# character of a sound also depends on how it moves.  Short, sharp hits raise
+# the frequency.  A decaying sound lowers it, the way a struck object or an
+# explosion tail loses its high partials first and turns duller as it rings
+# out.  Sound that is faint for the current scene lowers it, and a long steady
+# sound lowers it slightly.  The result is an offset in tilt units added to
+# the weighted spectral tilt.
+TEXTURE_SPECTRAL_WEIGHT = 0.60
+TEXTURE_TRANSIENT_RAISE = 0.70
+TEXTURE_DECAY_DROP = 0.60
+TEXTURE_QUIET_DROP = 0.45
+# Kept small: a steady engine or rain keeps its pitch instead of sinking.
+TEXTURE_SUSTAIN_DROP = 0.20
+# How long the raise from one hit lingers before it has mostly faded.
+TRANSIENT_HOLD_SECONDS = 0.120
+# Decay is how far the 5 ms envelope sits under the 80 ms one, relative to
+# the 80 ms one.  An exponential ring-out with time constant T reads about
+# 0.08 s / T, so 0.35 (a ~230 ms ring-out) is a full decay.  The signed value
+# is smoothed before clamping, so envelope jitter on steady noise averages to
+# zero instead of reading as a constant slight decay.
+TEXTURE_DECAY_FULL = 0.35
+TEXTURE_DECAY_SMOOTH_SECONDS = 0.030
+# Loudness is judged against a slowly adapting reference of recent loudness,
+# not an absolute level, so Windows volume or a uniformly quiet scene does
+# not mark everything as faint.  The reference rises over about a second and
+# falls over about three, so sound right after an explosion reads as faint.
+LOUDNESS_REF_RISE_SECONDS = 1.0
+LOUDNESS_REF_FALL_SECONDS = 3.0
+# The reference never drops below this absolute level, so sound barely above
+# the noise gate still counts as faint even after a long quiet stretch.
+LOUDNESS_REF_FLOOR = 0.020
+# Slow envelope / reference: fully faint at or below ~-14 dB, full at ~-3 dB.
+TEXTURE_QUIET_RATIO = 0.20
+TEXTURE_LOUD_RATIO = 0.70
+# A steady sound reaches the full sustain drop after this long; an onset
+# restarts the clock, and the drop fades this fast once the sound stops being
+# steady.
+SUSTAIN_BUILD_SECONDS = 0.80
+SUSTAIN_RELEASE_SECONDS = 0.250
+SUSTAIN_ONSET_PUNCH = 0.35
+SUSTAIN_MIN_EVIDENCE = 0.30
+# A valid (above-gate) sound always moves the tilt at least this fast, so a
+# faint sound can actually pull the frequency down instead of freezing it.
+TEXTURE_VALID_PRESENCE = 0.50
+
+TextureState = namedtuple(
+    "TextureState", "transient sustain_age decay loudness_ref"
+)
+
+
+def _empty_texture_state():
+    return TextureState(0.0, 0.0, 0.0, 0.0)
+
+
+def _smoothstep(value):
+    value = _clamp01(value)
+    return value * value * (3.0 - 2.0 * value)
 
 
 def _channel_tilts(band_energies, lf_hf_balance=0.0):
@@ -139,12 +202,89 @@ def _channel_tilts(band_energies, lf_hf_balance=0.0):
     )
 
 
-def _follow_tilt(current, target, presence, block_seconds):
-    """Move toward ``target`` at a rate scaled by channel presence."""
-    coefficient = 1.0 - math.exp(
-        -float(block_seconds) / TILT_FOLLOW_SECONDS
-    )
+def _follow_tilt(current, target, presence, block_seconds, urgency=0.0):
+    """Move toward ``target`` at a rate scaled by channel presence.
+
+    Rising uses TILT_FOLLOW_SECONDS, sped up toward TILT_RISE_SECONDS by the
+    0..1 ``urgency`` of a transient; falling uses TILT_FALL_SECONDS.
+    """
+    if target > current:
+        seconds = TILT_FOLLOW_SECONDS + (
+            TILT_RISE_SECONDS - TILT_FOLLOW_SECONDS
+        ) * _clamp01(urgency)
+    else:
+        seconds = TILT_FALL_SECONDS
+    coefficient = 1.0 - math.exp(-float(block_seconds) / seconds)
     return current + (target - current) * coefficient * _clamp01(presence)
+
+
+def _texture_offset(features, tactile, texture_state, block_seconds):
+    """Return ``(offset, next_state)`` from how the sound is moving.
+
+    ``offset`` is in tilt units: a hit raises it; a decaying sound, a sound
+    faint for the current scene, or a sound that has stayed steady for a
+    while lowers it.
+    """
+    block_seconds = max(0.0, float(block_seconds))
+    transient_decay = math.exp(-block_seconds / TRANSIENT_HOLD_SECONDS)
+    sustain_decay = math.exp(-block_seconds / SUSTAIN_RELEASE_SECONDS)
+    slow = features.slow_envelope if features.valid else 0.0
+    loudness_ref = _follow_feature_envelope(
+        texture_state.loudness_ref,
+        slow,
+        block_seconds,
+        LOUDNESS_REF_RISE_SECONDS
+        if slow > texture_state.loudness_ref else LOUDNESS_REF_FALL_SECONDS,
+    )
+    if not features.valid:
+        # Silence carries no texture; the caller holds the tilt itself.
+        return 0.0, TextureState(
+            texture_state.transient * transient_decay,
+            texture_state.sustain_age * sustain_decay,
+            texture_state.decay * transient_decay,
+            loudness_ref,
+        )
+
+    signed_decay = (slow - features.fast_envelope) / max(1e-6, slow)
+    decay = _follow_feature_envelope(
+        texture_state.decay,
+        max(-1.0, min(1.0, signed_decay)),
+        block_seconds,
+        TEXTURE_DECAY_SMOOTH_SECONDS,
+    )
+
+    punch = _clamp01(tactile.punch)
+    transient = max(punch, texture_state.transient * transient_decay)
+    age = texture_state.sustain_age
+    if punch >= SUSTAIN_ONSET_PUNCH:
+        age *= math.exp(-block_seconds / TILT_RISE_SECONDS)
+    elif features.sustain_evidence >= SUSTAIN_MIN_EVIDENCE:
+        age = min(1.0, age + block_seconds / SUSTAIN_BUILD_SECONDS)
+    else:
+        age *= sustain_decay
+
+    ratio = slow / max(LOUDNESS_REF_FLOOR, loudness_ref)
+    loud = _smoothstep(
+        (ratio - TEXTURE_QUIET_RATIO)
+        / (TEXTURE_LOUD_RATIO - TEXTURE_QUIET_RATIO)
+    )
+    decaying = _clamp01(decay / TEXTURE_DECAY_FULL)
+    # The slow envelope reads an isolated click as faint, so a hit overrides
+    # the quiet drop: faintness only lowers continuous sound.
+    offset = (
+        TEXTURE_TRANSIENT_RAISE * transient
+        - TEXTURE_DECAY_DROP * decaying
+        - TEXTURE_QUIET_DROP * (1.0 - loud) * (1.0 - transient)
+        - TEXTURE_SUSTAIN_DROP * age
+    )
+    return offset, TextureState(transient, age, decay, loudness_ref)
+
+
+def _texture_tilt(spectral_tilt, offset):
+    """Combine a -1..1 spectral tilt with a texture offset."""
+    return max(-1.0, min(
+        1.0, TEXTURE_SPECTRAL_WEIGHT * float(spectral_tilt) + float(offset)
+    ))
 
 
 def _follow_feature_envelope(current, target, block_seconds, time_constant):
@@ -862,6 +1002,7 @@ class AudioHaptics:
         hf_envelope = 0.0
         lf_tilt = 0.0
         hf_tilt = 0.0
+        texture_state = _empty_texture_state()
         feature_state = _empty_feature_state()
         previous_band_levels = (0.0,) * len(AUDIO_BANDS_HZ)
         previous_feature_levels = (0.0,) * len(AUDIO_BANDS_HZ)
@@ -965,6 +1106,7 @@ class AudioHaptics:
                 hf_envelope = 0.0
                 lf_tilt = 0.0
                 hf_tilt = 0.0
+                texture_state = _empty_texture_state()
                 feature_state = _empty_feature_state()
                 previous_band_levels = (0.0,) * len(AUDIO_BANDS_HZ)
                 previous_feature_levels = (0.0,) * len(AUDIO_BANDS_HZ)
@@ -1061,8 +1203,8 @@ class AudioHaptics:
                 lf_target,
                 hf_target,
                 feature_state,
-                _features,
-                _tactile,
+                features,
+                tactile,
             ) = _dsp_v2_targets(
                 band_levels,
                 previous_band_levels,
@@ -1081,13 +1223,22 @@ class AudioHaptics:
             lf_target = self._shape_level(lf_target)
             hf_target = self._shape_level(hf_target)
             (
-                lf_tilt_target, lf_presence, hf_tilt_target, hf_presence,
+                lf_spectral, lf_presence, hf_spectral, hf_presence,
             ) = _channel_tilts(feature_energies, self.lf_hf_balance)
+            texture, texture_state = _texture_offset(
+                features, tactile, texture_state, block_seconds
+            )
+            if features.valid:
+                lf_presence = max(lf_presence, TEXTURE_VALID_PRESENCE)
+                hf_presence = max(hf_presence, TEXTURE_VALID_PRESENCE)
+            urgency = texture_state.transient
             lf_tilt = _follow_tilt(
-                lf_tilt, lf_tilt_target, lf_presence, block_seconds
+                lf_tilt, _texture_tilt(lf_spectral, texture), lf_presence,
+                block_seconds, urgency,
             )
             hf_tilt = _follow_tilt(
-                hf_tilt, hf_tilt_target, hf_presence, block_seconds
+                hf_tilt, _texture_tilt(hf_spectral, texture), hf_presence,
+                block_seconds, urgency,
             )
             lf_envelope = self._smooth_envelope(
                 lf_envelope, lf_target, block_seconds
@@ -1102,6 +1253,7 @@ class AudioHaptics:
                 hf_envelope = 0.0
                 lf_tilt = 0.0
                 hf_tilt = 0.0
+                texture_state = _empty_texture_state()
                 output_idle = True
             elif not synthetic:
                 output_idle = lf_envelope <= 0.0 and hf_envelope <= 0.0

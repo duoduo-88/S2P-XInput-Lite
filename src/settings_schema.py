@@ -137,6 +137,7 @@ AUDIO_HAPTICS_SCHEMA = {
     "final_tail_strength": _float("餘震強度", "tail strength", 0.0, 1.0, 2),
     "final_tail_decay_ms": _float("餘震衰減 ms", "tail decay ms", 50.0, 2000.0),
     "motor_emulation": _float("馬達模擬", "motor emulation", 0.0, 1.0, 2),
+    "freq_range": _float("頻率範圍", "frequency range", 0.10, 0.30, 2),
     **{
         f"band_{index}_gain": _float(
             f"頻段 {index} 增益", f"band {index} gain", 0.0, 2.0, 2

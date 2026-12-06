@@ -5,6 +5,10 @@ import time
 from collections import deque
 from console_i18n import current_language
 from console_i18n import localized_print as print
+from thread_priority import (
+    THREAD_PRIORITY_HIGHEST,
+    set_current_thread_priority,
+)
 from rumble_protocol import (
     CONNECTION_FEEDBACK_PATTERN,
     CONNECTION_HF_FREQUENCY,
@@ -342,6 +346,11 @@ class BluetoothController:
     def _thread_main(
         self
     ):
+        # bleak delivers input notifications to this event loop, and the
+        # inline fast path runs xinput.update() and the ViGEm output from
+        # them, so it must not wait behind game threads at Normal.  The loop
+        # otherwise only awaits BLE I/O; no other thread is raised.
+        set_current_thread_priority(THREAD_PRIORITY_HIGHEST)
         self._loop = asyncio.new_event_loop()
 
         asyncio.set_event_loop(

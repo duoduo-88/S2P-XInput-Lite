@@ -94,6 +94,21 @@ class NewWindowFocusTests(unittest.TestCase):
             ))
         force.assert_not_called()
 
+    def test_grab_helpers_handle_a_tk_internal_grab(self):
+        # grab_current() raises KeyError here; the helpers must not.
+        self.assertFalse(dialog_layout.has_grab(self.root))
+        self.root.tk.call("toplevel", ".tk_internal_popdown")
+        self.addCleanup(lambda: self.root.tk.call("destroy", ".tk_internal_popdown"))
+        self.root.update()
+        self.root.tk.call("grab", "set", ".tk_internal_popdown")
+        self.addCleanup(lambda: self.root.tk.call("grab", "release", ".tk_internal_popdown"))
+        with self.assertRaises(KeyError):
+            self.root.grab_current()
+        self.assertTrue(dialog_layout.has_grab(self.root))
+        dialog_layout.release_grab(self.root)
+        self.assertFalse(dialog_layout.has_grab(self.root))
+        dialog_layout.release_grab(self.root)  # nothing to release: no error
+
     def test_each_window_is_focused_once_when_first_shown(self):
         focused = []
         with patch.object(

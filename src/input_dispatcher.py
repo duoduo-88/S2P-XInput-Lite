@@ -10,20 +10,13 @@ inline callback was slow, input falls back to the normal worker thread:
 """
 
 from collections import deque
-import ctypes
-import os
 import threading
 import time
 
-
-def _set_current_thread_priority(level):
-    if os.name != "nt":
-        return
-    try:
-        kernel32 = ctypes.windll.kernel32
-        kernel32.SetThreadPriority(kernel32.GetCurrentThread(), int(level))
-    except Exception:
-        pass
+from thread_priority import (
+    THREAD_PRIORITY_HIGHEST,
+    set_current_thread_priority as _set_current_thread_priority,
+)
 
 
 class InputDispatcher:
@@ -401,7 +394,7 @@ class InputDispatcher:
 
     def _run(self):
         # HIGHEST, but only this input worker—not the whole process—is raised.
-        _set_current_thread_priority(2)
+        _set_current_thread_priority(THREAD_PRIORITY_HIGHEST)
         while not self._stop.is_set():
             self._wake.wait(0.5)
             self._wake.clear()

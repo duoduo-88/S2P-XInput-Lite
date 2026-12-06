@@ -1,6 +1,6 @@
 # S2P-XInput-Lite
 
-[English](README.md) · [使用手冊](manual/USER_GUIDE_zh-TW.md) · [English Guide](manual/USER_GUIDE.md) · [v0.8.4 更新說明](RELEASE_NOTES_v0.8.4.md)
+[English](README.md) · [使用手冊](manual/USER_GUIDE_zh-TW.md) · [English Guide](manual/USER_GUIDE.md) · [v0.8.5 更新說明](RELEASE_NOTES_v0.8.5.md)
 
 **[下載最新 Windows 版本](https://github.com/duoduo-88/S2P-XInput-Lite/releases/latest)** · **[在 Ko-fi 贊助本專案](https://ko-fi.com/duoduo88)**
 
@@ -10,8 +10,8 @@ S2P-XInput-Lite 讓 Windows 遊戲把 Switch 2 Pro Controller 當成 XInput 相�
 瞄準測試。
 
 > [!IMPORTANT]
-> **v0.8.4 隨附新的 ESP32-S3 韌體 S2P-FW 1.0.10，為橋接模式加入 USB 鍵盤與滑鼠。**
-> 使用 ESP32-S3 橋接器時，請在主視窗按 **刷入韌體 ▼ → 刷入內建韌體** 確認並更新韌體。
+> **v0.8.5 隨附 ESP32-S3 韌體 S2P-FW 1.0.10（與 v0.8.4 相同），為橋接模式加入 USB 鍵盤與滑鼠。**
+> 使用 ESP32-S3 橋接器且還沒刷過 1.0.10 時，請在主視窗按 **刷入韌體 ▼ → 刷入內建韌體** 確認並更新韌體。
 > [刷寫步驟](manual/USER_GUIDE_zh-TW.md#flash-esp32-s3)
 
 ![S2P-XInput-Lite 橫幅](image/S2P-XInput-Lite-banner.jpg)
@@ -78,7 +78,8 @@ S2P-XInput-Lite 讓 Windows 遊戲把 Switch 2 Pro Controller 當成 XInput 相�
 - USB、ESP32 與 BLE 共用同一套 XInput 至 HD Rumble 2 轉換，只送出最新的震動並優先送出停止訊框。
 - 音訊震動以六頻段分析聲音，可選遊戲、音訊或混合來源。「細節增強」可放大細小聲音，「頻率跟隨」讓 HD Rumble
   頻率隨聲音的音色變化，「人聲抑制」讓電影對白不再一直震動，爆炸、槍聲等撞擊照常震動。
-- 「馬達模擬」讓遊戲震動像傳統馬達：輕震動更有顆粒感，強震動維持滑順。
+- 「馬達模擬」讓遊戲震動像傳統馬達：輕震動更有顆粒感，強震動維持滑順，並帶有馬達的轉速慣性。
+  「頻率範圍」決定頻率最多能移動多遠，一律限制在手把表現良好的 190 ～ 350 Hz，LF 也會保持比 HF 低至少 100 Hz。
   [震動手冊](manual/USER_GUIDE_zh-TW.md#rumble-game)
 
 **方案**

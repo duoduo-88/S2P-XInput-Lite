@@ -34,6 +34,62 @@ class DummyLabel:
 
 
 class GuiPersistenceTests(unittest.TestCase):
+    def _popdown_gui(self):
+        try:
+            root = config_gui.tk.Tk()
+        except config_gui.tk.TclError as exc:
+            self.skipTest(f"Tk is not available: {exc}")
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        gui = object.__new__(config_gui.ConfigGUI)
+        gui.root = root
+        gui.tr = lambda text: text
+        gui.profile_combo = config_gui.ttk.Combobox(
+            root, values=["Mine", "System Default"], state="readonly"
+        )
+        gui.rename_selected_profile = Mock()
+        gui.delete_selected_profile = Mock()
+        gui.bind_profile_popdown_context_menu()
+        return gui
+
+    def test_popdown_menu_opens_over_the_list_and_runs_its_action(self):
+        gui = self._popdown_gui()
+        tk_call = gui.root.tk.call
+        menu = gui._profile_popdown_menu
+        # A child of the popdown, so it shares the list's grab.
+        self.assertTrue(menu.startswith(gui._profile_popdown + "."))
+        self.assertIn(
+            gui._profile_popdown_callback,
+            tk_call("bind", gui._profile_popdown_listbox, "<ButtonRelease-3>"),
+        )
+
+        gui.show_profile_popdown_menu("Mine", 10, 20)
+        self.assertTrue(int(tk_call("winfo", "exists", menu)))
+        # What a left-click on the item runs.
+        tk_call("eval", tk_call("bind", f"{menu}.delete", "<ButtonRelease-1>"))
+        gui.root.update()
+
+        self.assertFalse(int(tk_call("winfo", "exists", menu)))
+        gui.delete_selected_profile.assert_called_once_with("Mine")
+        gui.rename_selected_profile.assert_not_called()
+
+    def test_popdown_menu_disables_actions_for_system_default(self):
+        gui = self._popdown_gui()
+        menu = gui._profile_popdown_menu
+        gui.show_profile_popdown_menu("System Default", 10, 20)
+        self.assertEqual(
+            gui.root.tk.call("bind", f"{menu}.delete", "<ButtonRelease-1>"), ""
+        )
+
+    def test_popdown_menu_closes_with_the_list(self):
+        gui = self._popdown_gui()
+        menu = gui._profile_popdown_menu
+        gui.show_profile_popdown_menu("Mine", 10, 20)
+        gui.on_profile_popdown_unmap(gui._profile_popdown + ".f")
+        self.assertTrue(int(gui.root.tk.call("winfo", "exists", menu)))
+        gui.on_profile_popdown_unmap(gui._profile_popdown)
+        self.assertFalse(int(gui.root.tk.call("winfo", "exists", menu)))
+
     def test_profile_context_menu_commands_keep_right_clicked_profile(self):
         class Menu:
             def __init__(self):
