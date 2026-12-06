@@ -31,7 +31,11 @@ update; from an earlier version, open **Flash FW ▼ > Flash bundled firmware**.
 - **Rumble frequencies stay within 190–350 Hz.** Tested on the controller: below 190 Hz rumble suddenly weakens and turns grainy, and above 350 Hz it feels odd and becomes audible. Near those limits the frequency slows down instead of sticking at the edge.
 - **LF stays at least 100 Hz below HF** in every mode. Closer frequencies beat against each other and feel grainy: 260/280 Hz and 220/300 Hz did, while the default 215/320 Hz is smooth.
 - The **Movie** profile's **Freq** is now `0.50` (was `0.40`), so explosion ring-outs come through. Profiles imported from an earlier version keep their own values.
+- **Lower input delay.** The threads that read the controller and pass its input to the virtual controller now really run at high priority. Windows had been refusing the priority change, so on an idle desktop a controller report could wait up to about 8 ms before reaching the game; it now waits about 0.1 ms. This applies to wired USB, the ESP32-S3 bridge and native BLE, and the rumble writers for wired USB and the ESP32 also run at a raised priority.
+- When LF is moved down to stay 100 Hz below HF, audio rumble now gives back the same strength it does when **Freq** lowers the frequency.
+- Selecting **Save/Apply** while the controller rumbles no longer makes a spinning motor's pitch jump in **Motor Emulation**, and rumble diagnostics now show the frequency actually sent to the controller.
 - Fixed right-clicking a profile in the open profile list: **Delete Profile** sometimes did nothing, or the menu closed at once. The menu now opens beside the list, the list stays open, and both close together.
+- Fixed an error when the window was minimized, hidden to the notification area or left for another app while a dropdown list was open. The same applied to the Aim Test shortcut and the Gamepad Tester's language button.
 
 ## 繁體中文
 
@@ -60,4 +64,8 @@ v0.8.5 隨附的 ESP32-S3 韌體和 v0.8.4 相同，都是 S2P-FW `1.0.10`。使
 - **震動頻率限制在 190 ～ 350 Hz**：實機測試，低於 190 Hz 震動會突然變弱、顆粒感太重，高於 350 Hz 手感變怪、還會聽到聲音。接近這兩個邊界時頻率移動得越來越慢，不會卡在邊界。
 - **LF 在所有模式下都保持比 HF 低至少 100 Hz**：兩個頻率太接近會互相干擾，摸起來一顆一顆的。260／280 Hz 與 220／300 Hz 都有這個問題，預設的 215／320 Hz 則很滑順。
 - **Movie**（電影）方案的 **Freq** 改為 `0.50`（原本 `0.40`），讓爆炸的餘韻更明顯。從舊版匯入的方案維持原本的數值。
+- **降低輸入延遲**：讀取手把並把輸入送到虛擬手把的執行緒，現在真正以高優先權執行。先前 Windows 一直拒絕調整優先權，桌面閒置時手把回報最多要等約 8 ms 才送到遊戲，現在約 0.1 ms。USB 有線、ESP32-S3 橋接器與原生 BLE 都適用；USB 有線與 ESP32 的震動寫入也提高了優先權。
+- LF 為了和 HF 保持 100 Hz 差距而往下移時，音訊震動現在會補回和 **Freq** 降低頻率時相同的強度。
+- 手把震動中按 **儲存/套用**，**Motor Emulation**（馬達模擬）正在轉動的頻率不再突然跳動；震動診斷資訊改為顯示實際送到手把的頻率。
 - 修正在展開的方案清單中按右鍵時，「刪除方案」有時沒有反應，或選單一出現就消失。現在選單會出現在清單旁邊，清單保持展開，兩者一起關閉。
+- 修正下拉清單展開時，最小化視窗、縮到系統匣或切換到其他程式會發生錯誤；瞄準測試的快捷鍵與手把測試程式的語言按鈕也有同樣問題。
