@@ -157,6 +157,7 @@ from gui_settings import (
     config_settings_bundle,
 )
 from gui_sections.direction_deadzone import DirectionDeadzonePreview
+from gui_sections.language_rows import apply_language_sized_rows
 from gui_sections.extensions import open_extensions_window as _open_extensions_window
 from gui_sections.extensions import open_extension_tool as _open_extension_tool
 from gui_sections.extensions import tray_items as _extension_tray_items
@@ -8510,6 +8511,7 @@ class ConfigGUI:
                 self.stick_mode_label(self.stick_direction_mode_vars[side].get())
             )
         self._refresh_gyro_button_summaries()
+        apply_language_sized_rows(self)
         self.curve_zoom_button.configure(text=self.tr("放大"))
         if self.stick_zoom_window is not None:
             try:

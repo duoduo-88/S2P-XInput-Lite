@@ -1,7 +1,14 @@
 import tkinter as tk
 from tkinter import ttk
 
+from gui_sections.language_rows import register_language_sized_row
 from settings_schema import GYRO_RATIO_MAX, GYRO_RATIO_MIN
+
+
+# Chinese slider labels fit in 8 characters; English names such as
+# "Adaptive DZ" need 11. The slider gives the difference back.
+GYRO_LABEL_CHARS = {"zh": 8, "en": 11}
+GYRO_SLIDER_LENGTH = 190
 
 
 def bind_full_button_list_tooltip(gui, entry, buttons_attribute):
@@ -239,7 +246,7 @@ def build_gyro_section(gui, mapping_notebook):
         help_text, target_scope
     ) in enumerate(gyro_rows):
         label_widget = ttk.Label(
-            gyro_settings_content, text=label, width=11, anchor="e"
+            gyro_settings_content, text=label, anchor="e"
         )
         label_widget.grid(row=row_index, column=0, sticky="e", pady=2)
 
@@ -264,9 +271,13 @@ def build_gyro_section(gui, mapping_notebook):
             variable=variable,
             command=snap_gyro_value,
             orient="horizontal",
-            length=190,
+            length=GYRO_SLIDER_LENGTH,
         )
         scale.grid(row=row_index, column=1, padx=8, pady=2)
+        register_language_sized_row(
+            gui, label_widget, scale, GYRO_LABEL_CHARS,
+            base_chars=GYRO_LABEL_CHARS["zh"], base_length=GYRO_SLIDER_LENGTH,
+        )
         value_label = ttk.Label(
             gyro_settings_content,
             width=6,
@@ -349,7 +360,7 @@ def build_gyro_section(gui, mapping_notebook):
         label, variable, minimum, maximum, step, help_text, target_scope
     ) in enumerate(stability_rows):
         label_widget = ttk.Label(
-            stability_content, text=label, width=11, anchor="e"
+            stability_content, text=label, anchor="e"
         )
         label_widget.grid(row=row_index, column=0, sticky="e", pady=3)
 
@@ -373,9 +384,13 @@ def build_gyro_section(gui, mapping_notebook):
             variable=variable,
             command=snap_stability_value,
             orient="horizontal",
-            length=190,
+            length=GYRO_SLIDER_LENGTH,
         )
         scale.grid(row=row_index, column=1, padx=8, pady=3)
+        register_language_sized_row(
+            gui, label_widget, scale, GYRO_LABEL_CHARS,
+            base_chars=GYRO_LABEL_CHARS["zh"], base_length=GYRO_SLIDER_LENGTH,
+        )
         value_label = ttk.Label(
             stability_content, width=6, anchor="w",
             text=f"{float(variable.get()):.0f}",

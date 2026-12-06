@@ -1151,6 +1151,32 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertEqual(config_utils.load_config(self.config_path, persist=False).get("rumble", "lf_strength"), "0.91")
         self.assertEqual(float(self.gui.lf_strength_var.get()), 0.42)
 
+    def test_language_sized_slider_rows_keep_the_right_column_width(self):
+        import tkinter.font as tkfont
+
+        font = tkfont.nametofont("TkDefaultFont")
+        char_width = font.measure("0")
+        rows = self.gui._language_sized_rows
+        self.assertGreaterEqual(len(rows), 19)
+        widths = {}
+        for language in ("en", "zh"):
+            if self.gui.language != language:
+                self.gui.toggle_language()
+            self.root.update_idletasks()
+            widths[language] = self.gui.right_frame.winfo_reqwidth()
+            for label_widget, scale, _chars, base_chars, base_length in rows:
+                with self.subTest(language=language, label=label_widget.cget("text")):
+                    chars = int(label_widget.cget("width"))
+                    self.assertLessEqual(
+                        font.measure(label_widget.cget("text")), chars * char_width
+                    )
+                    self.assertEqual(
+                        chars * char_width + int(scale.cget("length")),
+                        base_chars * char_width + base_length,
+                    )
+        self.assertEqual(widths["en"], widths["zh"])
+        self.pump()
+
     def test_cancel_close_then_save_close_and_reopen(self):
         self.gui.lf_strength_var.set("0.44")
         with patch.object(config_gui.messagebox, "askyesno", return_value=False):

@@ -1,6 +1,18 @@
 import tkinter as tk
 from tkinter import ttk
 
+from gui_sections.language_rows import register_language_sized_row
+
+
+# Every slider row is as wide as a 7-character label and a 190 px slider.
+# Rows with longer names take a wider label in that language and a shorter
+# slider, so no block widens the right half of the settings window.
+AUDIO_LABEL_CHARS = 7
+AUDIO_SLIDER_LENGTH = 190
+# "LF／HF 重心" needs 10 characters; "LF/HF Balance" needs 12.
+ROUTING_LABEL_CHARS = {"zh": 10, "en": 12}
+# The Chinese names fit the base width; "Motor Emulation" needs 14.
+FINAL_LABEL_CHARS = {"zh": 7, "en": 14}
 
 AUDIO_ATTACK_VALUES = (
     1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 35, 50, 75, 100,
@@ -53,12 +65,11 @@ def build_audio_haptics_section(gui, mapping_notebook):
         parent, row_index, label_text, variable,
         minimum, maximum, step, number_format, help_text,
         allowed_values=None,
-        length=190,
-        label_width=7,
+        label_chars=None,
         show_help=True,
     ):
         label_widget = ttk.Label(
-            parent, text=label_text, width=label_width, anchor="e"
+            parent, text=label_text, width=AUDIO_LABEL_CHARS, anchor="e"
         )
         label_widget.grid(row=row_index, column=0, sticky="e", pady=2)
 
@@ -101,8 +112,13 @@ def build_audio_haptics_section(gui, mapping_notebook):
             variable=scale_variable,
             command=snap_audio_value,
             orient="horizontal",
-            length=length,
+            length=AUDIO_SLIDER_LENGTH,
         )
+        if label_chars is not None:
+            register_language_sized_row(
+                gui, label_widget, scale, label_chars,
+                base_chars=AUDIO_LABEL_CHARS, base_length=AUDIO_SLIDER_LENGTH,
+            )
         # Discrete time sliders store an index in the Scale while ``variable``
         # stores the real millisecond value.  Keep the real setting attached so
         # the shared right-click reset menu can resolve it correctly.
@@ -403,8 +419,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
         "-1.00 偏向 LF；0.00 平衡；+1.00 偏向 HF。\n"
         "建議先在 -0.15 ～ +0.15 內調整。\n\n"
         "本區只影響音訊與混合模式，不影響純遊戲震動。",
-        length=170,
-        label_width=11,
+        label_chars=ROUTING_LABEL_CHARS,
     )
     gui.audio_haptics_response_widgets.extend(routing_widgets)
     # Voice Suppression decides which sounds become rumble, like the bands
@@ -425,8 +440,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
         "疊在對白上時也會照常震動。\n"
         "歌曲的人聲也會被當成講話。\n"
         "建議：看電影 0.80 ～ 1.00。",
-        length=170,
-        label_width=11,
+        label_chars=ROUTING_LABEL_CHARS,
     )
     gui.audio_haptics_response_widgets.extend(voice_widgets)
     draw_audio_eq()
@@ -438,9 +452,9 @@ def build_audio_haptics_section(gui, mapping_notebook):
     final_frame.columnconfigure(0, weight=1)
     final_content = ttk.Frame(final_frame)
     final_content.grid(row=0, column=0, sticky="ns")
-    # English "Decay ms" and "Motor Emulation" need a wider label column than
-    # the audio rows; shorter sliders keep the block the same width.
-    final_row_layout = {"label_width": 15, "length": 150}
+    # English "Motor Emulation" needs a wider label column than the audio
+    # rows; its shorter slider keeps the block the same width.
+    final_row_layout = {"label_chars": FINAL_LABEL_CHARS}
     add_audio_scale_row(
         final_content, 0, "餘震強度",
         gui.audio_haptics_final_tail_strength_var,
