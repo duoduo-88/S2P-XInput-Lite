@@ -1181,6 +1181,28 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertEqual(widths["en"], widths["zh"])
         self.pump()
 
+    def test_scrollbar_goes_away_when_the_screen_grows_back(self):
+        # A full-screen game lowered the desktop resolution during a layout.
+        self.gui._check_focus_save_prompt = Mock()
+        self.root.deiconify()
+        self.root.update()
+        small = (0, 0, 1280, 720)
+        large = (0, 0, 2560, 1392)
+        with patch.object(self.gui, "get_work_area", return_value=small):
+            self.gui.update_adaptive_window()
+            self.root.update()
+            self.assertTrue(self.gui.scrollbar.winfo_ismapped())
+        with patch.object(self.gui, "get_work_area", return_value=large):
+            self.gui.poll_work_area()
+            self.root.update()
+            self.assertFalse(self.gui.scrollbar.winfo_ismapped())
+            self.assertEqual(self.gui._adaptive_work_area, large)
+            # An unchanged screen does not lay the window out again.
+            with patch.object(self.gui, "request_adaptive_window_update") as request:
+                self.gui.poll_work_area()
+            request.assert_not_called()
+        self.pump()
+
     def test_unsaved_changes_are_listed_and_reverted(self):
         self.gui.lf_strength_var.set("0.44")
         self.gui.button_vars["A"].set("KEYBOARD:CTRL+A")

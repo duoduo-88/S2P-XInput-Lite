@@ -2120,6 +2120,7 @@ class ConfigGUI:
         self._layer_folder_watch_job = self.root.after(
             400, self.poll_mapping_layer_directory
         )
+        self._work_area_watch_job = self.root.after(1000, self.poll_work_area)
         # 主動啟動連接程序，使 ESP32/Windows BLE 模式在尚未連上
         # 手把時也能刷新到狀態列，而不是顯示上次留下的狀態。
         self.root.after(250, self.start_connection_on_launch)
@@ -4153,6 +4154,33 @@ class ConfigGUI:
             f"{window_width}x{window_height}+{x}+{y}"
         )
         self._main_window_positioned = True
+        self._adaptive_work_area = (work_x, work_y, work_width, work_height)
+
+    def poll_work_area(self):
+        """Lay the window out again when its screen's usable area changes.
+
+        A full-screen game can lower the desktop resolution for a while. A
+        layout that ran then turned on the scrollbar and kept it after the
+        resolution came back, until something else asked for a new layout.
+        """
+        try:
+            if (
+                getattr(self, "_adaptive_work_area", None) is not None
+                and self.root.state() == "normal"
+                and self.root.winfo_ismapped()
+                and self.get_work_area() != self._adaptive_work_area
+                and getattr(self, "_adaptive_layout_job", None) is None
+            ):
+                self.request_adaptive_window_update()
+        except tk.TclError:
+            pass
+        try:
+            if self.root.winfo_exists():
+                self._work_area_watch_job = self.root.after(
+                    1000, self.poll_work_area
+                )
+        except tk.TclError:
+            self._work_area_watch_job = None
 
     def show_initial_window(self):
         """Position the completed UI before its first visible desktop frame."""
