@@ -19,6 +19,7 @@ if (
 import configparser
 import ctypes
 from copy import deepcopy
+from datetime import datetime
 import hashlib
 import json
 import logging
@@ -103,6 +104,18 @@ from config_utils import (
     config_file_lock,
 )
 from command_queue import enqueue_controller_command
+from profile_history import (
+    archive_before_save,
+    delete_history,
+    discard_version,
+    finish_restored_version,
+    history_dir_for,
+    list_versions,
+    profile_bytes,
+    rename_history,
+    undo_restored_version,
+    write_restored_version,
+)
 from idle_disconnect import (
     IDLE_DISCONNECT_OPTIONS,
     load_idle_disconnect_minutes,
@@ -3236,6 +3249,16 @@ class ConfigGUI:
         self.audio_haptics_voice_suppression_var = tk.StringVar(
             value=self.config.get(
                 "audio_haptics", "voice_suppression", fallback="0.00"
+            )
+        )
+        self.audio_haptics_hf_rhythm_var = tk.StringVar(
+            value=self.config.get(
+                "audio_haptics", "hf_rhythm", fallback="0.00"
+            )
+        )
+        self.audio_haptics_low_cut_var = tk.StringVar(
+            value=self.config.get(
+                "audio_haptics", "low_cut_hz", fallback="50"
             )
         )
         try:
@@ -7648,9 +7671,16 @@ class ConfigGUI:
                             self.tr("方案檔案在儲存期間再次變更，已取消儲存。")
                         )
                     changes.check_unchanged(CONFIG_PATH)
-                    _path, saved_fingerprint = save_profile(
-                        self.config, self.active_profile, PROFILE_DIR, return_fingerprint=True,
+                    kept_version = self._keep_profile_version_before_save(
+                        self.active_profile
                     )
+                    try:
+                        _path, saved_fingerprint = save_profile(
+                            self.config, self.active_profile, PROFILE_DIR, return_fingerprint=True,
+                        )
+                    except BaseException:
+                        discard_version(kept_version)
+                        raise
                 except (OSError, configparser.Error, ValueError):
                     self._restore_failed_settings_save(changes, previous_config)
                     raise
@@ -7678,6 +7708,157 @@ class ConfigGUI:
                 self.tr("無法儲存目前方案：") + f"\n{exc}",
             )
             return False
+
+    @staticmethod
+    def profile_history_dir():
+        """Folder beside the profiles folder that keeps earlier saves."""
+        return history_dir_for(PROFILE_DIR)
+
+    def _keep_profile_version_before_save(self, name, profile=None):
+        """Keep the file a save is about to replace; never block the save."""
+        try:
+            new_data = profile_bytes(self.config if profile is None else profile)
+            return archive_before_save(
+                name, new_data, PROFILE_DIR, self.profile_history_dir()
+            )
+        except (OSError, ValueError, configparser.Error) as exc:
+            LOGGER.warning("Could not keep the previous profile version: %s", exc)
+            return None
+
+    @staticmethod
+    def format_profile_version_time(saved_at):
+        return saved_at.strftime("%Y-%m-%d %H:%M:%S")
+
+    def restore_menu_entries(self):
+        """Rows of the footer Restore menu: ``(label, command)`` or ``None``.
+
+        A row whose command is ``None`` is shown disabled, as a heading or a
+        note.  ``None`` stands for a separator.
+        """
+        entries = [(self.tr("還原預設值"), self.reset_to_defaults), None]
+        name = self.active_profile
+        if is_protected_profile(name):
+            entries.append((self.tr("系統預設是唯讀方案，沒有儲存紀錄。"), None))
+            return entries
+        versions = list_versions(name, self.profile_history_dir())
+        if not versions:
+            entries.append((
+                self.tr("「{profile}」還沒有之前儲存的版本。").format(profile=name),
+                None,
+            ))
+            return entries
+        entries.append((
+            self.tr("「{profile}」之前儲存的版本：").format(profile=name),
+            None,
+        ))
+        try:
+            current_saved_at = datetime.fromtimestamp(
+                profile_path(name, PROFILE_DIR).stat().st_mtime
+            )
+        except (OSError, ValueError):
+            current_saved_at = None
+        for version in versions:
+            label = self.tr("還原到 {time} 儲存的版本").format(
+                time=self.format_profile_version_time(version.saved_at)
+            )
+            if current_saved_at is not None and version.saved_at > current_saved_at:
+                label += self.tr("（較新）")
+            entries.append(
+                (label, lambda version=version: self.restore_profile_version(version))
+            )
+        return entries
+
+    def fill_restore_menu(self, menu):
+        menu.delete(0, "end")
+        for entry in self.restore_menu_entries():
+            if entry is None:
+                menu.add_separator()
+                continue
+            label, command = entry
+            if command is None:
+                menu.add_command(label=label, state="disabled")
+            else:
+                menu.add_command(label=label, command=command)
+
+    def restore_profile_version(self, version):
+        """Make an earlier saved version the active profile again."""
+        name = self.active_profile
+        if is_protected_profile(name):
+            messagebox.showwarning(
+                self.tr("系統預設不可修改"),
+                self.tr("系統預設是唯讀方案，沒有儲存紀錄。"),
+            )
+            return False
+        time_text = self.format_profile_version_time(version.saved_at)
+        message = self.tr(
+            "要把方案「{profile}」還原到 {time} 儲存的版本並套用嗎？\n\n"
+            "目前的版本會留在還原選單中，之後仍可還原回來。"
+        ).format(profile=name, time=time_text)
+        if self.has_unsaved_changes():
+            message += "\n\n" + self.tr("畫面上尚未儲存的變更會被捨棄。")
+        if not messagebox.askyesno(
+            self.tr("還原之前儲存的版本"), message, parent=self.root
+        ):
+            return False
+
+        history_dir = self.profile_history_dir()
+        try:
+            with config_file_lock():
+                undo = write_restored_version(
+                    name, version, PROFILE_DIR, history_dir
+                )
+                try:
+                    profile, fingerprint = read_profile(
+                        name, PROFILE_DIR, return_fingerprint=True
+                    )
+                    validate_profile_mapping_targets(profile, SWITCH_BUTTONS)
+                    latest = load_config(CONFIG_PATH, persist=False)
+                    apply_profile(latest, profile)
+                    if not latest.has_section("gui"):
+                        latest.add_section("gui")
+                    latest.set("gui", "active_profile", name)
+                    normalize_config_in_place(latest)
+                    atomic_write_config(latest, CONFIG_PATH)
+                except BaseException:
+                    undo_restored_version(name, PROFILE_DIR, undo)
+                    raise
+                finish_restored_version(name, history_dir, undo)
+        except (OSError, configparser.Error, ValueError) as exc:
+            messagebox.showerror(
+                self.tr("無法還原方案"),
+                self.tr("無法還原到之前儲存的版本：")
+                + "\n" + self._settings_error_text(exc),
+            )
+            return False
+
+        # Like Revert, drop unsaved layer edits; layers are not part of a
+        # profile, so the saved layer files stay as they are.
+        pending_external_layers = getattr(
+            self, "_external_layers_pending_apply", False
+        )
+        self.mapping_layers = json.loads(
+            json.dumps(getattr(self, "_layer_disk_baseline", []))
+        )
+        self.config = latest
+        self.reload_profile_variables()
+        self._external_layers_pending_apply = pending_external_layers
+        self._active_profile_content_baseline = fingerprint
+        self._active_profile_settings_baseline = profile
+        self._external_active_profile_changed = (
+            self.profile_file_fingerprint(name) != fingerprint
+        )
+        self.refresh_profile_list(name)
+        self.request_adaptive_window_update()
+        reload_request = self.request_live_settings_reload()
+        messagebox.showinfo(
+            self.tr("方案已還原"),
+            self.tr(
+                "已還原到 {time} 儲存的版本，正在套用至連線："
+                if reload_request else
+                "已還原到 {time} 儲存的版本，將於下次連線時生效："
+            ).format(time=time_text) + name,
+        )
+        return True
 
     def _merge_saved_profile_compensation(self, expected_fingerprint):
         """Accept a matching disk update if only untouched compensation axes changed."""
@@ -7847,9 +8028,14 @@ class ConfigGUI:
                             self.tr("方案檔案在儲存期間再次變更，已取消儲存。")
                         )
                     changes.check_unchanged(CONFIG_PATH)
-                    _path, saved_fingerprint = save_profile(
-                        self.config, name, PROFILE_DIR, return_fingerprint=True,
-                    )
+                    kept_version = self._keep_profile_version_before_save(name)
+                    try:
+                        _path, saved_fingerprint = save_profile(
+                            self.config, name, PROFILE_DIR, return_fingerprint=True,
+                        )
+                    except BaseException:
+                        discard_version(kept_version)
+                        raise
                 except (OSError, configparser.Error, ValueError):
                     self._restore_failed_settings_save(changes, previous_config)
                     raise
@@ -8004,10 +8190,17 @@ class ConfigGUI:
 
         try:
             PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-            atomic_write_config(
-                imported_profile,
-                profile_path(name, PROFILE_DIR),
+            kept_version = self._keep_profile_version_before_save(
+                name, imported_profile
             )
+            try:
+                atomic_write_config(
+                    imported_profile,
+                    profile_path(name, PROFILE_DIR),
+                )
+            except BaseException:
+                discard_version(kept_version)
+                raise
             self.refresh_profile_list(self.active_profile)
             messagebox.showinfo(
                 self.tr("方案匯入成功"),
@@ -8049,6 +8242,7 @@ class ConfigGUI:
             return
         try:
             profile_path(selected, PROFILE_DIR).unlink()
+            delete_history(selected, self.profile_history_dir())
             self.refresh_profile_list(self.active_profile)
         except (OSError, ValueError) as exc:
             messagebox.showerror(
@@ -8284,6 +8478,10 @@ class ConfigGUI:
                 self.rename_active_profile_transaction(selected, name)
             else:
                 rename_profile(selected, name, PROFILE_DIR)
+            try:
+                rename_history(selected, name, self.profile_history_dir())
+            except OSError as exc:
+                LOGGER.warning("Profile renamed, but its saved versions were not moved: %s", exc)
             self.refresh_profile_list(self.active_profile)
         except (OSError, ValueError) as exc:
             messagebox.showerror(
@@ -8503,6 +8701,7 @@ class ConfigGUI:
         for button in (
             getattr(self, "import_button", None),
             getattr(self, "calibration_button", None),
+            getattr(self, "restore_button", None),
         ):
             # A running sensor calibration owns the button text for progress.
             if button is None or button.instate(["disabled"]):
@@ -11431,6 +11630,12 @@ class ConfigGUI:
             "voice_suppression": defaults.get(
                 "audio_haptics", "voice_suppression"
             ),
+            "hf_rhythm": defaults.get(
+                "audio_haptics", "hf_rhythm", fallback="0.00"
+            ),
+            "low_cut_hz": defaults.get(
+                "audio_haptics", "low_cut_hz", fallback="50"
+            ),
             "lf_hf_balance": defaults.get(
                 "audio_haptics", "lf_hf_balance"
             ),
@@ -11470,6 +11675,8 @@ class ConfigGUI:
             self.audio_haptics_voice_suppression_var.set(
                 defaults["voice_suppression"]
             )
+            self.audio_haptics_hf_rhythm_var.set(defaults["hf_rhythm"])
+            self.audio_haptics_low_cut_var.set(defaults["low_cut_hz"])
             self.audio_haptics_lf_hf_balance_var.set(
                 defaults["lf_hf_balance"]
             )
@@ -11513,6 +11720,14 @@ class ConfigGUI:
             str(self.audio_haptics_voice_suppression_var): (
                 self.audio_haptics_voice_suppression_var,
                 defaults["voice_suppression"],
+            ),
+            str(self.audio_haptics_hf_rhythm_var): (
+                self.audio_haptics_hf_rhythm_var,
+                defaults["hf_rhythm"],
+            ),
+            str(self.audio_haptics_low_cut_var): (
+                self.audio_haptics_low_cut_var,
+                defaults["low_cut_hz"],
             ),
             str(self.audio_haptics_lf_hf_balance_var): (
                 self.audio_haptics_lf_hf_balance_var,

@@ -16,13 +16,16 @@ sys.path.insert(0, str(ROOT / "src"))
 from audio_haptics import (
     AUDIO_BANDS_HZ,
     AudioHaptics,
+    _LowHearingFilter,
     _dsp_v2_targets,
     _empty_feature_state,
     _extract_audio_features,
     _route_band_levels,
     _channel_tilts,
+    _empty_hf_rhythm_state,
     _empty_texture_state,
     _follow_tilt,
+    _hf_rhythm_level,
     _newest_hop_share,
     _onset_corrected_band_rms,
     _onset_strength,
@@ -570,6 +573,7 @@ class AudioHapticsBandTests(unittest.TestCase):
 
     def _run_stream(
         self, stream, channels, until, timeout=3.0, with_tilts=False,
+        configure=None,
     ):
         callbacks = []
         audio = self._default_audio(
@@ -578,6 +582,8 @@ class AudioHapticsBandTests(unittest.TestCase):
             )
         )
         audio.mode = "AUDIO"
+        if configure is not None:
+            configure(audio)
         audio._running = True
         capture = threading.Thread(
             target=audio._process_stream,
@@ -665,6 +671,202 @@ class AudioHapticsBandTests(unittest.TestCase):
             plain = self._first_levels(waveform, hops)
         for got, want in zip(corrected[6:], plain[6:]):
             self.assertLessEqual(abs(got - want), 0.03 * max(want, 1e-3))
+
+    def test_hf_rhythm_pulses_on_each_sharp_attack(self):
+        state = _empty_hf_rhythm_state()
+        hit = (0.0, 0.0, 0.0, 0.05, 0.0, 0.0)
+        silent = (0.0,) * len(AUDIO_BANDS_HZ)
+        pulses = []
+        for _beat in range(8):
+            for index in range(50):
+                level, state = _hf_rhythm_level(
+                    hit if index < 10 else silent, state, 0.005, 1.0
+                )
+                pulses.append(level)
+        last_beat = pulses[-50:]
+        self.assertGreater(max(last_beat), 0.95)
+        self.assertLess(min(last_beat), 0.1)
+
+    def test_hf_rhythm_follows_loudness_and_strength(self):
+        def first_pulse(energy, strength):
+            level, _state = _hf_rhythm_level(
+                (0.0, 0.0, 0.0, energy, 0.0, 0.0),
+                _empty_hf_rhythm_state(), 0.005, strength,
+            )
+            return level
+
+        # A quiet attack, or a low Strength, pulses lightly.
+        self.assertAlmostEqual(first_pulse(0.05, 1.0), 1.0)
+        self.assertAlmostEqual(first_pulse(0.01, 1.0), 0.3)
+        self.assertAlmostEqual(first_pulse(0.01, 0.5), 0.15)
+        self.assertEqual(first_pulse(0.0, 1.0), 0.0)
+
+    def test_hf_rhythm_ignores_swells_and_held_notes(self):
+        state = _empty_hf_rhythm_state()
+        levels = []
+        # A note fades in over 300 ms, swells twice, and holds.
+        for hop in range(600):
+            seconds = hop * 0.005
+            swell = min(1.0, seconds / 0.3) * (
+                0.6 + 0.4 * np.sin(2 * np.pi * seconds) ** 2
+            )
+            energies = (0.0, 0.0, 0.0, 0.05 * swell, 0.03 * swell, 0.0)
+            level, state = _hf_rhythm_level(energies, state, 0.005, 1.0)
+            levels.append(level)
+        # Only the very start of the fade-in, still quiet, reads as a rise.
+        self.assertLess(max(levels), 0.25)
+        self.assertLess(max(levels[100:]), 0.001)
+
+    def test_hf_rhythm_ignores_a_melody_moving_between_bands(self):
+        state = _empty_hf_rhythm_state()
+        levels = []
+        for hop in range(600):
+            band = 2 + (hop // 40) % 4
+            vibrato = 1.0 + 0.1 * np.sin(2 * np.pi * 6 * hop * 0.005)
+            energies = [0.0] * len(AUDIO_BANDS_HZ)
+            energies[band] = 0.05 * vibrato
+            level, state = _hf_rhythm_level(energies, state, 0.005, 1.0)
+            levels.append(level)
+        # The first note out of silence is an attack; no note change is.
+        self.assertGreater(levels[0], 0.5)
+        self.assertLess(max(levels[60:]), 0.01)
+
+    def test_hf_rhythm_ignores_bass(self):
+        state = _empty_hf_rhythm_state()
+        for index in range(200):
+            bass = 0.5 if index % 50 < 10 else 0.0
+            level, state = _hf_rhythm_level(
+                (bass, 0.3 * bass, 0.0, 0.0, 0.0, 0.0), state, 0.005, 1.0
+            )
+            self.assertEqual(level, 0.0)
+
+    def _hf_levels(self, waveform, amount):
+        hops = len(waveform) // 240
+        stream, _chunks = self._chunked_stream(waveform, 1)
+
+        def configure(audio):
+            audio.hf_rhythm = amount
+
+        audio, capture, callbacks = self._run_stream(
+            stream, 1, lambda seen: len(seen) >= hops, timeout=10.0,
+            configure=configure,
+        )
+        audio._stop_event.set()
+        capture.join(1.0)
+        self.assertGreaterEqual(len(callbacks), hops)
+        return callbacks[:hops]
+
+    @staticmethod
+    def _bass_drone(t):
+        return 0.35 * (
+            np.sin(2 * np.pi * 45 * t) + 0.5 * np.sin(2 * np.pi * 90 * t)
+        )
+
+    def test_hf_rhythm_brings_a_quiet_beat_out_over_a_bass_drone(self):
+        t = np.arange(48000 * 2) / 48000
+        pluck = np.exp(-(t % 0.25) / 0.06) * np.sin(2 * np.pi * 1500 * t)
+        waveform = (self._bass_drone(t) + 0.12 * pluck).astype(np.float32)
+        plain = self._hf_levels(waveform, 0.0)
+        rhythm = self._hf_levels(waveform, 1.0)
+        later = slice(len(plain) // 2, None)
+        plain_hf = [hf for _lf, hf in plain[later]]
+        rhythm_hf = [hf for _lf, hf in rhythm[later]]
+        # Without it the beat is lost: HF stays near zero under the drone.
+        self.assertLess(max(plain_hf), 0.05)
+        # System Default Strength is 0.40, so even at the top this quiet beat
+        # pulses lightly.
+        self.assertGreater(max(rhythm_hf), 0.10)
+        self.assertLess(min(rhythm_hf), 0.5 * max(rhythm_hf))
+        # LF, the drone, is untouched.
+        self.assertEqual(
+            [lf for lf, _hf in plain], [lf for lf, _hf in rhythm]
+        )
+
+    def test_hf_rhythm_stays_off_through_a_swelling_held_note(self):
+        sample_rate = 48000
+        t = np.arange(sample_rate * 3) / sample_rate
+        swell = np.clip(t / 0.15, 0, 1) * (
+            0.5 + 0.5 * np.sin(2 * np.pi * t - np.pi / 2) ** 2
+        )
+        tone = sum(
+            0.7 ** h * np.sin(2 * np.pi * 523 * h * t) for h in range(1, 8)
+        )
+        waveform = (self._bass_drone(t) + 0.25 * swell * tone).astype(
+            np.float32
+        )
+        plain = self._hf_levels(waveform, 0.0)
+        rhythm = self._hf_levels(waveform, 1.0)
+        later = slice(len(plain) // 4, None)
+        added = [
+            got[1] - base[1] for got, base in zip(rhythm[later], plain[later])
+        ]
+        self.assertLess(max(added), 0.02)
+
+    def test_low_hearing_filter_weights_sub_bass_like_hearing(self):
+        sample_rate = 48000
+        t = np.arange(sample_rate) / sample_rate
+
+        def gain(frequency):
+            output = _LowHearingFilter(sample_rate).process(
+                np.sin(2 * np.pi * frequency * t)
+            )
+            return float(np.sqrt(2 * np.mean(output[sample_rate // 2:] ** 2)))
+
+        self.assertAlmostEqual(gain(40), 0.54, delta=0.02)
+        self.assertAlmostEqual(gain(50), 0.71, delta=0.02)
+        self.assertAlmostEqual(gain(60), 0.82, delta=0.02)
+        self.assertAlmostEqual(gain(100), 0.97, delta=0.02)
+        self.assertAlmostEqual(gain(300), 1.00, delta=0.01)
+        # State carries across hops: filtering in pieces equals one pass.
+        signal = np.sin(2 * np.pi * 50 * t[:960]).astype(np.float32)
+        whole = _LowHearingFilter(sample_rate).process(signal)
+        pieces = _LowHearingFilter(sample_rate)
+        joined = np.concatenate(
+            [pieces.process(signal[i:i + 240]) for i in range(0, 960, 240)]
+        )
+        np.testing.assert_allclose(whole, joined, atol=1e-6)
+
+    def test_sub_bass_rumbles_less_than_bass_of_equal_level(self):
+        sample_rate = 48000
+        t = np.arange(sample_rate // 2) / sample_rate
+
+        def settled_lf(frequency, low_cut=None):
+            tone = (0.3 * np.sin(2 * np.pi * frequency * t)).astype(np.float32)
+            stream, chunks = self._chunked_stream(tone, 1)
+            hops = len(chunks)
+
+            def configure(audio):
+                if low_cut is not None:
+                    audio.low_cut_hz = low_cut
+
+            audio, capture, callbacks = self._run_stream(
+                stream, 1, lambda seen, n=hops: len(seen) >= n,
+                configure=configure,
+            )
+            audio._stop_event.set()
+            capture.join(1.0)
+            return float(np.mean([lf for lf, _hf in callbacks[hops // 2:hops]]))
+
+        # A 40 Hz line the ear barely hears rumbles well under a 100 Hz one.
+        self.assertLess(settled_lf(40), 0.75 * settled_lf(100))
+        # A higher Low Cut takes more off, and 0 leaves it as loud as bass.
+        self.assertLess(settled_lf(40, 80), 0.8 * settled_lf(40))
+        self.assertGreater(settled_lf(40, 0), 0.95 * settled_lf(100, 0))
+
+    def test_low_cut_is_read_from_the_profile_and_bounded(self):
+        def low_cut(value):
+            config = configparser.ConfigParser()
+            config.read_dict({"audio_haptics": {"low_cut_hz": value}})
+            return AudioHaptics(config, lambda *_args: None).low_cut_hz
+
+        self.assertEqual(low_cut("30"), 30.0)
+        self.assertEqual(low_cut("0"), 0.0)
+        self.assertEqual(low_cut("200"), 80.0)
+        self.assertEqual(
+            AudioHaptics(configparser.ConfigParser(), lambda *_a: None)
+            .low_cut_hz,
+            50.0,
+        )
 
     def test_loopback_stall_releases_rumble_instead_of_holding_it(self):
         sample_rate = 48000
@@ -815,8 +1017,10 @@ class AudioHapticsBandTests(unittest.TestCase):
 
     def test_quiet_sound_lowers_frequency_more_than_loud_sound(self):
         t = np.arange(48000 * 6 // 10) / 48000
-        loud = self._capture_tilts(0.5 * np.sin(2 * np.pi * 60 * t))
-        quiet = self._capture_tilts(0.08 * np.sin(2 * np.pi * 60 * t))
+        # The Low band is hearing-weighted and reads 60 Hz at 0.82, so these
+        # amplitudes give the band levels of 0.5 and 0.08 unweighted.
+        loud = self._capture_tilts(0.61 * np.sin(2 * np.pi * 60 * t))
+        quiet = self._capture_tilts(0.0976 * np.sin(2 * np.pi * 60 * t))
         # 300 ms in: before the sustain drop dominates either tone.
         self.assertLess(quiet[60][2], loud[60][2] - 0.2)
 
@@ -859,6 +1063,44 @@ class AudioHapticsBandTests(unittest.TestCase):
             clicks[start:start + 480] = 0.9 * rng.standard_normal(480)
         tilts = self._capture_tilts(clicks)
         self.assertGreater(max(record[3] for record in tilts), 0.6)
+
+    def test_repeating_hits_keep_a_steady_pitch(self):
+        sample_rate = 48000
+        t = np.arange(sample_rate * 4) / sample_rate
+        # A plucked 58 Hz bass note every 0.4 s, each ringing out.
+        bass = 0.4 * np.exp(-(t % 0.4) / 0.15) * np.sin(2 * np.pi * 58 * t)
+        stream, chunks = self._chunked_stream(bass.astype(np.float32), 1)
+        hops = len(chunks)
+        audio, capture, callbacks = self._run_stream(
+            stream, 1, lambda seen, n=hops: len(seen) >= n,
+            timeout=10.0, with_tilts=True,
+        )
+        audio._stop_event.set()
+        capture.join(1.0)
+        lf_tilts = [record[2] for record in callbacks[:hops]]
+        note = 80
+        first = np.ptp(lf_tilts[:note])
+        last = np.ptp(lf_tilts[-note:])
+        # The first note flicks the pitch up and lets it ring down; once the
+        # notes keep coming, the pitch holds.
+        self.assertGreater(first, 0.4)
+        self.assertLess(last, 0.3 * first)
+
+    def test_steady_low_bass_rumbles_smoothly(self):
+        sample_rate = 48000
+        t = np.arange(sample_rate // 2) / sample_rate
+        for frequency in (45, 58, 65):
+            tone = (0.3 * np.sin(2 * np.pi * frequency * t)).astype(np.float32)
+            stream, chunks = self._chunked_stream(tone, 1)
+            hops = len(chunks)
+            audio, capture, callbacks = self._run_stream(
+                stream, 1, lambda seen, n=hops: len(seen) >= n
+            )
+            audio._stop_event.set()
+            capture.join(1.0)
+            settled = np.array([lf for lf, _hf in callbacks[hops // 2:hops]])
+            # The window holds only a cycle or two, yet the level holds.
+            self.assertLess(np.ptp(settled), 0.06 * settled.mean(), frequency)
 
     def test_texture_offset_cues(self):
         def features(slow, sustain, valid=True, fast=None):

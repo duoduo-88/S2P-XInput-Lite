@@ -77,7 +77,8 @@ S2P-XInput-Lite 讓 Windows 遊戲把 Switch 2 Pro Controller 當成 XInput 相�
 **震動**
 - USB、ESP32 與 BLE 共用同一套 XInput 至 HD Rumble 2 轉換，只送出最新的震動並優先送出停止訊框。
 - 音訊震動以六頻段分析聲音，可選遊戲、音訊或混合來源。「細節增強」可放大細小聲音，「頻率跟隨」讓 HD Rumble
-  頻率隨聲音的音色變化，「人聲抑制」讓電影對白不再一直震動，爆炸、槍聲等撞擊照常震動。
+  頻率隨聲音的音色變化，「人聲抑制」讓電影對白不再一直震動，爆炸、槍聲等撞擊照常震動，
+  「HF 節奏」讓比低音小聲的刷弦、撥弦和敲擊，每一下都在 HF 跳一下。
 - 「馬達模擬」讓遊戲震動像傳統馬達：輕震動更有顆粒感，強震動維持滑順，並帶有馬達的轉速慣性。
   「頻率範圍」決定頻率最多能移動多遠，一律限制在手把表現良好的 190 ～ 350 Hz，LF 也會保持比 HF 低至少 100 Hz。
   [震動手冊](manual/USER_GUIDE_zh-TW.md#rumble-game)
@@ -158,7 +159,8 @@ Windows 鍵盤／滑鼠輸出、音訊震動、依程式自動切換方案、陀
   `app/src/profiles/System Default.ini` 建立；舊設定缺少的欄位會自動補齊，不會覆寫既有值。
   每個發佈包都必須保留 `System Default.ini`。
 - 首次啟動提供 General、Audio、Movie、FPS-COMP、FPS-IMM、Racing、Action 與 Rhythm 方案。
-  **System Default** 是唯讀基準；**還原預設** 只重設目前畫面，不會刪除已儲存的方案或校正資料。
+  **System Default** 是唯讀基準；**還原 ▼** > **還原預設值** 只重設目前畫面，不會刪除已儲存的方案或校正資料。
+  同一個選單也列出目前方案之前儲存的版本（最多 10 個，存在 `app/src/profile_history`），存完發現變差時可以還原。
   各方案適合的情境與設計原因，請見使用手冊的[內建方案](manual/USER_GUIDE_zh-TW.md#bundled-profiles)。
 - 映射層檔案是全域資源，存放在 `app/src/layers`；各方案會保存啟用哪些映射層與其順序。
   同一時間只套用優先權最高的符合映射層：按住優先於切換，其餘依清單順序決定。
@@ -166,7 +168,7 @@ Windows 鍵盤／滑鼠輸出、音訊震動、依程式自動切換方案、陀
   取樣會持續累積到 64 個。
 - 偵測到 USB 手把、HidHide 已安裝但尚未設定時，程式會先詢問，再將 `app\runtime\python.exe`、
   `app\src\raw_hid_probe.exe` 與選定的 Nintendo HID 加入 HidHide。其他程式的 HidHide 項目會保留；
-  **還原預設** 只移除本程式加入的項目。設定失敗時，請先關閉 HidHide Configuration Client 再重試。
+  **還原預設值** 只移除本程式加入的項目。設定失敗時，請先關閉 HidHide Configuration Client 再重試。
 - 每個 HD Rumble 2 震動訊框封裝 9-bit LF 頻率、10-bit LF 振幅、9-bit HF 頻率與 10-bit HF 振幅。
   頻率範圍 `0`～`511`，約可視為 Hz。
 - 振幅 `0`～`1023` 是協議欄位範圍，不是經認證的連續輸出安全上限。預設最大振幅為 `500`

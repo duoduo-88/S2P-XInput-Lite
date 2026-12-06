@@ -19,6 +19,7 @@ sys.path.insert(0, str(SRC))
 import config_gui
 import config_utils
 import mapping_layers
+import profile_history
 import console_i18n
 from direction_deadzones import CUSTOM_DEADZONE_KEY
 
@@ -155,6 +156,157 @@ class GUIUserWorkflowTests(unittest.TestCase):
             if isinstance(widget, ttk.Button)
         ]
         self.assertNotIn(gui.tr("感測器校正"), gyro_buttons)
+
+    def _restore_commands(self):
+        """Footer Restore menu rows that restore a saved version."""
+        return [
+            entry for entry in self.gui.restore_menu_entries()[2:]
+            if entry is not None and entry[1] is not None
+        ]
+
+    def test_restore_button_replaces_defaults_in_the_same_footer_cell(self):
+        gui = self.gui
+        button = gui.restore_button
+        self.assertEqual(button.cget("text"), "Restore")
+        self.assertEqual(button.cget("style"), "Dropdown.TButton")
+        self.assertEqual(
+            (int(button.grid_info()["row"]), int(button.grid_info()["column"])),
+            (1, 1),
+        )
+        footer_texts = [
+            widget.cget("text") for widget in button.master.winfo_children()
+            if isinstance(widget, ttk.Button)
+        ]
+        self.assertNotIn("Defaults", footer_texts)
+        # Nothing saved yet: Reset to Defaults and a disabled note.
+        gui.fill_restore_menu(gui.restore_menu)
+        self.assertEqual(gui.restore_menu.entrycget(0, "label"), "Reset to Defaults")
+        self.assertEqual(gui.restore_menu.type(1), "separator")
+        self.assertEqual(
+            gui.restore_menu.entrycget(2, "label"),
+            "No earlier saved versions of “General” yet.",
+        )
+        self.assertEqual(gui.restore_menu.entrycget(2, "state"), "disabled")
+        self.assertIs(gui.restore_menu_entries()[0][1].__func__, config_gui.ConfigGUI.reset_to_defaults)
+        gui.toggle_language()
+        self.assertEqual(button.cget("text"), "還原")
+        gui.toggle_language()
+        self.assertEqual(button.cget("text"), "Restore")
+
+    def test_restore_brings_back_the_version_saved_before_the_last_save(self):
+        gui = self.gui
+        profile_file = self.profiles / "General.ini"
+        original = profile_file.read_bytes()
+        gui.audio_haptics_voice_suppression_var.set("0.40")
+        self.assertTrue(gui.save_current_profile(show_message=False))
+        first = profile_file.read_bytes()
+        gui.audio_haptics_voice_suppression_var.set("0.80")
+        self.assertTrue(gui.save_current_profile(show_message=False))
+        second = profile_file.read_bytes()
+        self.assertEqual(gui.profile_history_dir(), self.directory / "profile_history")
+        versions = config_gui.list_versions("General", gui.profile_history_dir())
+        self.assertEqual([version.read_bytes() for version in versions], [first, original])
+
+        # The menu names the moment each version was saved, newest first.
+        commands = self._restore_commands()
+        self.assertEqual(
+            [label for label, _command in commands],
+            [
+                f"Restore the version saved {gui.format_profile_version_time(version.saved_at)}"
+                for version in versions
+            ],
+        )
+        self.assertEqual(
+            gui.restore_menu_entries()[2],
+            ("Earlier saved versions of “General”:", None),
+        )
+
+        # Declining the confirmation changes nothing.
+        with patch.object(config_gui.messagebox, "askyesno", return_value=False):
+            self.assertFalse(commands[0][1]())
+        self.assertEqual(profile_file.read_bytes(), second)
+
+        gui.audio_haptics_voice_suppression_var.set("0.10")
+        with patch.object(config_gui.messagebox, "askyesno", return_value=True) as confirm:
+            self.assertTrue(commands[0][1]())
+        # Unsaved edits are mentioned before they are dropped.
+        self.assertIn("Unsaved changes on screen will be discarded.", confirm.call_args.args[1])
+        self.assertEqual(profile_file.read_bytes(), first)
+        self.assertEqual(float(gui.audio_haptics_voice_suppression_var.get()), 0.40)
+        self.assertEqual(
+            config_utils.load_config(self.config_path).getfloat(
+                "audio_haptics", "voice_suppression"
+            ),
+            0.40,
+        )
+        self.assertFalse(gui.has_unsaved_changes())
+
+        # The save just undone stays available, marked newer, and an older
+        # version can be restored next.
+        commands = self._restore_commands()
+        self.assertEqual(len(commands), 2)
+        self.assertTrue(commands[0][0].endswith(" (newer)"))
+        self.assertFalse(commands[1][0].endswith("(newer)"))
+        with patch.object(config_gui.messagebox, "askyesno", return_value=True) as confirm:
+            self.assertTrue(commands[1][1]())
+        self.assertNotIn("Unsaved changes", confirm.call_args.args[1])
+        self.assertEqual(profile_file.read_bytes(), original)
+        self.assertFalse(gui.has_unsaved_changes())
+        versions = config_gui.list_versions("General", gui.profile_history_dir())
+        self.assertEqual([version.read_bytes() for version in versions], [second, first])
+
+        # Restored content is a normal profile: saving it again works.
+        gui.audio_haptics_voice_suppression_var.set("0.60")
+        self.assertTrue(gui.save_current_profile(show_message=False))
+        self.close_gui()
+        self.open_gui()
+        self.assertEqual(float(self.gui.audio_haptics_voice_suppression_var.get()), 0.60)
+
+    def test_restore_keeps_at_most_the_history_limit(self):
+        gui = self.gui
+        for index in range(profile_history.HISTORY_LIMIT + 2):
+            gui.audio_haptics_voice_suppression_var.set(f"0.{index + 10}")
+            self.assertTrue(gui.save_current_profile(show_message=False))
+        self.assertEqual(
+            len(self._restore_commands()), profile_history.HISTORY_LIMIT
+        )
+
+    def test_system_default_has_no_saved_versions_to_restore(self):
+        gui = self.gui
+        gui.apply_selected_profile("System Default")
+        self.assertEqual(gui.active_profile, "System Default")
+        entries = gui.restore_menu_entries()
+        self.assertEqual(
+            entries[2], ("System Default is read-only and keeps no saved versions.", None)
+        )
+        self.assertEqual(self._restore_commands(), [])
+        before = (self.profiles / "System Default.ini").read_bytes()
+        version = profile_history.ProfileVersion(
+            self.profiles / "General.ini", config_gui.datetime.now()
+        )
+        with patch.object(config_gui.messagebox, "showwarning") as warning:
+            self.assertFalse(gui.restore_profile_version(version))
+        warning.assert_called_once()
+        self.assertEqual((self.profiles / "System Default.ini").read_bytes(), before)
+        self.assertFalse((self.directory / "profile_history" / "System Default").exists())
+
+    def test_profile_rename_and_delete_carry_saved_versions(self):
+        gui = self.gui
+        gui.apply_selected_profile("Action")
+        gui.audio_haptics_voice_suppression_var.set("0.40")
+        self.assertTrue(gui.save_current_profile(show_message=False))
+        history = gui.profile_history_dir()
+        self.assertEqual(len(config_gui.list_versions("Action", history)), 1)
+        with patch.object(config_gui.simpledialog, "askstring", return_value="Fight"):
+            gui.rename_selected_profile("Action")
+        self.assertEqual(gui.active_profile, "Fight")
+        self.assertEqual(config_gui.list_versions("Action", history), [])
+        self.assertEqual(len(config_gui.list_versions("Fight", history)), 1)
+        self.assertEqual(len(self._restore_commands()), 1)
+        gui.apply_selected_profile("General")
+        with patch.object(config_gui.messagebox, "askyesno", return_value=True):
+            gui.delete_selected_profile("Fight")
+        self.assertFalse((history / "Fight").exists())
 
     class _RunningConnector:
         def __init__(self):
@@ -1201,6 +1353,52 @@ class GUIUserWorkflowTests(unittest.TestCase):
             with patch.object(self.gui, "request_adaptive_window_update") as request:
                 self.gui.poll_work_area()
             request.assert_not_called()
+        self.pump()
+
+    def test_mouse_wheel_steps_the_eq_band_under_the_pointer(self):
+        gui = self.gui
+        gui._check_focus_save_prompt = Mock()
+        self.root.deiconify()
+        notebook = gui.audio_haptics_response_frame.master.master
+        notebook.select(gui.audio_haptics_response_frame.master)
+        gui.audio_haptics_mode_var.set("AUDIO")
+        self.root.update()
+        canvas = gui.audio_haptics_eq_canvas
+        gains = gui.audio_haptics_band_gain_vars
+
+        def band_x(index):
+            return 32 + 274 * index // 5
+
+        def wheel(x, delta, state=0):
+            canvas.event_generate(
+                "<MouseWheel>", x=x, y=60, delta=delta, state=state
+            )
+            self.root.update()
+
+        gains[3].set("0.40")
+        wheel(band_x(3), 120)
+        self.assertEqual(gains[3].get(), "0.45")
+        wheel(band_x(3) + 10, -240)
+        self.assertEqual(gains[3].get(), "0.35")
+        # Shift steps finely.
+        wheel(band_x(3), 120, state=1)
+        self.assertEqual(gains[3].get(), "0.36")
+        # Only the band under the pointer moves, within 0..2.
+        gains[0].set("2.00")
+        wheel(band_x(0), 120)
+        self.assertEqual(gains[0].get(), "2.00")
+        gains[5].set("0.00")
+        wheel(band_x(5), -120)
+        self.assertEqual(gains[5].get(), "0.00")
+        self.assertEqual(gains[3].get(), "0.36")
+        # Off every band, or with the EQ disabled, nothing changes.
+        gains[0].set("1.00")
+        wheel(2, 120)
+        self.assertEqual(gains[0].get(), "1.00")
+        gui.audio_haptics_mode_var.set("GAME")
+        self.root.update()
+        wheel(band_x(3), 120)
+        self.assertEqual(gains[3].get(), "0.36")
         self.pump()
 
     def test_output_source_never_moves_the_tabs_or_status_rows(self):

@@ -93,8 +93,9 @@ use **Import Settings** to bring over your profiles, layers, and calibration.
   sending only the latest frame and prioritizing stop frames.
 - Audio-reactive rumble that analyzes six frequency bands, with Game, Audio,
   and Mix sources. **Detail** lifts quiet detail, **Freq** moves the HD Rumble
-  frequencies with the tone of the sound, and **Voice Cut** keeps film dialogue
-  from rumbling while impacts still come through.
+  frequencies with the tone of the sound, **Voice Cut** keeps film dialogue
+  from rumbling while impacts still come through, and **HF Rhythm** adds a
+  short HF pulse on each strum, pluck or hit that is quieter than the bass.
 - **Motor Emulation** makes game rumble behave like a classic motor: light rumble
   feels grainier and strong rumble stays smooth, with the motor's spin inertia.
   **Freq Range** sets how far the frequencies may move, always within the
@@ -205,7 +206,9 @@ switching, gyro mouse, or BLE HID.
   every release package.
 - The first launch provides General, Audio, Movie, FPS-COMP, FPS-IMM, Racing,
   Action, and Rhythm profiles. **System Default** is a read-only baseline, and
-  **Defaults** resets the current controls without deleting saved profiles or calibration.
+  **Restore ▼** > **Reset to Defaults** resets the current controls without deleting saved profiles or calibration.
+  The same menu lists the current profile's earlier saved versions (up to 10, kept in
+  `app/src/profile_history`), so a save that made things worse can be undone.
   The User Guide explains what each profile is for and why it is set up that way:
   [Bundled profiles](manual/USER_GUIDE.md#bundled-profiles).
 - Mapping layer files are global and stored in `app/src/layers`. Each profile
@@ -217,7 +220,7 @@ switching, gyro mouse, or BLE HID.
 - When a wired controller is found and HidHide is installed but not set up,
   the application asks before adding `app\runtime\python.exe`,
   `app\src\raw_hid_probe.exe`, and the selected Nintendo HID to HidHide. Other
-  applications' entries are kept. **Defaults** removes only the entries this
+  applications' entries are kept. **Reset to Defaults** removes only the entries this
   program added. If setup fails, close HidHide Configuration Client and retry.
 - Each HD Rumble 2 frame packs a 9-bit LF frequency, 10-bit LF amplitude,
   9-bit HF frequency, and 10-bit HF amplitude. Frequencies range from `0` to

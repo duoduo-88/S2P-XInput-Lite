@@ -1115,6 +1115,10 @@ EN_TEXT = {
     "細節增強": "Detail",
     "頻率跟隨": "Freq",
     "人聲抑制": "Voice Cut",
+    "HF 節奏": "HF Rhythm",
+    "低頻削減 Hz": "Low Cut Hz",
+    "讓喇叭放不出來、聽不太到的超低音震得比較輕。只影響音訊震動的 Low 頻段。\n\n數值是開始削減的頻率：在這個頻率約保留 70%，越低削得越多，低一半的頻率約剩 25%。\n0 = 不削減（原始低頻）\n50 = 預設：40 Hz 約剩一半，50 ～ 60 Hz 的大鼓保留大部分\n依喇叭能放出的最低頻率設定：\n有重低音、密封的耳機：0 ～ 30\n書架喇叭：40 ～ 50\n小型電腦喇叭、Soundbar：60 ～ 80":
+        "Makes sub-bass that the speakers cannot play, and that is barely heard, rumble less. Affects only the Low band of audio rumble.\n\nThe value is where the cut starts: about 70% is kept at that frequency, less the lower it goes, about 25% at half of it.\n0 = no cut (the raw low end)\n50 = default: about half at 40 Hz, while kick drums at 50–60 Hz keep most of their weight\nSet it to the lowest frequency your speakers play:\nSubwoofer or sealed headphones: 0–30\nBookshelf speakers: 40–50\nSmall PC speakers or a soundbar: 60–80",
     "低頻": "LF",
     "高頻": "HF",
     "噪閘": "Gate",
@@ -1500,6 +1504,25 @@ EN_TEXT = {
         "The full configuration was saved and will take effect on the next connection: ",
     "方案儲存失敗": "Profile Save Failed",
     "無法儲存目前方案：": "Could not save the current profile:",
+    "還原預設值": "Reset to Defaults",
+    "系統預設是唯讀方案，沒有儲存紀錄。":
+        "System Default is read-only and keeps no saved versions.",
+    "「{profile}」還沒有之前儲存的版本。":
+        "No earlier saved versions of “{profile}” yet.",
+    "「{profile}」之前儲存的版本：": "Earlier saved versions of “{profile}”:",
+    "還原到 {time} 儲存的版本": "Restore the version saved {time}",
+    "（較新）": " (newer)",
+    "要把方案「{profile}」還原到 {time} 儲存的版本並套用嗎？\n\n目前的版本會留在還原選單中，之後仍可還原回來。":
+        "Restore profile “{profile}” to the version saved {time} and apply it?\n\nThe current version stays in the Restore menu, so you can restore it again later.",
+    "畫面上尚未儲存的變更會被捨棄。": "Unsaved changes on screen will be discarded.",
+    "還原之前儲存的版本": "Restore Earlier Version",
+    "無法還原方案": "Could Not Restore Profile",
+    "無法還原到之前儲存的版本：": "Could not restore the earlier saved version:",
+    "方案已還原": "Profile Restored",
+    "已還原到 {time} 儲存的版本，正在套用至連線：":
+        "Restored the version saved {time}; it is being applied to the connection: ",
+    "已還原到 {time} 儲存的版本，將於下次連線時生效：":
+        "Restored the version saved {time}; it will take effect on the next connection: ",
     "請輸入新方案名稱：": "Enter a name for the new profile:",
     "覆蓋方案": "Replace Profile",
     "同名方案已存在，確定要覆蓋嗎？":
@@ -1993,8 +2016,8 @@ EN_TEXT = {
         "Game-to-audio mix ratio. 0.00 = game only; 1.00 = audio only.",
     "只在「混合」模式生效。\n\n0.00 = 只保留遊戲原生震動\n數值越高，音訊震動所占比例越多\n1.00 = 只保留音訊震動\n\n這個項目控制兩種來源的比例；音訊本身的靈敏度請用「音訊強度」調整。":
         "Used only in Mix mode.\n\n0.00 = native game rumble only\nHigher values give audio rumble a larger share\n1.00 = audio rumble only\n\nThis controls source balance. Use Audio Strength to adjust audio sensitivity.",
-    "讓 HD Rumble 的頻率跟著聲音的音色與動態移動，只影響音訊震動。\n\n0.00 = 關閉（固定使用進階震動的 LF／HF 頻率）\n提高：短促的擊打讓頻率往上（較清脆）；聲音衰減或比周圍小聲時往下（較低沉）；低沉的聲音往下（顆粒感更明顯），明亮的聲音往上（較滑順）\n最多能移動多遠由「頻率範圍」決定，1.00 會用滿；頻率不會低於 190 Hz 或高於 350 Hz。\n建議：想要更有質感的變化時試 0.50 ～ 0.80。":
-        "Lets the HD Rumble frequencies follow the tone and movement of the sound. Affects audio rumble only.\n\n0.00 = off (uses the fixed LF/HF frequencies from Advanced Rumble)\nHigher: sharp hits raise the frequency (crisper); decaying sound, or sound quieter than its surroundings, lowers it (deeper); deeper sounds lower it (grainier) and brighter sounds raise it (smoother)\nHow far it can move is set by Frequency Range, and 1.00 uses all of it; frequencies never go below 190 Hz or above 350 Hz.\nSuggested: try 0.50–0.80 for more textured variation.",
+    "讓 HD Rumble 的頻率跟著聲音的音色與動態移動，只影響音訊震動。\n\n0.00 = 關閉（固定使用進階震動的 LF／HF 頻率）\n提高：短促的擊打讓頻率往上（較清脆）；聲音衰減或比周圍小聲時往下（較低沉）；低沉的聲音往下（顆粒感更明顯），明亮的聲音往上（較滑順）\n連續的節拍（例如每拍都彈的 bass、鼓點）會讓頻率穩住，不會每一下都跳\n最多能移動多遠由「頻率範圍」決定，1.00 會用滿；頻率不會低於 190 Hz 或高於 350 Hz。\n建議：想要更有質感的變化時試 0.50 ～ 0.80。":
+        "Lets the HD Rumble frequencies follow the tone and movement of the sound. Affects audio rumble only.\n\n0.00 = off (uses the fixed LF/HF frequencies from Advanced Rumble)\nHigher: sharp hits raise the frequency (crisper); decaying sound, or sound quieter than its surroundings, lowers it (deeper); deeper sounds lower it (grainier) and brighter sounds raise it (smoother)\nA steady run of hits, such as a bass line or a drum pattern, holds the frequency steady instead of moving it on every hit\nHow far it can move is set by Frequency Range, and 1.00 uses all of it; frequencies never go below 190 Hz or above 350 Hz.\nSuggested: try 0.50–0.80 for more textured variation.",
     "讓中小音量的聲音震得更明顯，只影響音訊震動。\n\n0.00 = 不增強（原本的手感）\n提高：細小的聲音更容易感覺到；最大強度不變，噪音閘附近的背景聲也不會被放大\n建議：從 0.10 開始，覺得太雜就調低。":
         "Makes quieter sounds easier to feel. Affects audio rumble only.\n\n0.00 = no boost (the original feel)\nHigher: small sounds become easier to feel; maximum strength is unchanged, and background sound near the noise gate is not amplified\nSuggested: start at 0.10 and lower it if rumble feels busy.",
     "只在「混合」模式生效。\n\n0.00 = 只保留遊戲原生震動\n0.00 ～ 0.50：遊戲震動維持完整強度，音訊震動依比例加入\n0.50 ～ 1.00：音訊比例繼續增加，遊戲震動逐步減弱\n1.00 = 只保留音訊震動":
@@ -2038,8 +2061,10 @@ EN_TEXT = {
         "Frequency ranges for the six control points:\n\nLow: 20–120 Hz\nLow-mid: 120–300 Hz\nMid: 300–700 Hz\nHigh-mid: 700–2000 Hz\nHigh: 2000–4000 Hz\nUltra-high: 4000–8000 Hz\n\nDrag a point to adjust gain; double-click it to restore that band's default.",
     "看電影、影集時，讓講話不再一直震動，只影響音訊震動。\n\n0.00 = 關閉（原本的手感，聽音樂建議維持關閉）\n提高：辨識到人聲時，壓低人聲所在頻段的震動\n爆炸、槍聲、拳腳、刀劍等撞擊聲不會被壓低，疊在對白上時也會照常震動。\n歌曲的人聲也會被當成講話。\n建議：看電影 0.80 ～ 1.00。":
         "Stops dialogue from rumbling constantly in films and shows. Affects audio rumble only.\n\n0.00 = off (the original feel; keep it off for music)\nHigher: when a voice is recognised, rumble from the bands it occupies is cut\nExplosions, gunshots, punches, blades and other impacts are not cut, even when they land over dialogue.\nSung vocals are treated as speech too.\nSuggested: 0.80–1.00 for films.",
-    "六頻段與 LF／HF 重心完整說明\n\n圖表標籤與頻率對照：\nLow：20 ～ 120 Hz（低沉衝擊與重低音）\nL-Mid：120 ～ 300 Hz（低頻厚度）\nMid：300 ～ 700 Hz（中低頻細節）\nH-Mid：700 ～ 2000 Hz（中高頻細節）\nHigh：2000 ～ 4000 Hz（高頻摩擦與人聲邊緣）\nUltra：4000 ～ 8000 Hz（尖銳提示音與極高頻細節）\n\n拖曳控制點調整增益；雙擊控制點還原該頻段預設。\n1.00 代表原始增益。\n\nLF／HF 重心只改變中間頻段的輸出分配，不改變六段增益：\n-1.00 偏向 LF；0.00 平衡；+1.00 偏向 HF。\n建議先在 -0.15 ～ +0.15 內調整。\n\n本區只影響音訊與混合模式，不影響純遊戲震動。":
-        "Complete 6-band and LF/HF balance guide\n\nChart labels and frequency ranges:\nLow: 20–120 Hz (deep impacts and sub-bass)\nL-Mid: 120–300 Hz (low-frequency body)\nMid: 300–700 Hz (low-mid detail)\nH-Mid: 700–2000 Hz (high-mid detail)\nHigh: 2000–4000 Hz (friction and vocal edges)\nUltra: 4000–8000 Hz (sharp alerts and ultra-high detail)\n\nDrag a point to adjust gain; double-click it to reset that band. 1.00 is neutral gain.\n\nLF/HF Balance changes only the routing of middle bands, not the six gains:\n-1.00 favors LF; 0.00 is balanced; +1.00 favors HF.\nStart within -0.15 to +0.15.\n\nThis section affects only Audio and Mix modes, not game-only rumble.",
+    "中高頻出現急促的起音時，加一下短促的 HF 震動，即使它比低音小聲很多。只影響音訊震動。\n\n0.00 = 關閉（原本的手感）\n提高：刷弦、撥弦、鼓點這類 20 ms 內就響起的聲音，每一下會讓 HF 跳一下；數值就是每一下的強度，也會跟著音量和「強度」變化\n長音漸強、顫音、旋律換音不會觸發；管樂每句的第一個音可能會跳一下。低音的 LF 震動不受影響。\n想讓長音也有輕輕麻麻的感覺，請提高六頻段的 H-Mid、High。\n建議：聽音樂 0.40 左右（0.25 ～ 0.75）。":
+        "Adds a short HF pulse on each sharp attack in the mid and high bands, even when it is much quieter than the bass. Affects audio rumble only.\n\n0.00 = off (the original feel)\nHigher: sounds that start within 20 ms, such as strums, plucks and drums, each make HF pulse once; the value is the strength of each pulse, and it also follows the volume and Strength\nSwelling held notes, vibrato and note changes in a melody do not trigger it; the first note of a wind phrase may. LF rumble from the bass is unchanged.\nFor a light buzz on held notes too, raise the H-Mid and High bands.\nSuggested: about 0.40 for music (0.25–0.75).",
+    "六頻段與 LF／HF 重心完整說明\n\n圖表標籤與頻率對照：\nLow：20 ～ 120 Hz（低沉衝擊與重低音）\nL-Mid：120 ～ 300 Hz（低頻厚度）\nMid：300 ～ 700 Hz（中低頻細節）\nH-Mid：700 ～ 2000 Hz（中高頻細節）\nHigh：2000 ～ 4000 Hz（高頻摩擦與人聲邊緣）\nUltra：4000 ～ 8000 Hz（尖銳提示音與極高頻細節）\n\n拖曳控制點調整增益；雙擊控制點還原該頻段預設。\n滑鼠移到頻段上滾動滾輪也能調整：每格 0.05，按住 Shift 為 0.01。\n1.00 代表原始增益。\n\nLF／HF 重心只改變中間頻段的輸出分配，不改變六段增益：\n-1.00 偏向 LF；0.00 平衡；+1.00 偏向 HF。\n建議先在 -0.15 ～ +0.15 內調整。\n\n本區只影響音訊與混合模式，不影響純遊戲震動。":
+        "Complete 6-band and LF/HF balance guide\n\nChart labels and frequency ranges:\nLow: 20–120 Hz (deep impacts and sub-bass)\nL-Mid: 120–300 Hz (low-frequency body)\nMid: 300–700 Hz (low-mid detail)\nH-Mid: 700–2000 Hz (high-mid detail)\nHigh: 2000–4000 Hz (friction and vocal edges)\nUltra: 4000–8000 Hz (sharp alerts and ultra-high detail)\n\nDrag a point to adjust gain; double-click it to reset that band. With the pointer over a band, the mouse wheel also adjusts it: 0.05 a notch, 0.01 while holding Shift. 1.00 is neutral gain.\n\nLF/HF Balance changes only the routing of middle bands, not the six gains:\n-1.00 favors LF; 0.00 is balanced; +1.00 favors HF.\nStart within -0.15 to +0.15.\n\nThis section affects only Audio and Mix modes, not game-only rumble.",
     "餘震是震動訊號減弱或停止時，暫時保留一部分剛才的震動，再依「衰減 ms」逐漸降到 0，讓停止感較柔和。\n\n0.00 = 關閉，立即跟隨原始訊號\n0.50 = 保留約一半的下降落差\n1.00 = 完整保留後再逐漸衰減\n\n套用於遊戲與音訊混合後的最終輸出；不會產生新的重複震動。":
         "Tail temporarily retains part of the previous rumble when the signal falls or stops, then fades it to zero according to Decay ms for a softer stop.\n\n0.00 = off; follow the source immediately\n0.50 = retain about half of the drop\n1.00 = retain the full drop, then fade\n\nApplied after game and audio rumble are mixed; it does not create repeated vibration pulses.",
     "控制餘震逐漸消失的時間。\n\n只在餘震強度大於 0 時生效；數值越高，震動消失得越慢。\n建議：100 ～ 225 ms；拉桿在常用區較密，之後逐步加大間距。":
@@ -2258,6 +2283,7 @@ PHRASES = (
 CONTEXT_TEXT = {
     "關閉|off": "Off",
     "還原|unsaved": "Revert",
+    "還原|footer": "Restore",
 }
 
 

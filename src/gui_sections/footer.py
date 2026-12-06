@@ -184,11 +184,29 @@ def build_status_and_footer(gui, right_frame):
         row=0, column=1, sticky="nsew", padx=(2, 0), ipady=5
     )
 
-    ttk.Button(
+    # Restore keeps the old Defaults cell, so the footer does not grow: its
+    # menu offers the defaults and the profile's earlier saved versions.
+    gui.restore_button = ttk.Button(
         footer_frame,
-        text="還原預設",
-        command=gui.reset_to_defaults
-    ).grid(row=1, column=1, sticky="nsew", padx=3, ipady=5)
+        text=gui.tr("還原|footer"),
+        style=ensure_dropdown_button_style(gui),
+    )
+    gui.restore_button._s2p_dropdown_source = "還原|footer"
+    gui.restore_menu = tk.Menu(gui.restore_button, tearoff=False)
+
+    def show_restore_menu():
+        gui.fill_restore_menu(gui.restore_menu)
+        button = gui.restore_button
+        try:
+            gui.restore_menu.tk_popup(
+                button.winfo_rootx(),
+                button.winfo_rooty() + button.winfo_height(),
+            )
+        finally:
+            gui.restore_menu.grab_release()
+
+    gui.restore_button.configure(command=show_restore_menu)
+    gui.restore_button.grid(row=1, column=1, sticky="nsew", padx=3, ipady=5)
 
     gui.calibration_button = _build_dropdown_button(
         gui,

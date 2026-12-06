@@ -1,0 +1,240 @@
+"""Keep the versions a profile save overwrites, so a save can be undone.
+
+Each save that changes a profile's file first copies the file it replaces into
+``profile_history/<profile name>/`` beside the profiles folder.  A copy is
+named after the time its content was saved (the replaced file's modification
+time), so the list reads "the version saved at ...".  Restoring a version puts
+it back as the profile file and keeps the version it replaces, so a restore can
+itself be undone, and stepping back several saves only means picking an older
+entry.
+
+At most ``HISTORY_LIMIT`` versions are kept per profile.  A profile file is
+about 3 KB, so ten versions stay around 30 KB, and ten covers a normal tuning
+session of save, try in game, adjust, save again, while the menu that lists
+them stays short enough to read at a glance.  The oldest version is dropped
+first.  Protected profiles (System Default) cannot be saved, so they have no
+history.  Mapping layers are global, not part of a profile, and are not kept.
+"""
+
+from dataclasses import dataclass
+from datetime import datetime
+import os
+from pathlib import Path
+import re
+import shutil
+
+from config_utils import (
+    _config_bytes,
+    atomic_write_bytes,
+    build_profile,
+    is_protected_profile,
+    profile_path,
+    validate_profile_name,
+)
+
+
+HISTORY_LIMIT = 10
+HISTORY_DIR_NAME = "profile_history"
+_STAMP_FORMAT = "%Y%m%d-%H%M%S-%f"
+_VERSION_NAME = re.compile(r"^(\d{8}-\d{6}-\d{6})(?:-(\d+))?\.ini$")
+
+
+@dataclass(frozen=True)
+class ProfileVersion:
+    """One earlier saved version of a profile."""
+
+    path: Path
+    saved_at: datetime
+
+    def read_bytes(self):
+        return self.path.read_bytes()
+
+
+def profile_bytes(config):
+    """Return the bytes ``save_profile`` would write for ``config``."""
+    return _config_bytes(build_profile(config))
+
+
+def history_dir_for(profile_dir):
+    """Return the history folder kept beside a profiles folder."""
+    return Path(profile_dir).parent / HISTORY_DIR_NAME
+
+
+def _profile_history_folder(name, history_dir):
+    return Path(history_dir) / validate_profile_name(name)
+
+
+def list_versions(name, history_dir):
+    """Return a profile's kept versions, newest saved first."""
+    if is_protected_profile(name):
+        return []
+    folder = _profile_history_folder(name, history_dir)
+    try:
+        paths = tuple(folder.iterdir())
+    except OSError:
+        return []
+    versions = []
+    for path in paths:
+        match = _VERSION_NAME.match(path.name)
+        if match is None or not path.is_file():
+            continue
+        try:
+            saved_at = datetime.strptime(match.group(1), _STAMP_FORMAT)
+        except ValueError:
+            continue
+        versions.append((saved_at, int(match.group(2) or 1), path))
+    versions.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [ProfileVersion(path, saved_at) for saved_at, _index, path in versions]
+
+
+def _set_saved_time(path, saved_at):
+    timestamp = saved_at.timestamp()
+    os.utime(path, (timestamp, timestamp))
+
+
+def store_version(name, data, saved_at, history_dir, *, limit=HISTORY_LIMIT):
+    """Keep ``data`` as the version of ``name`` saved at ``saved_at``.
+
+    Returns the stored version, or ``None`` when the same bytes are already
+    kept (nothing new is written then).
+    """
+    if is_protected_profile(name):
+        return None
+    existing = list_versions(name, history_dir)
+    for version in existing:
+        try:
+            if version.read_bytes() == data:
+                return None
+        except OSError:
+            continue
+    folder = _profile_history_folder(name, history_dir)
+    stamp = saved_at.strftime(_STAMP_FORMAT)
+    target = folder / f"{stamp}.ini"
+    index = 2
+    while target.exists():
+        target = folder / f"{stamp}-{index}.ini"
+        index += 1
+    atomic_write_bytes(data, target)
+    _set_saved_time(target, saved_at)
+    prune_versions(name, history_dir, limit=limit)
+    return ProfileVersion(target, saved_at) if target.exists() else None
+
+
+def prune_versions(name, history_dir, *, limit=HISTORY_LIMIT):
+    """Delete the oldest versions beyond ``limit``."""
+    for version in list_versions(name, history_dir)[max(0, int(limit)):]:
+        try:
+            version.path.unlink()
+        except OSError:
+            pass
+
+
+def archive_before_save(
+    name, new_data, profile_dir, history_dir, *, limit=HISTORY_LIMIT,
+):
+    """Keep the file a save is about to replace, if the save changes it.
+
+    Returns the stored version so a failed save can drop it again.
+    """
+    if is_protected_profile(name):
+        return None
+    path = profile_path(name, profile_dir)
+    try:
+        current = path.read_bytes()
+        saved_at = datetime.fromtimestamp(path.stat().st_mtime)
+    except FileNotFoundError:
+        return None
+    if new_data is not None and current == new_data:
+        return None
+    return store_version(name, current, saved_at, history_dir, limit=limit)
+
+
+def discard_version(version):
+    """Remove one kept version, ignoring a version that is already gone."""
+    if version is None:
+        return
+    try:
+        version.path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def write_restored_version(
+    name, version, profile_dir, history_dir, *, limit=HISTORY_LIMIT,
+):
+    """Put ``version`` back as the profile file.
+
+    The file it replaces is kept as a version first.  Returns an undo record
+    ``(previous_bytes, previous_mtime, kept_version, restored_bytes)``; pass it
+    to ``undo_restored_version`` if applying the restored file fails, or to
+    ``finish_restored_version`` once it is applied.
+    """
+    if is_protected_profile(name):
+        raise PermissionError("System Default 是唯讀方案，不能還原。")
+    data = version.read_bytes()
+    path = profile_path(name, profile_dir)
+    try:
+        previous = path.read_bytes()
+        previous_mtime = path.stat().st_mtime
+    except FileNotFoundError:
+        previous = None
+        previous_mtime = None
+    kept = None
+    if previous is not None and previous != data:
+        kept = store_version(
+            name,
+            previous,
+            datetime.fromtimestamp(previous_mtime),
+            history_dir,
+            # One extra slot: the restored version leaves the list below.
+            limit=limit + 1,
+        )
+    atomic_write_bytes(data, path)
+    _set_saved_time(path, version.saved_at)
+    return previous, previous_mtime, kept, version
+
+
+def undo_restored_version(name, profile_dir, undo):
+    """Put the profile file back as it was before ``write_restored_version``."""
+    previous, previous_mtime, kept, _version = undo
+    path = profile_path(name, profile_dir)
+    if previous is None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+    else:
+        atomic_write_bytes(previous, path)
+        os.utime(path, (previous_mtime, previous_mtime))
+    discard_version(kept)
+
+
+def finish_restored_version(name, history_dir, undo, *, limit=HISTORY_LIMIT):
+    """Drop the restored version from the list: it is the profile file now."""
+    discard_version(undo[3])
+    prune_versions(name, history_dir, limit=limit)
+
+
+def rename_history(old_name, new_name, history_dir):
+    """Move a profile's versions along with a rename."""
+    if is_protected_profile(old_name) or is_protected_profile(new_name):
+        return
+    source = _profile_history_folder(old_name, history_dir)
+    target = _profile_history_folder(new_name, history_dir)
+    if not source.is_dir() or source.name == target.name:
+        return
+    # A case-only rename names the same folder on Windows: just re-case it.
+    if source.name.casefold() != target.name.casefold() and target.exists():
+        # Versions left by an earlier profile of the new name do not belong
+        # to the renamed profile.
+        shutil.rmtree(target, ignore_errors=True)
+    temp = source.with_name(f".{source.name}.{os.getpid()}.rename")
+    source.rename(temp)
+    temp.rename(target)
+
+
+def delete_history(name, history_dir):
+    """Remove a deleted profile's versions so a new profile starts clean."""
+    if is_protected_profile(name):
+        return
+    shutil.rmtree(_profile_history_folder(name, history_dir), ignore_errors=True)

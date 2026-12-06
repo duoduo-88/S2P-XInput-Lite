@@ -167,7 +167,7 @@ The main window has four areas:
 | **Extensions** | Open the built-in Gamepad Test or manage independent extension tools (several at once, with conflict checks). See [2.7](#27-extensions). |
 | **中／En** | Switch the interface language. |
 | **Pin** | Make the detected controller the preferred device. The controller vibrates when this succeeds. |
-| **Defaults** | Reset everything on screen to defaults. See [Restore a stable setup](#restore-a-stable-setup). |
+| **Restore ▼** | Menu: **Reset to Defaults** resets everything on screen to defaults (see [Restore a stable setup](#restore-a-stable-setup)); below it, the current profile's earlier saved versions, each named by the time it was saved. See [2.3](#23-profiles). |
 | **Calibrate ▼** | Menu: **Stick Calibration** (see [3.4](#34-stick-calibration)) and **Sensor Calibration**, which calibrates the gyro, accelerometer, and magnetometer (see [6.4](#64-gyro-response)). |
 | **Flash FW ▼** | Check and flash the bundled or a custom ESP32-S3 firmware. See [9.2](#flash-esp32-s3). |
 | **ESP32 ▼** | Write the profile and switch to Android USB HID standalone mode, or switch back to Bridge. See [9.5](#95-write-settings-and-enable-android-usb-hid). |
@@ -182,6 +182,21 @@ The main window has four areas:
   settings take effect on the next connection, or select **Restart**.
 - **Create a profile**: select **Save New** and enter a name. This is the only
   way to keep changes made to `System Default`.
+- **Undo a save**: open **Restore ▼** and choose
+  **Restore the version saved …**. Each save that changes a profile first keeps
+  the version it replaces, so after a save that turned out worse you can go
+  back to the one before it. Confirm, and the profile file, the values on
+  screen and a running connection switch to that version. The version you
+  replaced stays in the menu, marked **(newer)**, so a restore can be undone
+  too; to go back several saves, pick an older time.
+  - Up to 10 versions are kept per profile; the oldest is dropped first. They
+    are stored in the `profile_history` folder next to the `profiles` folder.
+  - Renaming a profile keeps its versions; deleting it removes them.
+  - Unsaved changes on screen are discarded by a restore; the confirmation
+    says so.
+  - Only profile settings are kept. Mapping layers are shared by all profiles
+    and are not changed by a restore.
+  - `System Default` is read-only, so it has no saved versions.
 
 <a name="bundled-profiles"></a>
 
@@ -272,12 +287,15 @@ Racing, **C** switches both the gyro and the mouse mode.
 **Rhythm**: audio rumble only, with **Atk** at `1 ms` and **Rel.** at `45 ms`, so
 every beat is short and distinct instead of blurring together. **Low** is raised
 to bring out the drums and the upper bands are lowered so vocals and melody do
-not rumble constantly.
+not rumble constantly. **HF Rhythm** at `0.50` adds a short HF pulse on each
+strum, pluck or hi-hat that the lowered upper bands would miss; see
+[HF Rhythm](#hf-rhythm).
 
 **Audio**: audio rumble only, with a higher **Lvl**, all six bands raised, and
 **Detail** plus more **Freq**, so different sounds produce differently textured
 rumble. A lower **Gate** lets quiet details through; raise **Gate** first if it
-feels busy.
+feels busy. **HF Rhythm** at `0.40` lets strums and plucks under the bass come
+through lightly on HF.
 
 **Movie**: audio rumble only, with **Voice Cut** at `1.00` so dialogue does not
 rumble. **H-Mid**, **High** and **Ultra** are raised so gunfire and metal hits
@@ -914,7 +932,7 @@ stays at least 100 Hz below HF so the two do not beat against each other.
 |---|---|---|
 | **Lvl** | Overall sensitivity of audio-to-rumble. | Raise it if rumble is weak; lower it if sounds start too strong. |
 | **Detail** | Makes quieter sounds easier to feel (audio rumble only). `0.00` is off. | Raise it (start around 0.10) to feel more small detail; maximum strength stays the same and background sound near the gate is not amplified. Lower it if rumble feels busy. |
-| **Freq** | Lets the HD Rumble frequencies follow the tone of the sound (audio rumble only). `0.00` is off. | Raise it (try 0.50–0.80) for more textured variation. Sharp hits raise the frequency and fading or quieter sounds lower it; deeper sounds lower it and brighter sounds raise it. **Freq Range** sets how far it can move, always within 190–350 Hz. |
+| **Freq** | Lets the HD Rumble frequencies follow the tone of the sound (audio rumble only). `0.00` is off. | Raise it (try 0.50–0.80) for more textured variation. Sharp hits raise the frequency and fading or quieter sounds lower it; deeper sounds lower it and brighter sounds raise it. A steady run of hits, such as a bass line or a drum pattern, holds the frequency steady instead of moving it on every hit. **Freq Range** sets how far it can move, always within 190–350 Hz. |
 | **Gate** | Noise threshold. | Raise it if quiet scenes still rumble; lower it if only loud sounds react. |
 | **Atk** | Attack speed. | Lower values respond faster. |
 | **Rel.** | Release time after a sound ends. | Higher values give a longer tail. |
@@ -931,6 +949,13 @@ stays at least 100 Hz below HF so the two do not beat against each other.
 | Ultra | 4000–8000 Hz | Sharp cues and very high detail |
 
 - Drag a point to set that band's gain, or double-click to restore it. `1.00` is neutral.
+- **Low Cut Hz**, below HF Rhythm, weights **Low** like hearing: sub-bass below the set frequency,
+  which most speakers cannot play and which often dominates modern music, counts less the lower it
+  goes. The default `50` keeps about half at 40 Hz, while kick drums at 50–60 Hz keep most of their
+  weight and bass notes above 80 Hz nearly all of it. Set it to the lowest frequency your speakers
+  play: `0–30` with a subwoofer or sealed headphones (`0` turns it off), `40–50` for bookshelf
+  speakers, `60–80` for small PC speakers or a soundbar.
+- With the pointer over a band, the mouse wheel steps its gain by `0.05`, or `0.01` while holding Shift.
 - Hover over the **?** beside **LF/HF Balance** for the full band ranges and controls.
 - These settings affect Audio and Mix only, not Game.
 
@@ -950,6 +975,21 @@ recognised from its first syllable; the delay is not noticeable with video.
 
 The **Movie** profile turns Voice Cut on and raises the H-Mid, High and Ultra
 bands so gunshots and metal hits such as blades are clearly felt.
+
+<a name="hf-rhythm"></a>
+
+**HF Rhythm**, below Voice Cut, brings out strummed, plucked and struck
+instruments in music. Music keeps most of its energy in the bass, so a guitar
+strum or a pluck over a bass drone is far quieter than the drone and barely
+reaches HF, even with the top band gains. HF Rhythm adds a short HF pulse on
+each sharp attack in the mid and high bands: a sound that starts within 20 ms,
+read with all those bands together. Swelling held notes, vibrato and note
+changes in a melody, such as a violin solo, rise far slower and do not trigger
+it; the first note of a wind phrase may. The value is the strength of each
+pulse, which also follows the volume and **Lvl**, so quiet music stays light;
+`0.00` is off and keeps the original feel. LF from the bass is unchanged. For a
+light buzz on held notes too, raise the **H-Mid** and **High** bands instead.
+Start with about `0.40` for music (`0.25–0.75`); at `1.00` each pulse can feel stronger than the bass.
 
 ### 7.5 High-frequency noise
 
@@ -1881,6 +1921,8 @@ center. See the note in [1.2](#12-install-and-first-launch).
 ### Audio rumble does not respond
 
 - Check `WASAPI: Ready` and the Windows default output device.
+- When the default playback device changes, for example when audio software or Bluetooth headphones
+  start, capture follows it within about a second; reconnecting the controller is not needed.
 - Set **Source** to **Audio** or **Mix**.
 - Lower **Gate** or raise **Lvl**.
 
@@ -1915,13 +1957,16 @@ center. See the note in [1.2](#12-install-and-first-launch).
 ### Restore a stable setup
 
 1. Right-click suspicious parameters and restore their last saved values.
-2. If the problem remains, switch to `System Default` to compare.
-3. Select **Defaults** only when you want to reset everything.
-4. Select **Save/Apply**.
-5. Select **Restart** and test input and rumble again.
+2. If a recent save made things worse, open **Restore ▼** and restore a version
+   saved before it. See [2.3](#23-profiles).
+3. If the problem remains, switch to `System Default` to compare.
+4. Select **Restore ▼** > **Reset to Defaults** only when you want to reset
+   everything.
+5. Select **Save/Apply**.
+6. Select **Restart** and test input and rumble again.
 
 > [!NOTE]
-> **Defaults** does not change stick calibration or saved profiles, but it
+> **Reset to Defaults** does not change stick calibration or saved profiles, but it
 > disables mapping layers and removes this program's HidHide hiding.
 
 ---

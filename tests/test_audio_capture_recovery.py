@@ -1,0 +1,171 @@
+import configparser
+import sys
+import threading
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+import audio_haptics  # noqa: E402
+from audio_haptics import AudioHaptics  # noqa: E402
+
+
+def _fake_pyaudio(open_error=None):
+    """A pyaudiowpatch stand-in whose stream delivers nothing."""
+
+    class Stream:
+        def get_read_available(self):
+            return 0
+
+        def is_active(self):
+            return True
+
+        def stop_stream(self):
+            pass
+
+        def close(self):
+            pass
+
+    class PyAudio:
+        def get_host_api_info_by_type(self, _api):
+            return {"defaultOutputDevice": 0}
+
+        def get_device_info_by_index(self, _index):
+            return {
+                "index": 0, "name": "Speakers", "isLoopbackDevice": True,
+                "defaultSampleRate": 48000, "maxInputChannels": 2,
+            }
+
+        def open(self, **_kwargs):
+            if open_error is not None:
+                raise open_error
+            return Stream()
+
+        def terminate(self):
+            pass
+
+    return types.SimpleNamespace(
+        PyAudio=PyAudio, paWASAPI=13, paFloat32=1,
+    )
+
+
+class AudioCaptureRecoveryTests(unittest.TestCase):
+    def _audio(self):
+        config = configparser.ConfigParser()
+        self.assertTrue(config.read(
+            ROOT / "src" / "profiles" / "System Default.ini", encoding="utf-8"
+        ))
+        audio = AudioHaptics(config, lambda *_levels: None)
+        audio.mode = "AUDIO"
+        return audio
+
+    def _run_capture_once(self, audio, pyaudio):
+        """Run one capture pass on this thread, as the capture thread."""
+        audio._generation = 1
+        audio._thread = threading.current_thread()
+        audio._running = True
+        stop_event = threading.Event()
+        audio._stop_event = stop_event
+        restart = Mock(return_value=True)
+        with patch.dict(sys.modules, {"pyaudiowpatch": pyaudio}), patch.object(
+            audio, "start", restart
+        ):
+            audio._capture_loop(1, stop_event)
+        return restart
+
+    def test_capture_follows_a_new_default_playback_device(self):
+        audio = self._audio()
+        endpoints = iter(("speakers", "speakers", "virtual-cable"))
+        with patch.object(
+            audio_haptics, "_default_render_endpoint_id",
+            side_effect=lambda: next(endpoints),
+        ), patch.object(AudioHaptics, "DEVICE_CHECK_SECONDS", 0.0):
+            restart = self._run_capture_once(audio, _fake_pyaudio())
+        # The stale capture ends and a fresh one starts on the new device.
+        restart.assert_called_once_with()
+
+    def test_capture_keeps_running_while_the_device_is_unchanged(self):
+        audio = self._audio()
+        checks = []
+
+        def endpoint():
+            checks.append(1)
+            if len(checks) > 5:
+                audio._stop_event.set()
+            return "speakers"
+
+        with patch.object(
+            audio_haptics, "_default_render_endpoint_id", side_effect=endpoint
+        ), patch.object(AudioHaptics, "DEVICE_CHECK_SECONDS", 0.0):
+            restart = self._run_capture_once(audio, _fake_pyaudio())
+        self.assertGreater(len(checks), 5)
+        restart.assert_not_called()
+
+    def test_failed_capture_retries_instead_of_waiting_for_a_reconnect(self):
+        audio = self._audio()
+        with patch.object(
+            audio_haptics, "_default_render_endpoint_id", return_value=None
+        ), patch.object(AudioHaptics, "CAPTURE_RETRY_SECONDS", 0.01):
+            restart = self._run_capture_once(
+                audio, _fake_pyaudio(open_error=OSError("device invalidated"))
+            )
+        restart.assert_called_once_with()
+        self.assertTrue(audio._capture_failure_reported)
+
+    def test_closing_during_the_retry_wait_does_not_restart(self):
+        audio = self._audio()
+        original_wait = threading.Event.wait
+
+        def close_while_waiting(event, timeout=None):
+            event.set()
+            return original_wait(event, 0)
+
+        with patch.object(
+            audio_haptics, "_default_render_endpoint_id", return_value=None
+        ), patch.object(threading.Event, "wait", close_while_waiting):
+            restart = self._run_capture_once(
+                audio, _fake_pyaudio(open_error=OSError("no device"))
+            )
+        restart.assert_not_called()
+
+    def test_process_stream_reports_a_stale_capture(self):
+        audio = self._audio()
+        audio._running = True
+        frames = np.zeros((240, 1), dtype=np.float32).tobytes()
+
+        class Stream:
+            def get_read_available(self):
+                return 240
+
+            def read(self, *_args, **_kwargs):
+                return frames
+
+        calls = []
+
+        def device_check():
+            calls.append(1)
+            return len(calls) >= 3
+
+        with patch.object(AudioHaptics, "DEVICE_CHECK_SECONDS", 0.0):
+            result = audio._process_stream(
+                48000, 1, 240, 960, stream=Stream(),
+                stop_event=threading.Event(), device_check=device_check,
+            )
+        self.assertEqual(result, "restart")
+        self.assertEqual(len(calls), 3)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows Core Audio")
+    def test_default_playback_device_id_is_readable(self):
+        # Either an endpoint ID or None (no playback device); never a crash.
+        endpoint = audio_haptics._default_render_endpoint_id()
+        self.assertTrue(endpoint is None or endpoint.startswith("{"))
+
+
+if __name__ == "__main__":
+    unittest.main()
