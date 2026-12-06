@@ -12162,7 +12162,7 @@ class ConfigGUI:
         ttk.Label(content, text=self.tr("變更內容：")).pack(anchor="w")
 
         list_frame = ttk.Frame(content)
-        list_frame.pack(fill="both", expand=True, pady=(2, 8))
+        list_frame.pack(fill="both", expand=True, pady=(2, 12))
         visible_lines = max(1, min(len(changes), 12))
         change_text = tk.Text(
             list_frame,
@@ -12193,19 +12193,7 @@ class ConfigGUI:
             change_text.configure(yscrollcommand=scrollbar.set)
             scrollbar.pack(side="right", fill="y")
 
-        save_text = "是（另存新方案）" if protected else "是（儲存並套用）"
-        ttk.Label(
-            content,
-            text=self.tr(
-                "還原：放棄這些變更，回到上次儲存的設定"
-            ) + "\n" + self.tr(
-                "是：另存為新方案並套用" if protected else "是：儲存並套用目前方案"
-            ) + "\n" + self.tr(
-                "取消：不儲存也不套用，回到設定畫面"
-            ),
-            justify="left",
-            foreground="#555555",
-        ).pack(fill="x", pady=(0, 10))
+        save_text = "另存新方案" if protected else "儲存並套用"
 
         actions = ttk.Frame(content)
         actions.pack(fill="x")

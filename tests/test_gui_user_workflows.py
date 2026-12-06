@@ -1238,7 +1238,7 @@ class GUIUserWorkflowTests(unittest.TestCase):
 
         for label, expected in (
             ("Cancel", "cancel"),
-            ("Yes (Save/Apply)", "save"),
+            ("Save/Apply", "save"),
             ("Revert", "revert"),
         ):
             with self.subTest(label=label):
@@ -1248,7 +1248,7 @@ class GUIUserWorkflowTests(unittest.TestCase):
                 )
                 self.assertEqual(choice, expected)
                 self.assertEqual(seen["title"], "Unsaved Settings")
-                self.assertEqual(seen["buttons"], ["Cancel", "Revert", "Yes (Save/Apply)"])
+                self.assertEqual(seen["buttons"], ["Cancel", "Revert", "Save/Apply"])
                 self.assertIn("Rumble · LF strength:", seen["texts"][0])
         # The prompt only answers; the caller decides what to do.
         self.assertTrue(self.gui.has_unsaved_changes())

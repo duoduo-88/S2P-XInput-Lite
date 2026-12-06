@@ -1608,13 +1608,7 @@ EN_TEXT = {
     "映射層資料夾已在外部變更，尚未套用。":
         "The mapping layer folder was changed outside S2P and is not applied yet.",
     "有欄位的數值無效或尚未輸入完成。": "A field has an invalid or unfinished value.",
-    "還原：放棄這些變更，回到上次儲存的設定":
-        "Revert: discard these changes and go back to the saved settings",
-    "是：儲存並套用目前方案": "Yes: save and apply the current profile",
-    "是：另存為新方案並套用": "Yes: save as a new profile and apply it",
-    "取消：不儲存也不套用，回到設定畫面": "Cancel: neither save nor apply, and keep editing",
-    "是（儲存並套用）": "Yes (Save/Apply)",
-    "是（另存新方案）": "Yes (Save New)",
+    "儲存並套用": "Save/Apply",
     "正在啟動": "Starting",
     "正在搜尋手把": "Searching for controller",
     "已連線": "Connected",
