@@ -23,6 +23,9 @@ from audio_haptics import (
     _channel_tilts,
     _empty_texture_state,
     _follow_tilt,
+    _newest_hop_share,
+    _onset_corrected_band_rms,
+    _onset_strength,
     _spectral_band_rms,
     _texture_offset,
     _texture_tilt,
@@ -587,6 +590,81 @@ class AudioHapticsBandTests(unittest.TestCase):
         while time.perf_counter() < deadline and not until(callbacks):
             time.sleep(0.005)
         return audio, capture, callbacks
+
+    def test_onset_needs_a_clear_jump_over_the_previous_hops(self):
+        self.assertEqual(_onset_strength(1.0, [1.0, 1.0, 1.0]), 0.0)
+        self.assertEqual(_onset_strength(2.5, [1.0, 1.0, 1.0]), 0.0)
+        self.assertEqual(_onset_strength(6.0, [1.0, 1.0, 1.0]), 1.0)
+        middle = _onset_strength(4.0, [1.0, 1.0, 1.0])
+        self.assertGreater(middle, 0.0)
+        self.assertLess(middle, 1.0)
+        # Sound out of silence is an onset; near-silence is not.
+        self.assertEqual(_onset_strength(0.01, []), 1.0)
+        self.assertEqual(_onset_strength(1e-7, []), 0.0)
+
+    def test_onset_correction_lifts_only_the_new_part(self):
+        share = _newest_hop_share(960, 240, 48000.0)
+        self.assertGreater(share, 0.25)
+        self.assertLess(share, 0.40)
+        cap = 1.0 / np.sqrt(share)
+        # Out of silence a band is lifted by the full under-read.
+        lifted = _onset_corrected_band_rms((0.5,), (0.0,), 1.0, share)
+        self.assertAlmostEqual(lifted[0], 0.5 * cap, places=6)
+        # A band that did not change, or no onset, is left alone.
+        self.assertEqual(
+            _onset_corrected_band_rms((0.5,), (0.5,), 1.0, share), (0.5,)
+        )
+        self.assertEqual(
+            _onset_corrected_band_rms((0.5,), (0.0,), 0.0, share), (0.5,)
+        )
+        # A falling band is never lowered, and half an onset lifts halfway.
+        self.assertEqual(
+            _onset_corrected_band_rms((0.3,), (0.6,), 1.0, share), (0.3,)
+        )
+        half = _onset_corrected_band_rms((0.5,), (0.0,), 0.5, share)
+        self.assertAlmostEqual(half[0], 0.5 + 0.5 * (0.5 * cap - 0.5))
+
+    def _first_levels(self, waveform, hops):
+        stream, chunks = self._chunked_stream(waveform, 1)
+        audio, capture, callbacks = self._run_stream(
+            stream, 1, lambda seen: len(seen) >= hops
+        )
+        audio._stop_event.set()
+        capture.join(1.0)
+        return [max(lf, hf) for lf, hf in callbacks[:hops]]
+
+    def test_new_sound_reaches_its_level_one_hop_sooner(self):
+        sample_rate = 48000
+        t = np.arange(sample_rate // 10) / sample_rate
+        waveform = np.concatenate((
+            np.zeros(sample_rate // 50),
+            0.4 * np.sin(2 * np.pi * 1000 * t),
+        )).astype(np.float32)
+        hops = len(waveform) // 240
+        corrected = self._first_levels(waveform, hops)
+        with patch("audio_haptics.ONSET_RATIO_START", 1e9), patch(
+            "audio_haptics.ONSET_RATIO_FULL", 2e9
+        ):
+            plain = self._first_levels(waveform, hops)
+        onset = next(i for i, level in enumerate(plain) if level > 0.0)
+        self.assertGreater(corrected[onset], plain[onset] * 1.2)
+        # Steady sound afterwards is unchanged, apart from the slow
+        # followers remembering a slightly stronger first hop.
+        for got, want in zip(corrected[onset + 6:], plain[onset + 6:]):
+            self.assertLessEqual(abs(got - want), 0.03 * max(want, 1e-3))
+
+    def test_steady_bass_is_not_lifted(self):
+        sample_rate = 48000
+        t = np.arange(sample_rate // 5) / sample_rate
+        waveform = (0.4 * np.sin(2 * np.pi * 40 * t)).astype(np.float32)
+        hops = len(waveform) // 240
+        corrected = self._first_levels(waveform, hops)
+        with patch("audio_haptics.ONSET_RATIO_START", 1e9), patch(
+            "audio_haptics.ONSET_RATIO_FULL", 2e9
+        ):
+            plain = self._first_levels(waveform, hops)
+        for got, want in zip(corrected[6:], plain[6:]):
+            self.assertLessEqual(abs(got - want), 0.03 * max(want, 1e-3))
 
     def test_loopback_stall_releases_rumble_instead_of_holding_it(self):
         sample_rate = 48000

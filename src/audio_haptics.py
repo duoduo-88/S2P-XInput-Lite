@@ -742,6 +742,69 @@ def _spectral_plan(sample_count, sample_rate):
     return window, denominator, tuple(band_bins)
 
 
+# Onset correction.  Even the asymmetric window gives the newest 5 ms hop
+# only about a third of its energy, so a sound that has just started reads
+# at 31-58% of its level (bass lowest) and a short hit reaches its peak
+# reading only after about 15 ms.  When the newest hop is clearly louder
+# than the hops just before it, the window reading is split into the old
+# sound and the new hop, and each band is lifted to the level the new hop
+# implies.  Hop energy over the mean of the previous hops: where the lift
+# starts and where it is full.  Steady bass swings far less than this
+# between hops, so it is left alone.
+ONSET_RATIO_START = 2.5
+ONSET_RATIO_FULL = 6.0
+ONSET_HISTORY_HOPS = 3
+# The next window still reads low, but it no longer holds only one hop of
+# the new sound; correcting it again overshoots (a 40 Hz tone read 152%).
+ONSET_COOLDOWN_HOPS = 2
+ONSET_MIN_ENERGY = 1e-6
+
+
+@lru_cache(maxsize=8)
+def _newest_hop_share(sample_count, hop_frames, sample_rate):
+    """Return the share of window energy that falls on the newest hop."""
+    window, _denominator, _bins = _spectral_plan(sample_count, sample_rate)
+    weights = np.asarray(window, dtype=np.float64) ** 2
+    total = float(np.sum(weights))
+    if total <= 0.0 or hop_frames <= 0:
+        return 1.0
+    return max(1e-3, min(1.0, float(np.sum(weights[-hop_frames:])) / total))
+
+
+def _onset_strength(hop_energy, history):
+    """Return 0..1: how clearly this hop starts a new, louder sound."""
+    if hop_energy <= ONSET_MIN_ENERGY:
+        return 0.0
+    before = sum(history) / len(history) if history else 0.0
+    ratio = hop_energy / max(before, 1e-8)
+    position = (ratio - ONSET_RATIO_START) / (
+        ONSET_RATIO_FULL - ONSET_RATIO_START
+    )
+    position = max(0.0, min(1.0, position))
+    return position * position * (3.0 - 2.0 * position)
+
+
+def _onset_corrected_band_rms(band_rms, previous_band_rms, onset, new_share):
+    """Lift each band toward the level the newest hop implies.
+
+    The window reading is old_level^2 * (1 - share) + new_level^2 * share,
+    with the previous reading standing in for the old level.  The lift is
+    capped at what a sound starting in the newest hop can be under-read by,
+    and never lowers a band.
+    """
+    if onset <= 0.0 or not 0.0 < new_share < 1.0:
+        return tuple(band_rms)
+    cap = 1.0 / math.sqrt(new_share)
+    corrected = []
+    for level, old in zip(band_rms, previous_band_rms):
+        level = max(0.0, float(level))
+        old = max(0.0, float(old))
+        new_energy = (level * level - old * old * (1.0 - new_share)) / new_share
+        estimate = min(math.sqrt(max(0.0, new_energy)), level * cap)
+        corrected.append(level + onset * max(0.0, estimate - level))
+    return tuple(corrected)
+
+
 class AudioHaptics:
     """Capture the default WASAPI loopback device on a background thread."""
 
@@ -1006,6 +1069,9 @@ class AudioHaptics:
         feature_state = _empty_feature_state()
         previous_band_levels = (0.0,) * len(AUDIO_BANDS_HZ)
         previous_feature_levels = (0.0,) * len(AUDIO_BANDS_HZ)
+        previous_band_rms = (0.0,) * len(AUDIO_BANDS_HZ)
+        onset_history = deque(maxlen=ONSET_HISTORY_HOPS)
+        onset_cooldown = 0
         if analysis_frames is None:
             analysis_frames = max(hop_frames, sample_rate // 50)
         analysis_frames = max(hop_frames, int(analysis_frames))
@@ -1029,6 +1095,9 @@ class AudioHaptics:
         voice_delay = deque()
 
         hop_seconds = hop_frames / sample_rate
+        new_hop_share = _newest_hop_share(
+            analysis_frames, hop_frames, float(sample_rate)
+        )
         silent_audio = np.zeros(
             (analysis_frames, max(1, int(channels))), dtype=np.float32
         )
@@ -1110,6 +1179,9 @@ class AudioHaptics:
                 feature_state = _empty_feature_state()
                 previous_band_levels = (0.0,) * len(AUDIO_BANDS_HZ)
                 previous_feature_levels = (0.0,) * len(AUDIO_BANDS_HZ)
+                previous_band_rms = (0.0,) * len(AUDIO_BANDS_HZ)
+                onset_history.clear()
+                onset_cooldown = 0
                 output_idle = True
                 continue
             mono = _downmix(samples)
@@ -1124,7 +1196,25 @@ class AudioHaptics:
                 voice_audio[:-frame_count] = voice_audio[frame_count:]
                 voice_audio[-frame_count:] = mono
             band_rms = _spectral_band_rms(rolling_audio, sample_rate)
-            hop_rms = math.sqrt(float(np.mean(mono * mono)))
+            hop_energy = float(np.mean(mono * mono))
+            hop_rms = math.sqrt(hop_energy)
+            # Only a regular hop has a known share of the window; a longer
+            # synthetic block replaces most of it.
+            onset = (
+                _onset_strength(hop_energy, onset_history)
+                if frame_count == hop_frames else 0.0
+            )
+            if onset_cooldown > 0:
+                onset = 0.0
+                onset_cooldown -= 1
+            elif onset > 0.0:
+                onset_cooldown = ONSET_COOLDOWN_HOPS
+            onset_history.append(hop_energy)
+            raw_band_rms = band_rms
+            band_rms = _onset_corrected_band_rms(
+                band_rms, previous_band_rms, onset, new_hop_share
+            )
+            previous_band_rms = raw_band_rms
             hop_peak = float(np.max(np.abs(mono)))
             feature_energies = tuple(
                 self._feature_energy_from_rms(rms, gain)
