@@ -1203,6 +1203,48 @@ class GUIUserWorkflowTests(unittest.TestCase):
             request.assert_not_called()
         self.pump()
 
+    def test_output_source_never_moves_the_tabs_or_status_rows(self):
+        # MIX used to add its ratio row, which made the Advanced Rumble tab
+        # the tallest one: the notebook grew, the status rows moved down and
+        # the content outgrew the window until a later layout added a
+        # scrollbar. The row now stays in place, greyed out unless MIX.
+        self.gui._check_focus_save_prompt = Mock()
+        self.root.deiconify()
+        self.root.update()
+        notebook = self.gui.audio_haptics_response_frame.master.master
+        notebook.select(self.gui.audio_haptics_response_frame.master)
+        status = self.gui.controller_status_label.master
+        mix_scale = self.gui.audio_mix_ratio_widgets[1]
+
+        layout = {}
+        for language in ("en", "zh"):
+            if self.gui.language != language:
+                self.gui.toggle_language()
+            for mode in ("GAME", "AUDIO", "MIX"):
+                self.gui.audio_haptics_mode_var.set(mode)
+                self.root.update()
+                layout[language, mode] = (
+                    self.gui.main_frame.winfo_reqheight(),
+                    notebook.winfo_height(),
+                    status.winfo_y(),
+                )
+                self.assertTrue(mix_scale.winfo_ismapped(), mode)
+                self.assertEqual(mix_scale.instate(["disabled"]), mode != "MIX", mode)
+            self.assertEqual(len({layout[language, mode] for mode in ("GAME", "AUDIO", "MIX")}), 1, layout)
+            # No tab is taller than the one that already sets the height.
+            other_tabs = [
+                notebook.nametowidget(tab).winfo_reqheight()
+                for tab in notebook.tabs()
+                if notebook.nametowidget(tab) is not self.gui.audio_haptics_response_frame.master
+            ]
+            self.assertLessEqual(
+                self.gui.audio_haptics_response_frame.master.winfo_reqheight(), max(other_tabs)
+            )
+        # The status rows sit at the bottom of the right column.
+        right = self.gui.right_frame
+        self.assertEqual(status.winfo_y() + status.winfo_height(), right.winfo_height())
+        self.pump()
+
     def test_unsaved_changes_are_listed_and_reverted(self):
         self.gui.lf_strength_var.set("0.44")
         self.gui.button_vars["A"].set("KEYBOARD:CTRL+A")

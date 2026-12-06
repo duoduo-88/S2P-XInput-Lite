@@ -17,7 +17,7 @@ def build_status_and_footer(gui, right_frame):
     status_frame.grid(
         row=1,
         column=0,
-        sticky="w",
+        sticky="sw",
         pady=(3, 0)
     )
 

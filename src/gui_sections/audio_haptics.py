@@ -13,6 +13,11 @@ AUDIO_SLIDER_LENGTH = 190
 ROUTING_LABEL_CHARS = {"zh": 10, "en": 12}
 # The Chinese names fit the base width; "Motor Emulation" needs 14.
 FINAL_LABEL_CHARS = {"zh": 7, "en": 14}
+# Tight rows keep this tab, with the MIX row always shown, no taller than
+# the tallest other tab, so the notebook and the status rows below it never
+# move when the output source changes.
+ROW_PADY = 1
+GROUP_PADDING = (10, 5)
 
 AUDIO_ATTACK_VALUES = (
     1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 35, 50, 75, 100,
@@ -38,7 +43,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
     audio_haptics_frame.columnconfigure(0, weight=1)
 
     mode_frame = ttk.LabelFrame(
-        audio_haptics_frame, text="輸出來源", padding=(10, 7)
+        audio_haptics_frame, text="輸出來源", padding=GROUP_PADDING
     )
     mode_frame.grid(row=0, column=0, sticky="ew", pady=(0, 6))
     mode_frame.columnconfigure(0, weight=1)
@@ -71,7 +76,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
         label_widget = ttk.Label(
             parent, text=label_text, width=AUDIO_LABEL_CHARS, anchor="e"
         )
-        label_widget.grid(row=row_index, column=0, sticky="e", pady=2)
+        label_widget.grid(row=row_index, column=0, sticky="e", pady=ROW_PADY)
 
         allowed_values = tuple(allowed_values or ())
 
@@ -123,12 +128,12 @@ def build_audio_haptics_section(gui, mapping_notebook):
         # stores the real millisecond value.  Keep the real setting attached so
         # the shared right-click reset menu can resolve it correctly.
         scale._s2p_parameter_variable = variable
-        scale.grid(row=row_index, column=1, padx=(8, 8), pady=2)
+        scale.grid(row=row_index, column=1, padx=(8, 8), pady=ROW_PADY)
         value_label = ttk.Label(
             parent, width=6, anchor="w",
             text=format(float(variable.get()), number_format),
         )
-        value_label.grid(row=row_index, column=2, sticky="w", pady=2)
+        value_label.grid(row=row_index, column=2, sticky="w", pady=ROW_PADY)
 
         def update_value_label(*_args):
             try:
@@ -157,7 +162,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
         help_widget = None
         if show_help:
             help_widget = gui.create_help(parent, help_text)
-            help_widget.grid(row=row_index, column=3, sticky="w", pady=2)
+            help_widget.grid(row=row_index, column=3, sticky="w", pady=ROW_PADY)
         gui.bind_slider_value_editor(
             value_label,
             variable,
@@ -175,7 +180,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
         return widgets
 
     response_frame = ttk.LabelFrame(
-        audio_haptics_frame, text="音訊反應", padding=(10, 6)
+        audio_haptics_frame, text="音訊反應", padding=GROUP_PADDING
     )
     gui.audio_haptics_response_frame = response_frame
     response_frame.grid(row=1, column=0, sticky="ew", pady=(0, 6))
@@ -234,7 +239,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
             gui.audio_mix_ratio_widgets = row_widgets
 
     eq_frame = ttk.LabelFrame(
-        audio_haptics_frame, text="六頻段調整", padding=(10, 6)
+        audio_haptics_frame, text="六頻段調整", padding=GROUP_PADDING
     )
     gui.audio_haptics_eq_frame = eq_frame
     eq_frame.grid(row=2, column=0, sticky="ew", pady=(0, 6))
@@ -446,7 +451,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
     draw_audio_eq()
 
     final_frame = ttk.LabelFrame(
-        audio_haptics_frame, text="最終輸出", padding=(10, 6)
+        audio_haptics_frame, text="最終輸出", padding=GROUP_PADDING
     )
     final_frame.grid(row=3, column=0, sticky="ew", pady=(0, 6))
     final_frame.columnconfigure(0, weight=1)
@@ -566,12 +571,19 @@ def build_audio_haptics_section(gui, mapping_notebook):
                     )
                 except tk.TclError:
                     pass
-        visible = mode == "MIX"
+        # The MIX row stays in place in every mode, greyed out unless MIX is
+        # chosen, so the rows below it and the tab height never move.
+        mix_enabled = mode == "MIX"
         for widget in gui.audio_mix_ratio_widgets:
-            if visible:
-                widget.grid()
-            else:
-                widget.grid_remove()
+            try:
+                widget.state(["!disabled"] if mix_enabled else ["disabled"])
+            except (AttributeError, tk.TclError):
+                try:
+                    widget.configure(
+                        state="normal" if mix_enabled else "disabled"
+                    )
+                except tk.TclError:
+                    pass
         draw_audio_eq()
 
     # Profile reload calls this once after all saved values are restored.
