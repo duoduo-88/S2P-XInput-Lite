@@ -1591,6 +1591,30 @@ EN_TEXT = {
     "Pin 失敗": "Pin Failed",
     "尚未儲存": "Unsaved Changes",
     "尚未儲存設定": "Unsaved Settings",
+    "目前方案有尚未儲存的變更。": "The current profile has unsaved changes.",
+    "目前使用唯讀的系統預設，有尚未儲存的變更。":
+        "The read-only System Default has unsaved changes.",
+    "目前方案有尚未儲存的變更，切換方案前要怎麼處理？":
+        "The current profile has unsaved changes. What should happen to them before switching profiles?",
+    "系統預設有尚未儲存的調整，切換方案前要怎麼處理？":
+        "The System Default has unsaved changes. What should happen to them before switching profiles?",
+    "目前方案有尚未儲存的變更，關閉前要怎麼處理？":
+        "The current profile has unsaved changes. What should happen to them before closing?",
+    "目前方案有尚未儲存的變更，重新啟動連接程式前要怎麼處理？":
+        "The current profile has unsaved changes. What should happen to them before restarting the connection?",
+    "變更內容：": "Changes:",
+    "無法列出變更內容。": "The changes could not be listed.",
+    "映射層檔案有錯誤，修正後才能儲存。": "A mapping layer file has an error. Fix it before saving.",
+    "映射層資料夾已在外部變更，尚未套用。":
+        "The mapping layer folder was changed outside S2P and is not applied yet.",
+    "有欄位的數值無效或尚未輸入完成。": "A field has an invalid or unfinished value.",
+    "還原：放棄這些變更，回到上次儲存的設定":
+        "Revert: discard these changes and go back to the saved settings",
+    "是：儲存並套用目前方案": "Yes: save and apply the current profile",
+    "是：另存為新方案並套用": "Yes: save as a new profile and apply it",
+    "取消：不儲存也不套用，回到設定畫面": "Cancel: neither save nor apply, and keep editing",
+    "是（儲存並套用）": "Yes (Save/Apply)",
+    "是（另存新方案）": "Yes (Save New)",
     "正在啟動": "Starting",
     "正在搜尋手把": "Searching for controller",
     "已連線": "Connected",
@@ -2239,6 +2263,7 @@ PHRASES = (
 # context. The text before "|" is the Chinese shown in the UI.
 CONTEXT_TEXT = {
     "關閉|off": "Off",
+    "還原|unsaved": "Revert",
 }
 
 

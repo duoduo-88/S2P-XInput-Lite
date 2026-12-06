@@ -22,6 +22,9 @@ import mapping_layers
 import console_i18n
 from direction_deadzones import CUSTOM_DEADZONE_KEY
 
+# Saved before setUp patches the class, for the tests that open the real prompt.
+REAL_PROMPT_UNSAVED_CHANGES = config_gui.ConfigGUI.prompt_unsaved_changes
+
 
 class GUIUserWorkflowTests(unittest.TestCase):
     def setUp(self):
@@ -72,6 +75,7 @@ class GUIUserWorkflowTests(unittest.TestCase):
             patch.object(config_gui.messagebox, "showerror", side_effect=lambda *args, **kwargs: self.errors.append(args)),
             patch.object(config_gui.messagebox, "askyesnocancel", side_effect=AssertionError("Unexpected confirmation dialog")),
             patch.object(config_gui.messagebox, "askyesno", side_effect=AssertionError("Unexpected confirmation dialog")),
+            patch.object(config_gui.ConfigGUI, "prompt_unsaved_changes", side_effect=AssertionError("Unexpected unsaved-changes prompt")),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -770,20 +774,20 @@ class GUIUserWorkflowTests(unittest.TestCase):
     def test_profile_transition_cancel_discard_save_and_protected_default(self):
         self.gui.lf_strength_var.set("0.43")
         before = self.config_path.read_bytes()
-        with patch.object(config_gui.messagebox, "askyesnocancel", return_value=None):
+        with patch.object(self.gui, "prompt_unsaved_changes", return_value="cancel"):
             self.gui.apply_selected_profile("Action")
         self.pump()
         self.assertEqual(self.gui.active_profile, "General")
         self.assertEqual(self.config_path.read_bytes(), before)
         self.assertEqual(float(self.gui.lf_strength_var.get()), 0.43)
         self.assertTrue(self.gui.has_unsaved_changes())
-        with patch.object(config_gui.messagebox, "askyesnocancel", return_value=False):
+        with patch.object(self.gui, "prompt_unsaved_changes", return_value="revert"):
             self.gui.apply_selected_profile("Action")
         self.assertEqual(self.gui.active_profile, "Action")
         self.assertFalse(self.gui.has_unsaved_changes())
         self.gui.apply_selected_profile("General")
         self.gui.lf_strength_var.set("0.43")
-        with patch.object(config_gui.messagebox, "askyesnocancel", return_value=True):
+        with patch.object(self.gui, "prompt_unsaved_changes", return_value="save"):
             self.gui.apply_selected_profile("Action")
         self.gui.apply_selected_profile("General")
         self.assertEqual(float(self.gui.lf_strength_var.get()), 0.43)
@@ -791,7 +795,7 @@ class GUIUserWorkflowTests(unittest.TestCase):
         original = (self.profiles / "System Default.ini").read_bytes()
         self.gui.lf_strength_var.set("0.38")
         with (
-            patch.object(config_gui.messagebox, "askyesnocancel", return_value=True),
+            patch.object(self.gui, "prompt_unsaved_changes", return_value="save"),
             patch.object(config_gui.simpledialog, "askstring", return_value="Custom Default"),
         ):
             self.gui.apply_selected_profile("Action")
@@ -1177,9 +1181,121 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertEqual(widths["en"], widths["zh"])
         self.pump()
 
+    def test_unsaved_changes_are_listed_and_reverted(self):
+        self.gui.lf_strength_var.set("0.44")
+        self.gui.button_vars["A"].set("KEYBOARD:CTRL+A")
+        self.assertTrue(self.gui.has_unsaved_changes())
+
+        lines = self.gui.describe_unsaved_changes()
+
+        self.assertTrue(any(
+            line.startswith("Rumble · LF strength:") and line.endswith("→ 0.44")
+            for line in lines
+        ), lines)
+        self.assertTrue(any(line.startswith("Button mapping · A:") for line in lines), lines)
+        for line in lines:
+            self.assertNotRegex(line, r"[一-鿿]")
+
+        self.gui.revert_unsaved_changes()
+        self.pump()
+        self.assertFalse(self.gui.has_unsaved_changes())
+        self.assertEqual(self.gui.describe_unsaved_changes(), [])
+        self.assertNotEqual(float(self.gui.lf_strength_var.get()), 0.44)
+
+    def test_unsaved_changes_prompt_lists_changes_and_returns_each_choice(self):
+        # Showing the window must not also start the leave-window prompt.
+        self.gui._check_focus_save_prompt = Mock()
+        self.root.deiconify()
+        self.gui.lf_strength_var.set("0.44")
+        seen = {}
+
+        def descendants(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from descendants(child)
+
+        def press(label):
+            def find_and_press():
+                for window in self.root.winfo_children():
+                    if not isinstance(window, tk.Toplevel):
+                        continue
+                    widgets = list(descendants(window))
+                    texts = [
+                        widget.get("1.0", "end").strip()
+                        for widget in widgets
+                        if isinstance(widget, tk.Text)
+                    ]
+                    buttons = {
+                        str(widget.cget("text")): widget
+                        for widget in widgets
+                        if isinstance(widget, ttk.Button)
+                    }
+                    seen.update(title=window.title(), texts=texts, buttons=sorted(buttons))
+                    buttons[label].invoke()
+                    return
+                self.root.after(20, find_and_press)
+            self.root.after(20, find_and_press)
+
+        for label, expected in (
+            ("Cancel", "cancel"),
+            ("Yes (Save/Apply)", "save"),
+            ("Revert", "revert"),
+        ):
+            with self.subTest(label=label):
+                press(label)
+                choice = REAL_PROMPT_UNSAVED_CHANGES(
+                    self.gui, "目前方案有尚未儲存的變更。"
+                )
+                self.assertEqual(choice, expected)
+                self.assertEqual(seen["title"], "Unsaved Settings")
+                self.assertEqual(seen["buttons"], ["Cancel", "Revert", "Yes (Save/Apply)"])
+                self.assertIn("Rumble · LF strength:", seen["texts"][0])
+        # The prompt only answers; the caller decides what to do.
+        self.assertTrue(self.gui.has_unsaved_changes())
+        self.pump()
+
+    def test_close_and_restart_follow_the_unsaved_prompt_choice(self):
+        self.gui.lf_strength_var.set("0.44")
+        saved_strength = config_utils.read_profile("General", self.profiles).get("rumble", "lf_strength")
+        with (
+            patch.object(self.gui, "prompt_unsaved_changes", return_value="revert"),
+            patch.object(self.gui, "refresh_vigembus_status", return_value=False),
+            patch.object(self.gui, "prompt_vigembus_install", return_value=False),
+        ):
+            self.gui.restart_main()
+        self.assertFalse(self.gui.has_unsaved_changes())
+        self.assertEqual(
+            config_utils.read_profile("General", self.profiles).get("rumble", "lf_strength"),
+            saved_strength,
+        )
+
+        self.gui.lf_strength_var.set("0.45")
+        with (
+            patch.object(self.gui, "prompt_unsaved_changes", return_value="save"),
+            patch.object(self.gui, "_close_mode_warning_is_suppressed", return_value=False),
+            patch.object(self.gui, "_prompt_close_mode_warning", return_value=(False, False)),
+        ):
+            self.gui.on_close()
+        self.assertTrue(self.root.winfo_exists())
+        self.assertEqual(
+            config_utils.read_profile("General", self.profiles).getfloat("rumble", "lf_strength"),
+            0.45,
+        )
+
+        self.gui.lf_strength_var.set("0.46")
+        before = (self.profiles / "General.ini").read_bytes()
+        with (
+            patch.object(self.gui, "prompt_unsaved_changes", return_value="revert"),
+            patch.object(self.gui, "_close_mode_warning_is_suppressed", return_value=True),
+        ):
+            self.gui.on_close()
+        self.assertFalse(self.root.tk.call("info", "commands", str(self.root)))
+        self.assertEqual((self.profiles / "General.ini").read_bytes(), before)
+        self.close_gui()
+
     def test_cancel_close_then_save_close_and_reopen(self):
         self.gui.lf_strength_var.set("0.44")
-        with patch.object(config_gui.messagebox, "askyesno", return_value=False):
+        with patch.object(self.gui, "prompt_unsaved_changes", return_value="cancel"):
             self.gui.on_close()
         self.assertTrue(self.root.winfo_exists())
         self.assertFalse(self.gui._close_in_progress)

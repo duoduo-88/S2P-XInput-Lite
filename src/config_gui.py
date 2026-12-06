@@ -156,6 +156,7 @@ from gui_settings import (
     collect_gui_settings,
     config_settings_bundle,
 )
+from unsaved_changes import describe_layer_changes, describe_settings_changes
 from gui_sections.direction_deadzone import DirectionDeadzonePreview
 from gui_sections.language_rows import apply_language_sized_rows
 from gui_sections.extensions import open_extensions_window as _open_extensions_window
@@ -2163,15 +2164,14 @@ class ConfigGUI:
         self._focus_save_prompt_open = True
         try:
             protected = is_protected_profile(self.active_profile)
-            prompt = (
-                "目前使用唯讀的系統預設。要將尚未儲存的變更另存為新方案並套用嗎？"
-                if protected else "目前方案有尚未儲存的變更。要儲存並套用目前方案嗎？"
+            choice = self.prompt_unsaved_changes(
+                "目前使用唯讀的系統預設，有尚未儲存的變更。"
+                if protected else "目前方案有尚未儲存的變更。"
             )
-            if messagebox.askyesno(self.tr("尚未儲存設定"), self.tr(prompt), default="no", parent=self.root):
-                if protected:
-                    self.save_profile_as()
-                else:
-                    self.save_current_profile(show_message=False)
+            if choice == "save":
+                self._save_after_unsaved_prompt()
+            elif choice == "revert":
+                self.revert_unsaved_changes()
         finally:
             self._focus_save_prompt_open = False
             self._arm_focus_save_prompt()
@@ -7462,36 +7462,20 @@ class ConfigGUI:
     def _confirm_profile_transition(self):
         if not self.has_unsaved_changes():
             return True
-        if is_protected_profile(self.active_profile):
-            choice = messagebox.askyesnocancel(
-                self.tr("系統預設不可修改"),
-                self.tr(
-                    "系統預設有尚未儲存的調整。\n\n"
-                    "是否另存為新方案？\n\n"
-                    "是：另存後繼續\n"
-                    "否：放棄調整並繼續\n"
-                    "取消：返回設定畫面"
-                ),
-            )
-            if choice is None:
-                return False
-            if choice:
-                return self.save_profile_as()
-            return True
-        choice = messagebox.askyesnocancel(
-            self.tr("尚未儲存設定"),
-            self.tr(
-                "目前方案有尚未儲存的變更。\n\n"
-                "是否先儲存至目前方案？\n\n"
-                "是：儲存後繼續\n"
-                "否：放棄變更並繼續\n"
-                "取消：返回設定畫面"
-            ),
+        choice = self.prompt_unsaved_changes(
+            "系統預設有尚未儲存的調整，切換方案前要怎麼處理？"
+            if is_protected_profile(self.active_profile)
+            else "目前方案有尚未儲存的變更，切換方案前要怎麼處理？"
         )
-        if choice is None:
+        if choice == "cancel":
             return False
-        if choice:
-            return self.save_current_profile(show_message=False)
+        if choice == "save":
+            return self._save_after_unsaved_prompt()
+        # Revert: the next profile replaces every setting, but the layer list
+        # is carried over, so drop unsaved layer edits before continuing.
+        self.mapping_layers = json.loads(
+            json.dumps(getattr(self, "_layer_disk_baseline", []))
+        )
         return True
 
     def on_profile_selected(self, event=None):
@@ -12087,6 +12071,192 @@ class ConfigGUI:
         saved_layers = getattr(self, "_layer_disk_baseline", [])
         return current_layers != saved_layers
 
+    def describe_unsaved_changes(self):
+        """Return one display line per difference from the saved profile."""
+        lines = []
+        if getattr(self, "_mapping_layer_load_error", None):
+            lines.append(self.tr("映射層檔案有錯誤，修正後才能儲存。"))
+        if getattr(self, "_external_layers_pending_apply", False):
+            lines.append(self.tr("映射層資料夾已在外部變更，尚未套用。"))
+
+        snapshot_errors = (
+            SettingValidationError,
+            ValueError,
+            TypeError,
+            configparser.Error,
+            tk.TclError,
+        )
+        try:
+            current = self._current_gui_settings_snapshot(strict=True)
+        except snapshot_errors:
+            lines.append(self.tr("有欄位的數值無效或尚未輸入完成。"))
+            try:
+                current = self._current_gui_settings_snapshot(strict=False)
+            except snapshot_errors:
+                current = None
+        if current is not None:
+            try:
+                saved = self._loaded_config_settings_snapshot()
+            except snapshot_errors:
+                saved = None
+            if saved is not None:
+                lines.extend(
+                    change.text()
+                    for change in describe_settings_changes(
+                        saved,
+                        current,
+                        language=self.language,
+                        value_label=self.stick_mode_label,
+                        target_label=self.mapping_target_label,
+                    )
+                )
+
+        lines.extend(
+            change.text()
+            for change in describe_layer_changes(
+                getattr(self, "_layer_disk_baseline", []),
+                json.loads(json.dumps(self.mapping_layers)),
+                language=self.language,
+            )
+        )
+        return lines
+
+    def revert_unsaved_changes(self):
+        """Put every setting and mapping layer back to the saved profile."""
+        pending_external_layers = getattr(
+            self, "_external_layers_pending_apply", False
+        )
+        self.mapping_layers = json.loads(
+            json.dumps(getattr(self, "_layer_disk_baseline", []))
+        )
+        self.reload_profile_variables()
+        # Layers reloaded from the folder are already the saved state on disk;
+        # the running connector still has to receive them on Save/Apply.
+        self._external_layers_pending_apply = pending_external_layers
+        self.request_adaptive_window_update()
+
+    def prompt_unsaved_changes(self, message, *, title="尚未儲存設定"):
+        """Show what changed and return "save", "revert" or "cancel".
+
+        Save stores and applies the current profile (System Default asks for a
+        new name instead), Revert discards the edits, and Cancel neither saves
+        nor applies anything.
+        """
+        protected = is_protected_profile(self.active_profile)
+        changes = self.describe_unsaved_changes()
+        window = tk.Toplevel(self.root)
+        window.withdraw()
+        window.title(self.tr(title))
+        window.resizable(False, False)
+        window.transient(self.root)
+        result = {"choice": "cancel"}
+
+        content = ttk.Frame(window, padding=(12, 12))
+        content.pack(fill="both", expand=True)
+        ttk.Label(
+            content,
+            text=self.tr(message),
+            justify="left",
+            wraplength=420,
+        ).pack(fill="x", pady=(0, 8))
+        ttk.Label(content, text=self.tr("變更內容：")).pack(anchor="w")
+
+        list_frame = ttk.Frame(content)
+        list_frame.pack(fill="both", expand=True, pady=(2, 8))
+        visible_lines = max(1, min(len(changes), 12))
+        change_text = tk.Text(
+            list_frame,
+            height=visible_lines,
+            width=58,
+            wrap="word",
+            font="TkDefaultFont",
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground="#A0A0A0",
+            background="#FFFFFF",
+            padx=6,
+            pady=4,
+            cursor="arrow",
+        )
+        change_text.insert(
+            "1.0",
+            "\n".join(f"• {line}" for line in changes)
+            if changes else self.tr("無法列出變更內容。"),
+        )
+        change_text.configure(state="disabled")
+        change_text.pack(side="left", fill="both", expand=True)
+        if len(changes) > visible_lines:
+            scrollbar = ttk.Scrollbar(
+                list_frame, orient="vertical", command=change_text.yview
+            )
+            change_text.configure(yscrollcommand=scrollbar.set)
+            scrollbar.pack(side="right", fill="y")
+
+        save_text = "是（另存新方案）" if protected else "是（儲存並套用）"
+        ttk.Label(
+            content,
+            text=self.tr(
+                "還原：放棄這些變更，回到上次儲存的設定"
+            ) + "\n" + self.tr(
+                "是：另存為新方案並套用" if protected else "是：儲存並套用目前方案"
+            ) + "\n" + self.tr(
+                "取消：不儲存也不套用，回到設定畫面"
+            ),
+            justify="left",
+            foreground="#555555",
+        ).pack(fill="x", pady=(0, 10))
+
+        actions = ttk.Frame(content)
+        actions.pack(fill="x")
+
+        def choose(choice):
+            result["choice"] = choice
+            window.destroy()
+
+        cancel_button = ttk.Button(
+            actions,
+            text=self.tr("取消"),
+            command=lambda: choose("cancel"),
+        )
+        cancel_button.pack(side="right")
+        save_button = ttk.Button(
+            actions,
+            text=self.tr(save_text),
+            command=lambda: choose("save"),
+        )
+        save_button.pack(side="right", padx=(0, 8))
+        revert_button = ttk.Button(
+            actions,
+            text=self.tr("還原|unsaved"),
+            command=lambda: choose("revert"),
+        )
+        revert_button.pack(side="right", padx=(0, 8))
+
+        def invoke_focused(_event=None):
+            focused = window.focus_get()
+            if focused in (cancel_button, save_button, revert_button):
+                focused.invoke()
+            return "break"
+
+        window.bind("<Return>", invoke_focused)
+        window.bind("<Escape>", lambda _event: choose("cancel"))
+        window.protocol("WM_DELETE_WINDOW", lambda: choose("cancel"))
+        window.update_idletasks()
+        self._center_child_window(window)
+        self._bring_child_to_front(window, cancel_button)
+        try:
+            self.root.wait_window(window)
+        except tk.TclError:
+            pass
+        return result["choice"]
+
+    def _save_after_unsaved_prompt(self):
+        """Run the save the unsaved-changes prompt's Save button stands for."""
+        if is_protected_profile(self.active_profile):
+            return self.save_profile_as()
+        return self.save_current_profile(show_message=False)
+
     def _confirm_saved_profile_before_esp32_action(self):
         """Ensure ESP32 actions never combine saved and unsaved UI state."""
         if not self.has_unsaved_changes():
@@ -12529,23 +12699,16 @@ class ConfigGUI:
 
         # 檢查是否有尚未儲存的設定變更
         if self.has_unsaved_changes():
-            choice = messagebox.askyesnocancel(
-                "尚未儲存設定",
-                "偵測到尚未儲存的設定變更。\n\n"
-                "是否先儲存設定，再重新啟動連接程式？\n\n"
-                "是：儲存後重新啟動\n"
-                "否：不儲存，直接重新啟動\n"
-                "取消：返回設定畫面"
+            choice = self.prompt_unsaved_changes(
+                "目前方案有尚未儲存的變更，重新啟動連接程式前要怎麼處理？"
             )
-
-            # 取消
-            if choice is None:
+            if choice == "cancel":
                 return
-
-            # 是：先儲存
-            if choice:
-                if not self.save_current_profile(show_message=False):
+            if choice == "save":
+                if not self._save_after_unsaved_prompt():
                     return
+            else:
+                self.revert_unsaved_changes()
 
 
         # 每次手動重新啟動前都重新檢查，並提供安裝入口。
@@ -12725,16 +12888,15 @@ class ConfigGUI:
 
         # 先檢查是否有尚未儲存的設定
         if self.has_unsaved_changes():
-            confirmed = messagebox.askyesno(
-                "尚未儲存",
-                "目前有尚未儲存的設定。\n\n"
-                "確定要放棄變更並關閉嗎？",
-                parent=self.root,
+            choice = self.prompt_unsaved_changes(
+                "目前方案有尚未儲存的變更，關閉前要怎麼處理？"
             )
-
-            if not confirmed:
+            if choice == "cancel" or (
+                choice == "save" and not self._save_after_unsaved_prompt()
+            ):
                 self._close_in_progress = False
                 return
+            # Revert: closing discards the edits without writing anything.
 
         # 關閉獨立的搖桿曲線放大視窗。
         suppress_warning = False
