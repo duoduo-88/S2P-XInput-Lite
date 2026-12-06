@@ -879,7 +879,9 @@ feedback while reducing the chance of noise.
 - **Mix**: blends game and audio rumble with soft saturation instead of adding
   them directly, to avoid clipping. Up to a **Mix** value of 0.50, game rumble
   keeps its full strength and audio is added in proportion; above 0.50, game
-  rumble fades out until 1.00 leaves audio only.
+  rumble fades out until 1.00 leaves audio only. While game rumble is strong,
+  audio adds up to half as much, so an explosion the game already rumbles for
+  is not felt twice.
 
 Under **Final Output**, **Tail** and **Decay ms** control the rumble's tail
 and fade. **Motor Emulation** emulates classic Xbox motors: stronger game

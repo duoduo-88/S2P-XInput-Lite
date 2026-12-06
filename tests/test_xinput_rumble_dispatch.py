@@ -14,6 +14,7 @@ from xinput_controller import (
     FREQUENCY_CEILING,
     XInputController,
     _advance_rotor,
+    _mix_audio_duck,
     _separate_channels,
     _blend_frequency,
     _followed_frequency,
@@ -85,6 +86,21 @@ class XInputRumbleDispatchTests(unittest.TestCase):
         self.assertMix(0.0, (0, 0), (500, 500), (0, 0))
         self.assertMix(0.2, (0, 0), (500, 500), (100, 100))
         self.assertMix(1.0, (0, 0), (500, 500), (500, 500))
+
+    def test_mix_ducks_audio_while_game_rumble_is_strong(self):
+        self.assertEqual(_mix_audio_duck(0.0), 1.0)
+        self.assertEqual(_mix_audio_duck(0.25), 1.0)
+        self.assertEqual(_mix_audio_duck(0.75), 0.5)
+        self.assertEqual(_mix_audio_duck(1.0), 0.5)
+        ducks = [_mix_audio_duck(level / 20) for level in range(21)]
+        self.assertEqual(ducks, sorted(ducks, reverse=True))
+        # Audio alone, or under light game rumble, keeps its full share.
+        self.assertMix(0.5, (0, 0), (500, 500), (250, 250))
+        self.assertMix(0.5, (200, 200), (500, 500), (400, 400))
+        # Under strong game rumble audio adds half as much: 825, not 850.
+        self.assertMix(0.5, (800, 800), (500, 500), (825, 825))
+        # Audio-only Mix has no game part to duck under.
+        self.assertMix(1.0, (800, 800), (500, 500), (500, 500))
 
     def test_followed_frequency_moves_by_octaves_within_hard_limits(self):
         self.assertEqual(_followed_frequency(215, 1.0, 0.0, 0.25), 215)
@@ -317,6 +333,23 @@ class XInputRumbleDispatchTests(unittest.TestCase):
         self._game_callback(controller, 128, 128)
         lf_half = round(215 * 2 ** (0.25 * (2 * 128 / 255 - 1)))
         self.assertEqual(queued[-1][2][0], lf_half)
+
+    def test_cross_compensation_saturates_softly(self):
+        controller, queued = self._audio_controller("GAME", 0.0)
+        controller.motor_emulation = 0.0
+        controller.lf_strength = controller.hf_strength = 0.6
+        controller.lf_to_hf_compensation = 0.5
+        controller.hf_to_lf_compensation = 0.5
+        # Own 600 plus cross 500 used to add to 1100 and clip at 1000.
+        self._game_callback(controller, 255, 255)
+        self.assertEqual(controller._game_rumble, (800, 800))
+        # With one input only, nothing is added to that channel; HF still
+        # gets its cross share from the unscaled LF (1000 * 0.5).
+        self._game_callback(controller, 255, 0)
+        self.assertEqual(controller._game_rumble, (600, 500))
+        controller.audio_haptics_mode = "AUDIO"
+        controller.set_audio_rumble(1.0, 1.0)
+        self.assertEqual(queued[-1][:2], (800, 800))
 
     def test_rotor_spins_up_fast_and_coasts_down_slowly(self):
         up = _advance_rotor(0.0, 1.0, 0.025, 0.050, 0.160)

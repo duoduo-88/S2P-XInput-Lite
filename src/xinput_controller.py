@@ -138,6 +138,24 @@ def _soft_mix(first, second, maximum):
     return int(maximum * (1.0 - (1.0 - first) * (1.0 - second)))
 
 
+# Mix ducking: game rumble and the game's own sound usually come from the
+# same event, so adding both makes one explosion rumble twice and turns
+# strong moments into one undifferentiated block.  While game rumble is
+# strong, audio's share is lowered; audio still adds what the game does not
+# rumble for.  Game level (strongest channel / max amplitude) where ducking
+# starts and where it is full, and how much of audio's share it removes.
+MIX_DUCK_GAME_LEVELS = (0.25, 0.75)
+MIX_DUCK_DEPTH = 0.5
+
+
+def _mix_audio_duck(game_level):
+    """Return the 0..1 factor for audio's Mix share under game rumble."""
+    start, full = MIX_DUCK_GAME_LEVELS
+    position = max(0.0, min(1.0, (float(game_level) - start) / (full - start)))
+    position = position * position * (3.0 - 2.0 * position)
+    return 1.0 - MIX_DUCK_DEPTH * position
+
+
 # Hard frequency limits, checked on the controller: below 190 Hz rumble
 # suddenly weakens and turns grainy, and above 350 Hz it feels odd and
 # becomes audible, even for a brief hit.  They are fixed on purpose and
@@ -1462,10 +1480,17 @@ class XInputController:
         hf_input = max(0.0, min(1.0, hf_level))
         raw_lf_amp = int(self.max_amplitude * (lf_input ** self.lf_curve))
         raw_hf_amp = int(self.max_amplitude * (hf_input ** self.hf_curve))
-        lf_amp = int(raw_lf_amp * self.lf_strength)
-        lf_amp += int(raw_hf_amp * self.hf_to_lf_compensation)
-        hf_amp = int(raw_hf_amp * self.hf_strength)
-        hf_amp += int(raw_lf_amp * self.lf_to_hf_compensation)
+        # Cross compensation saturates softly, like the game path.
+        lf_amp = _soft_mix(
+            int(raw_lf_amp * self.lf_strength),
+            int(raw_hf_amp * self.hf_to_lf_compensation),
+            self.max_amplitude,
+        )
+        hf_amp = _soft_mix(
+            int(raw_hf_amp * self.hf_strength),
+            int(raw_lf_amp * self.lf_to_hf_compensation),
+            self.max_amplitude,
+        )
         lf_amp = int(lf_amp * _frequency_compensation(
             frequencies[0], self.lf_frequency
         ))
@@ -1512,8 +1537,12 @@ class XInputController:
             # feedback even at small ratios (0.20 left only 80%).
             ratio = max(0.0, min(1.0, float(self.audio_haptics_mix_ratio)))
             game_weight = min(1.0, 2.0 * (1.0 - ratio))
-            audio_weight = ratio
             game_part = (int(game_lf * game_weight), int(game_hf * game_weight))
+            game_level = (
+                max(game_part) / float(self.max_amplitude)
+                if self.max_amplitude > 0 else 0.0
+            )
+            audio_weight = ratio * _mix_audio_duck(game_level)
             audio_part = (
                 int(audio_lf * audio_weight), int(audio_hf * audio_weight)
             )
@@ -1901,33 +1930,17 @@ class XInputController:
             * self.hf_strength
         )
 
-        # LF → HF 補償使用強度調整前的 LF 振幅
-        hf_amp += int(
-            raw_lf_amp
-            * self.lf_to_hf_compensation
+        # 交叉補償以柔和飽和疊加：兩個通道都強時不會硬性削頂，
+        # 強震動之間的差異得以保留。只有一邊有值時結果不變。
+        lf_amp = _soft_mix(
+            lf_amp,
+            int(raw_hf_amp * self.hf_to_lf_compensation),
+            self.max_amplitude,
         )
-
-        # HF → LF 補償使用強度調整前的 HF 振幅
-        lf_amp += int(
-            raw_hf_amp
-            * self.hf_to_lf_compensation
-        )
-
-        # 最終限制
-        lf_amp = max(
-            0,
-            min(
-                self.max_amplitude,
-                lf_amp
-            )
-        )
-
-        hf_amp = max(
-            0,
-            min(
-                self.max_amplitude,
-                hf_amp
-            )
+        hf_amp = _soft_mix(
+            hf_amp,
+            int(raw_lf_amp * self.lf_to_hf_compensation),
+            self.max_amplitude,
         )
 
         emulation = getattr(self, "motor_emulation", 0.0)
