@@ -639,6 +639,23 @@ VOICE_ENERGY_SECONDS = 0.200
 # High bands keep most of their level: sibilance is quiet in rumble, and
 # gunshots and debris live there.
 VOICE_BAND_WEIGHTS = (1.00, 1.00, 1.00, 0.90, 0.85, 0.60)
+# Only the centre of the stereo image is cut.  Lead vocals and dialogue are
+# mixed identically into both channels, while guitars, keys and most effects
+# are panned or spread.  Cutting whole bands also took the instruments under
+# a singer with it, and the bass with the Low band (a third of LF in a song).
+# Per FFT bin, spread = |L - R| / (|L| + |R|): at or below the first value
+# the bin counts as centre and is cut in full, at or above the second it is
+# kept in full.  A source panned 80/60 reads about 0.14.  A mono endpoint
+# has no spread, so everything in the voice's range is cut as before.  Bins
+# below the voice band (VOICE_FOCUS_HZ) are never cut: the kick and the bass
+# line live there, not the voice.
+VOICE_CENTRE_SPREAD = (0.10, 0.40)
+# The Low band's top (80-120 Hz) holds a low voice's fundamental, but in a
+# song it holds the bass guitar's notes too, also mixed to the centre.  It
+# is cut only while the sound above it is close to mono (side power below
+# this share of the middle's): mono video still loses a deep voice's hum,
+# while a stereo mix keeps its bass line.
+VOICE_LOW_MONO_SIDE_SHARE = 0.05
 # A sound louder than this multiple of the tracked voice level keeps the
 # excess, so impacts under dialogue still come through.  Speech level varies
 # from syllable to syllable; the margin keeps a stressed syllable from
@@ -756,19 +773,111 @@ def _follow_voice_profile(profile, levels, voiced, block_seconds):
     return tuple(result)
 
 
-def _suppress_voice(levels, gains, profile):
+def _suppress_voice(levels, gains, profile, free_levels=None):
     """Cut voice while keeping whatever rises above the speaker's level.
 
-    A punch or explosion under dialogue is louder than the voice, so the
-    part above ``VOICE_HEADROOM`` times the tracked voice level passes even
-    while the voice cut is active.
+    ``free_levels`` are the same bands without the centre of the stereo
+    image (see ``_voice_free_ratios``); only the difference between the two
+    is cut.  Without them the whole level is cut.  A punch or explosion under
+    dialogue is louder than the voice, so the part above ``VOICE_HEADROOM``
+    times the tracked voice level passes even while the voice cut is active.
     """
+    if free_levels is None:
+        free_levels = (0.0,) * len(levels)
     return tuple(
-        max(0.0, level * gain, level - VOICE_HEADROOM * voice * weight)
-        for level, gain, voice, weight in zip(
-            levels, gains, profile, VOICE_BAND_WEIGHTS
+        max(
+            0.0,
+            min(free, level) + (level - min(free, level)) * gain,
+            level - VOICE_HEADROOM * voice * weight,
+        )
+        for level, gain, voice, weight, free in zip(
+            levels, gains, profile, VOICE_BAND_WEIGHTS, free_levels
         )
     )
+
+
+def _stereo_pair(samples):
+    """Return ``(frames, 2)`` left/right for any channel layout.
+
+    Mono is copied to both sides.  On 5.1/7.1 the centre and LFE channels go
+    to both sides and the surrounds to their side, so dialogue on the centre
+    channel reads as centre.
+    """
+    data = np.asarray(samples, dtype=np.float32)
+    if data.ndim == 1:
+        data = data[:, None]
+    channel_count = int(data.shape[1])
+    if channel_count == 1:
+        return np.repeat(data, 2, axis=1)
+    if channel_count == 2:
+        return data
+    left = data[:, 0].copy()
+    right = data[:, 1].copy()
+    shared = np.sum(data[:, 2:min(4, channel_count)], axis=1) * 0.7
+    left += shared
+    right += shared
+    for index in range(4, channel_count):
+        if index % 2 == 0:
+            left += data[:, index]
+        else:
+            right += data[:, index]
+    return np.stack((left, right), axis=1)
+
+
+def _voice_free_ratios(stereo, sample_rate, low_samples=None):
+    """Per band, the RMS share left after cutting the stereo centre.
+
+    ``stereo`` is the ``(frames, 2)`` analysis window; ``low_samples`` is the
+    hearing-weighted mono copy the Low band is read from.  Returns 0..1 RMS
+    multipliers, 1.0 for a silent band.
+    """
+    data = np.asarray(stereo, dtype=np.float32)
+    sample_count = int(data.shape[0])
+    if sample_count < 8 or sample_rate <= 0:
+        return (1.0,) * len(AUDIO_BANDS_HZ)
+    window, _denominator, band_bins = _spectral_plan(
+        sample_count, float(sample_rate)
+    )
+    left = np.fft.rfft(data[:, 0] * window)
+    right = np.fft.rfft(data[:, 1] * window)
+    middle = 0.5 * (left + right)
+    power = middle.real * middle.real + middle.imag * middle.imag
+    difference = 0.5 * (left - right)
+    spread = np.abs(left - right) / np.maximum(
+        np.abs(left) + np.abs(right), 1e-12
+    )
+    centre, side = VOICE_CENTRE_SPREAD
+    keep = np.clip((spread - centre) / (side - centre), 0.0, 1.0)
+    below_voice = int(math.ceil(
+        VOICE_FOCUS_HZ[0] * sample_count / float(sample_rate)
+    ))
+    keep[:below_voice] = 1.0
+    low_start, low_stop = band_bins[0]
+    above_low = slice(low_stop, None)
+    middle_above = float(np.sum(power[above_low]))
+    side_above = float(np.sum(
+        difference.real[above_low] ** 2 + difference.imag[above_low] ** 2
+    ))
+    width = (
+        _clamp01(side_above / (VOICE_LOW_MONO_SIDE_SHARE * middle_above))
+        if middle_above > 1e-20 else 0.0
+    )
+    keep[low_start:low_stop] = np.maximum(keep[low_start:low_stop], width)
+    if low_samples is not None and len(low_samples) == sample_count:
+        low = np.fft.rfft(np.asarray(low_samples, dtype=np.float32) * window)
+        low_power = low.real * low.real + low.imag * low.imag
+    else:
+        low_power = power
+    ratios = []
+    for index, (start, stop) in enumerate(band_bins):
+        source = low_power if index == 0 else power
+        total = float(np.sum(source[start:stop]))
+        if total <= 1e-20:
+            ratios.append(1.0)
+            continue
+        kept = float(np.sum(source[start:stop] * keep[start:stop]))
+        ratios.append(math.sqrt(min(1.0, max(0.0, kept / total))))
+    return tuple(ratios)
 
 
 def _downmix(samples):
@@ -1410,6 +1519,8 @@ class AudioHaptics:
         low_cut = None
         low_hearing = None
         rolling_low = np.zeros(analysis_frames, dtype=np.float32)
+        # Left/right of the same window, for Voice Cut's centre cut.
+        rolling_stereo = np.zeros((analysis_frames, 2), dtype=np.float32)
         # Voice detection needs two periods of a low voice, so it keeps its
         # own longer window; the 20 ms band analysis is unchanged.
         voice_frames = max(
@@ -1526,6 +1637,7 @@ class AudioHaptics:
                 if low_hearing is not None:
                     low_hearing.reset()
                 rolling_low[:] = 0.0
+                rolling_stereo[:] = 0.0
                 output_idle = True
                 continue
             mono = _downmix(samples)
@@ -1536,14 +1648,18 @@ class AudioHaptics:
                     if low_cut > 0.0 else None
                 )
             low_mono = mono if low_hearing is None else low_hearing.process(mono)
+            pair = _stereo_pair(samples)
             if frame_count >= analysis_frames:
                 rolling_audio[:] = mono[-analysis_frames:]
                 rolling_low[:] = low_mono[-analysis_frames:]
+                rolling_stereo[:] = pair[-analysis_frames:]
             else:
                 rolling_audio[:-frame_count] = rolling_audio[frame_count:]
                 rolling_audio[-frame_count:] = mono
                 rolling_low[:-frame_count] = rolling_low[frame_count:]
                 rolling_low[-frame_count:] = low_mono
+                rolling_stereo[:-frame_count] = rolling_stereo[frame_count:]
+                rolling_stereo[-frame_count:] = pair
             if frame_count >= voice_frames:
                 voice_audio[:] = mono[-voice_frames:]
             else:
@@ -1613,15 +1729,34 @@ class AudioHaptics:
                 voice_gains = _voice_band_gains(
                     voice_evidence * voice_focus, self.voice_suppression
                 )
-                voice_delay.append(
-                    (band_levels, feature_energies, hop_rms, hop_peak)
+                free_rms = tuple(
+                    rms * ratio for rms, ratio in zip(
+                        band_rms,
+                        _voice_free_ratios(
+                            rolling_stereo, sample_rate, rolling_low
+                        ),
+                    )
                 )
+                free_levels = tuple(
+                    self._level_from_rms(rms, gain)
+                    for rms, gain in zip(free_rms, self.band_gains)
+                )
+                free_energies = tuple(
+                    self._feature_energy_from_rms(rms, gain)
+                    for rms, gain in zip(free_rms, self.band_gains)
+                )
+                voice_delay.append((
+                    band_levels, feature_energies, hop_rms, hop_peak,
+                    free_levels, free_energies,
+                ))
                 if len(voice_delay) > voice_delay_hops:
                     (
                         band_levels, feature_energies, hop_rms, hop_peak,
+                        free_levels, free_energies,
                     ) = voice_delay.popleft()
                 else:
                     band_levels = feature_energies = silent_bands
+                    free_levels = free_energies = silent_bands
                     hop_rms = hop_peak = 0.0
                 voice_level_profile = _follow_voice_profile(
                     voice_level_profile, band_levels, voiced, block_seconds
@@ -1633,10 +1768,12 @@ class AudioHaptics:
                 # Both paths are cut, so syllable onsets do not register as
                 # impacts and the routed baseline leaves impact headroom.
                 band_levels = _suppress_voice(
-                    band_levels, voice_gains, voice_level_profile
+                    band_levels, voice_gains, voice_level_profile,
+                    free_levels,
                 )
                 feature_energies = _suppress_voice(
-                    feature_energies, voice_gains, voice_energy_profile
+                    feature_energies, voice_gains, voice_energy_profile,
+                    free_energies,
                 )
             else:
                 voice_evidence = 0.0

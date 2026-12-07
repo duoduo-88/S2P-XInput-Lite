@@ -295,7 +295,9 @@ strum, pluck or hi-hat that the lowered upper bands would miss; see
 **Detail** plus more **Freq**, so different sounds produce differently textured
 rumble. A lower **Gate** lets quiet details through; raise **Gate** first if it
 feels busy. **HF Rhythm** at `0.40` lets strums and plucks under the bass come
-through lightly on HF.
+through lightly on HF. **Voice Cut** at `1.00` keeps singing and dialogue from
+rumbling while the bass and the instruments at the sides still do; see
+[Voice Cut](#voice-cut).
 
 **Movie**: audio rumble only, with **Voice Cut** at `1.00` so dialogue does not
 rumble. **H-Mid**, **High** and **Ultra** are raised so gunfire and metal hits
@@ -986,16 +988,24 @@ favors HF. Start between `-0.15` and `+0.15`.
 
 <a name="voice-cut"></a>
 
-**Voice Cut**, below LF/HF Balance, is for films and shows: while speech is
-recognised it lowers rumble from the bands the voice occupies, so dialogue no
-longer rumbles constantly. Explosions, gunshots, punches, blades and other
-impacts are not cut, even when they land over dialogue. `0.00` is off; use
-`0.80–1.00` for films. Sung vocals are treated as speech too, so leave it off
-for music. While it is on, rumble is delayed by about 15 ms so each sentence is
-recognised from its first syllable; the delay is not noticeable with video.
+**Voice Cut**, below LF/HF Balance, keeps dialogue and singing from rumbling
+constantly. While a voice is recognised it lowers rumble only from the centre
+of the stereo image, in the bands the voice occupies (about 80–8000 Hz).
+Dialogue and lead vocals are almost always mixed to the centre, while guitars,
+keys and most effects are panned to the sides, so the instruments at the sides
+keep their rumble while the voice is cut; the kick and bass line below 80 Hz
+are not touched either. Explosions, gunshots, punches, blades and other impacts
+are not cut, even when they land over dialogue. `0.00` is off; use `0.80–1.00`
+for films, and `0.50–1.00` for music when sung vocals rumble unnaturally. Mono
+sound has no sides, so instruments in the centre (such as a snare's mids) are
+cut along with the voice, and 80–120 Hz is cut too so a deep voice does not hum
+in LF. While it is on, rumble is delayed by about 15 ms so each sentence is
+recognised from its first syllable; the delay is not noticeable with video or
+music.
 
 The **Movie** profile turns Voice Cut on and raises the H-Mid, High and Ultra
-bands so gunshots and metal hits such as blades are clearly felt.
+bands so gunshots and metal hits such as blades are clearly felt. The **Audio**
+profile turns Voice Cut on too (`1.00`).
 
 <a name="hf-rhythm"></a>
 
