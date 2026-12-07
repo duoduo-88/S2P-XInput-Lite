@@ -937,6 +937,27 @@ stays at least 100 Hz below HF so the two do not beat against each other.
 | **Atk** | Attack speed. | Lower values respond faster. |
 | **Rel.** | Release time after a sound ends. | Higher values give a longer tail. |
 
+**What audio rumble hears**: S2P reads the sound Windows sends to the default
+playback device (WASAPI loopback), so whatever shapes the sound before that
+point also shapes the rumble:
+
+- **Changes the rumble**: EQ and sound effects in the player or game (such as
+  Spotify's EQ), and Windows audio effects such as Equalizer APO, Dolby Atmos
+  for Headphones, Dolby Audio, DTS, Sonic Studio, the Realtek software EQ and
+  Loudness Equalization. Boosting the bass there makes LF stronger; a volume
+  leveler such as Dolby's flattens the difference between loud and quiet hits;
+  virtual surround can make the bass a little stronger or weaker. Some
+  vendors place their effects after the capture point, so a few may not.
+- **Does not change it**: the Windows master volume (capture happens before
+  it), and anything after the computer, such as a DAC or headphone amplifier,
+  a Bluetooth headset's own EQ app, a soundbar or receiver EQ, or the
+  subwoofer level.
+
+To check a setting, play the same passage with it on and off and compare the
+rumble. From a source checkout, `runtime\python.exe tests\record_loopback.py 15 build\test.wav`
+records exactly what S2P receives. If an EQ boosts the bass, lower **Low** or
+raise **Low Cut Hz** to balance it.
+
 ### 7.4 6-Band EQ
 
 | Band | Range | Main content |
@@ -1931,6 +1952,8 @@ center. See the note in [1.2](#12-install-and-first-launch).
 - Raise **Gate** and lower **Lvl**.
 - Lower the **High** and **Ultra** bands.
 - Make sure microphone monitoring or system sounds are not sent to the default output.
+- If audio effects such as Equalizer APO or Dolby boost the bass or loudness, rumble follows them;
+  see [What audio rumble hears](#73-audio-and-mix).
 
 ### Rumble makes a knocking sound
 

@@ -736,6 +736,20 @@ Activation、Target、Control Mode、Gyro Response 與 Stability 五區，欄位
 | **Atk**（啟動） | 起振速度。 | 數值越小反應越快。 |
 | **Rel.**（釋放） | 聲音結束後的釋放時間。 | 數值越高，震動尾端越長。 |
 
+**音訊震動讀到的聲音**：S2P 讀取的是 Windows 送往預設播放裝置的聲音（WASAPI loopback），
+在這之前改變聲音的設定，也會一起改變震動：
+
+- **會影響震動**：播放軟體或遊戲內的 EQ 與音效（例如 Spotify 的 EQ），以及 Windows 上的音效處理，
+  例如 Equalizer APO、Dolby Atmos for Headphones、Dolby Audio、DTS、Sonic Studio、Realtek 的軟體 EQ、
+  「音量等化」。在那裡加強低音，LF 也會變強；Dolby 的音量調節這類功能會壓縮大小聲，
+  震動的強弱對比也會變小；虛擬環繞可能讓低音稍微變強或變弱。少數廠商把音效放在擷取點之後，就不會影響。
+- **不會影響震動**：Windows 主音量（擷取在主音量之前），以及聲音離開電腦之後的處理，
+  例如 DAC 或耳擴、藍牙耳機 App 的 EQ、Soundbar 或擴大機的 EQ、重低音音箱的音量。
+
+想確認某個設定會不會影響，可以把同一段音樂開著和關著各播一次，比較震動的差別。
+使用原始碼版本時，`runtime\python.exe tests\record_loopback.py 15 build\test.wav` 可以錄下 S2P 實際收到的聲音。
+EQ 加強了低音時，可以降低 **Low** 頻段或提高 **Low Cut Hz**（低頻削減）來平衡。
+
 ### 7.4 6-Band EQ（六頻段）
 
 | 頻段 | 範圍 | 主要內容 |
@@ -1481,6 +1495,7 @@ Windows 常會把它設成預設播放裝置。手把在震動時同時收到聲
 - 提高 **Gate**、降低 **Lvl**。
 - 降低 **High** 與 **Ultra** 頻段。
 - 確認麥克風監聽或系統提示音沒有送到預設輸出。
+- Equalizer APO、Dolby 這類音效處理加強了低音或音量時，震動也會跟著變強，見 [音訊震動讀到的聲音](#73-audio音訊與-mix混合模式)。
 
 ### 震動出現撞擊聲
 
