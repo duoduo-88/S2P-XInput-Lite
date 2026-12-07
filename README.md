@@ -93,8 +93,9 @@ use **Import Settings** to bring over your profiles, layers, and calibration.
   sending only the latest frame and prioritizing stop frames.
 - Audio-reactive rumble that analyzes six frequency bands, with Game, Audio,
   and Mix sources. **Detail** lifts quiet detail, **Freq** moves the HD Rumble
-  frequencies with the tone of the sound, **Voice Cut** keeps film dialogue
-  from rumbling while impacts still come through, and **HF Rhythm** adds a
+  frequencies with the tone of the sound, **Voice Cut** keeps dialogue and
+  singing from rumbling while impacts, the bass and instruments panned to the
+  sides still come through, and **HF Rhythm** adds a
   short HF pulse on each strum, pluck or hit that is quieter than the bass.
 - **Motor Emulation** makes game rumble behave like a classic motor: light rumble
   feels grainier and strong rumble stays smooth, with the motor's spin inertia.

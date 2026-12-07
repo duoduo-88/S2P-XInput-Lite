@@ -939,7 +939,9 @@ stays at least 100 Hz below HF so the two do not beat against each other.
 | **Atk** | Attack speed. | Lower values respond faster. |
 | **Rel.** | Release time after a sound ends. | Higher values give a longer tail. |
 
-**What audio rumble hears**: S2P reads the sound Windows sends to the default
+#### What audio rumble hears
+
+S2P reads the sound Windows sends to the default
 playback device (WASAPI loopback), so whatever shapes the sound before that
 point also shapes the rumble:
 
@@ -958,7 +960,7 @@ point also shapes the rumble:
 To check a setting, play the same passage with it on and off and compare the
 rumble. From a source checkout, `runtime\python.exe tests\record_loopback.py 15 build\test.wav`
 records exactly what S2P receives. If an EQ boosts the bass, lower **Low** or
-raise **Low Cut Hz** to balance it.
+raise [Low Cut Hz](#low-cut) to balance it.
 
 ### 7.4 6-Band EQ
 
@@ -972,55 +974,81 @@ raise **Low Cut Hz** to balance it.
 | Ultra | 4000–8000 Hz | Sharp cues and very high detail |
 
 - Drag a point to set that band's gain, or double-click to restore it. `1.00` is neutral.
-- **Low Cut Hz**, below HF Rhythm, weights **Low** like hearing: sub-bass below the set frequency,
-  which most speakers cannot play and which often dominates modern music, counts less the lower it
-  goes. The default `50` keeps about half at 40 Hz, while kick drums at 50–60 Hz keep most of their
-  weight and bass notes above 80 Hz nearly all of it. Set it to the lowest frequency your speakers
-  play: `0–30` with a subwoofer or sealed headphones (`0` turns it off), `40–50` for bookshelf
-  speakers, `60–80` for small PC speakers or a soundbar.
 - With the pointer over a band, the mouse wheel steps its gain by `0.05`, or `0.01` while holding Shift.
 - Hover over the **?** beside **LF/HF Balance** for the full band ranges and controls.
-- These settings affect Audio and Mix only, not Game.
+- The settings in this section affect Audio and Mix only, not Game.
 
-**LF/HF Balance** only changes how the middle bands are routed and does not
-change the six band gains. `-1.00` favors LF, `0.00` is balanced, and `+1.00`
-favors HF. Start between `-0.15` and `+0.15`.
+#### Controls below the chart
+
+From top to bottom: LF/HF Balance, Voice Cut, HF Rhythm and Low Cut Hz.
+
+<a name="lf-hf-balance"></a>
+
+##### LF/HF Balance
+
+Changes only how much of the middle bands goes to LF or HF; the six band gains
+are not changed.
+
+- `-1.00` favors LF, `0.00` is balanced, and `+1.00` favors HF.
+- Start between `-0.15` and `+0.15`.
 
 <a name="voice-cut"></a>
 
-**Voice Cut**, below LF/HF Balance, keeps dialogue and singing from rumbling
-constantly. While a voice is recognised it lowers rumble only from the centre
-of the stereo image, in the bands the voice occupies (about 80–8000 Hz).
-Dialogue and lead vocals are almost always mixed to the centre, while guitars,
-keys and most effects are panned to the sides, so the instruments at the sides
-keep their rumble while the voice is cut; the kick and bass line below 80 Hz
-are not touched either. Explosions, gunshots, punches, blades and other impacts
-are not cut, even when they land over dialogue. `0.00` is off; use `0.80–1.00`
-for films, and `0.50–1.00` for music when sung vocals rumble unnaturally. Mono
-sound has no sides, so instruments in the centre (such as a snare's mids) are
-cut along with the voice, and 80–120 Hz is cut too so a deep voice does not hum
-in LF. While it is on, rumble is delayed by about 15 ms so each sentence is
-recognised from its first syllable; the delay is not noticeable with video or
-music.
+##### Voice Cut
 
-The **Movie** profile turns Voice Cut on and raises the H-Mid, High and Ultra
-bands so gunshots and metal hits such as blades are clearly felt. The **Audio**
-profile turns Voice Cut on too (`1.00`).
+Keeps dialogue and singing from rumbling constantly. While a voice is
+recognised, it lowers rumble only from the centre of the stereo image, in the
+bands the voice occupies (about 80–8000 Hz).
+
+- **What stays**: dialogue and lead vocals are almost always mixed to the
+  centre, while guitars, keys and most effects are panned to the sides, so the
+  instruments at the sides keep their rumble; the kick and bass line below
+  80 Hz are not touched. Explosions, gunshots, punches, blades and other
+  impacts are not cut either, even when they land over dialogue.
+- **Suggested values**: `0.00` is off. Use `0.80–1.00` for films, and
+  `0.50–1.00` for music when sung vocals rumble unnaturally. The **Movie** and
+  **Audio** profiles use `1.00`.
+- **Mono sound** has no sides, so instruments in the centre (such as a snare's
+  mids) are cut along with the voice, and 80–120 Hz is cut too so a deep voice
+  does not hum in LF.
+- **Delay**: while it is on, rumble is delayed by about 15 ms so each sentence
+  is recognised from its first syllable; it is not noticeable with video or
+  music.
 
 <a name="hf-rhythm"></a>
 
-**HF Rhythm**, below Voice Cut, brings out strummed, plucked and struck
-instruments in music. Music keeps most of its energy in the bass, so a guitar
-strum or a pluck over a bass drone is far quieter than the drone and barely
-reaches HF, even with the top band gains. HF Rhythm adds a short HF pulse on
-each sharp attack in the mid and high bands: a sound that starts within 20 ms,
-read with all those bands together. Swelling held notes, vibrato and note
-changes in a melody, such as a violin solo, rise far slower and do not trigger
-it; the first note of a wind phrase may. The value is the strength of each
-pulse, which also follows the volume and **Lvl**, so quiet music stays light;
-`0.00` is off and keeps the original feel. LF from the bass is unchanged. For a
-light buzz on held notes too, raise the **H-Mid** and **High** bands instead.
-Start with about `0.40` for music (`0.25–0.75`); at `1.00` each pulse can feel stronger than the bass.
+##### HF Rhythm
+
+Brings out strummed, plucked and struck instruments in music. Music keeps most
+of its energy in the bass, so a strum or a pluck over a bass drone is far
+quieter than the drone and barely reaches HF, even with the top band gains.
+
+- **How it works**: each sharp attack in the mid and high bands (a sound that
+  starts within 20 ms, read with all those bands together) adds a short HF
+  pulse. LF from the bass is unchanged.
+- **What does not trigger it**: swelling held notes, vibrato and note changes
+  in a melody, such as a violin solo, rise far slower; the first note of a wind
+  phrase may trigger it.
+- **Suggested values**: `0.00` is off and keeps the original feel. The value is
+  the strength of each pulse, which also follows the volume and **Lvl**, so
+  quiet music stays light. Start with about `0.40` for music (`0.25–0.75`); at
+  `1.00` each pulse can feel stronger than the bass.
+- For a light buzz on held notes too, raise the **H-Mid** and **High** bands
+  instead.
+
+<a name="low-cut"></a>
+
+##### Low Cut Hz
+
+Weights the **Low** band like hearing: sub-bass below the set frequency counts
+less the lower it goes. Most speakers cannot play it, yet it is often the
+loudest part of modern music.
+
+- The default `50` keeps about half at 40 Hz, while kick drums at 50–60 Hz
+  keep most of their weight and bass notes above 80 Hz nearly all of it.
+- Set it to the lowest frequency your speakers play: `0–30` with a subwoofer or
+  sealed headphones (`0` turns it off), `40–50` for bookshelf speakers, `60–80`
+  for small PC speakers or a soundbar.
 
 ### 7.5 High-frequency noise
 
