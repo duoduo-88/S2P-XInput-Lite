@@ -890,7 +890,7 @@ feedback while reducing the chance of noise.
 
 ### 7.2 Advanced Rumble: Game
 
-![Advanced Rumble in Game mode](assets/v0.8.2/main-rumble-game.png)
+![Advanced Rumble in Game mode](assets/v0.8.6/main-rumble-game.png)
 
 **Source** chooses where rumble comes from:
 
@@ -926,7 +926,7 @@ stays at least 100 Hz below HF so the two do not beat against each other.
 
 ### 7.3 Audio and Mix
 
-![Advanced Rumble in Audio mode](assets/v0.8.2/main-rumble-audio.png)
+![Advanced Rumble in Audio mode](assets/v0.8.6/main-rumble-audio.png)
 
 **Audio Response**:
 

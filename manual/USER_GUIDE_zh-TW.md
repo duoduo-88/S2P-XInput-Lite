@@ -698,7 +698,7 @@ Activation、Target、Control Mode、Gyro Response 與 Stability 五區，欄位
 
 ### 7.2 Advanced Rumble：Game（遊戲）模式
 
-![Advanced Rumble 的 Game 模式](assets/v0.8.2/main-rumble-game.png)
+![Advanced Rumble 的 Game 模式](assets/v0.8.6/main-rumble-game.png)
 
 **Source**（輸出來源）選擇震動的來源：
 
@@ -724,7 +724,7 @@ Activation、Target、Control Mode、Gyro Response 與 Stability 五區，欄位
 
 ### 7.3 Audio（音訊）與 Mix（混合）模式
 
-![Advanced Rumble 的 Audio 模式](assets/v0.8.2/main-rumble-audio.png)
+![Advanced Rumble 的 Audio 模式](assets/v0.8.6/main-rumble-audio.png)
 
 **Audio Response**（音訊反應）：
 
