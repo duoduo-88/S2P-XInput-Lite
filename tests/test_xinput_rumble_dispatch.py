@@ -70,6 +70,42 @@ class XInputRumbleDispatchTests(unittest.TestCase):
         controller._publish_rumble_mix(priority=True)
         return queued[-1]
 
+    def test_a_game_stop_during_an_audio_publish_is_queued_last(self):
+        controller = self.make_controller()
+        controller._rumble_condition = threading.Condition()
+        controller.audio_haptics_mode = "MIX"
+        controller.audio_haptics_mix_ratio = 0.5
+        controller.max_amplitude = 1000
+        controller.lf_frequency = 215
+        controller.hf_frequency = 320
+        controller._game_rumble = (600, 600)
+        controller._audio_rumble = (0, 0)
+        queued = []
+
+        def game_stops():
+            # What the ViGEm callback does when the game stops rumble.
+            with controller._rumble_condition:
+                controller._game_rumble = (0, 0)
+            controller._publish_rumble_mix(priority=True)
+
+        game_thread = threading.Thread(target=game_stops)
+
+        def queue(lf, hf, **_kwargs):
+            if threading.current_thread() is not game_thread:
+                # The audio publish has read the game's old strength; the
+                # game stops before this publish reaches the queue.
+                game_thread.start()
+                game_thread.join(timeout=0.2)
+            queued.append((lf, hf))
+
+        controller._queue_rumble = queue
+        controller._publish_rumble_mix(priority=False)
+        game_thread.join(timeout=2.0)
+
+        self.assertFalse(game_thread.is_alive())
+        self.assertEqual(len(queued), 2)
+        self.assertEqual(queued[-1], (0, 0))
+
     def assertMix(self, ratio, game, audio, expected):
         # _soft_mix truncates to int, so allow one amplitude step.
         actual = self._mix_output(ratio, game, audio)

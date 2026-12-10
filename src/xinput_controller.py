@@ -1510,17 +1510,26 @@ class XInputController:
         self._publish_rumble_mix(priority=False)
 
     def _publish_rumble_mix(self, priority=False, force_zero=False):
-        base_frequencies = (self.lf_frequency, self.hf_frequency)
+        # The game callback and the audio thread both publish.  Holding the
+        # lock from the read to the queue keeps a slower publisher from
+        # queuing a mix built from the other side's older value last: a game
+        # stop could otherwise leave its old strength playing until the next
+        # game or audio change.  The condition's RLock lets _queue_rumble
+        # take it again.
         with self._rumble_condition:
-            game_lf, game_hf = self._game_rumble
-            audio_lf, audio_hf = self._audio_rumble
-            audio_frequencies = getattr(
-                self, "_audio_frequency", base_frequencies
-            )
-            game_frequencies = getattr(
-                self, "_game_frequency", base_frequencies
-            )
-            game_drive = getattr(self, "_game_drive", (0.0, 0.0))
+            self._publish_rumble_mix_locked(priority, force_zero)
+
+    def _publish_rumble_mix_locked(self, priority, force_zero):
+        base_frequencies = (self.lf_frequency, self.hf_frequency)
+        game_lf, game_hf = self._game_rumble
+        audio_lf, audio_hf = self._audio_rumble
+        audio_frequencies = getattr(
+            self, "_audio_frequency", base_frequencies
+        )
+        game_frequencies = getattr(
+            self, "_game_frequency", base_frequencies
+        )
+        game_drive = getattr(self, "_game_drive", (0.0, 0.0))
 
         frequencies = game_frequencies
         # Per channel: (game drive, game amp, audio frequency, audio amp).
