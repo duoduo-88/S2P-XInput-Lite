@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
@@ -102,6 +103,81 @@ class ProfileHistoryTests(unittest.TestCase):
         self.assertEqual(
             [version.read_bytes() for version in list_versions("Mine", self.history)],
             [b"three", b"two"],
+        )
+
+    def fill_history(self, name):
+        """Save until the history is full; return the oldest kept version."""
+        for index in range(HISTORY_LIMIT + 1):
+            self.save(name, f"version {index}".encode())
+        versions = list_versions(name, self.history)
+        self.assertEqual(len(versions), HISTORY_LIMIT)
+        return versions[-1]
+
+    def test_saving_over_a_restored_oldest_version_still_keeps_it(self):
+        oldest = self.fill_history("Mine")
+        undo = write_restored_version("Mine", oldest, self.profiles, self.history)
+        finish_restored_version("Mine", self.history, undo)
+        path = self.profiles / "Mine.ini"
+        self.assertEqual(path.read_bytes(), b"version 0")
+
+        # The restored file carries the oldest save time, older than every
+        # kept version.  Saving over it must keep it, not prune it at once.
+        kept = archive_before_save("Mine", b"edited", self.profiles, self.history)
+        path.write_bytes(b"edited")
+
+        self.assertIsNotNone(kept)
+        self.assertTrue(kept.path.is_file())
+        contents = [version.read_bytes() for version in list_versions("Mine", self.history)]
+        self.assertEqual(len(contents), HISTORY_LIMIT)
+        self.assertIn(b"version 0", contents)
+        # The oldest of the other versions made room instead.
+        self.assertNotIn(b"version 1", contents)
+
+    def test_restoring_away_from_a_restored_oldest_version_keeps_it(self):
+        oldest = self.fill_history("Mine")
+        undo = write_restored_version("Mine", oldest, self.profiles, self.history)
+        finish_restored_version("Mine", self.history, undo)
+
+        newest = list_versions("Mine", self.history)[0]
+        undo = write_restored_version("Mine", newest, self.profiles, self.history)
+        finish_restored_version("Mine", self.history, undo)
+
+        self.assertEqual((self.profiles / "Mine.ini").read_bytes(), b"version 10")
+        contents = [version.read_bytes() for version in list_versions("Mine", self.history)]
+        self.assertLessEqual(len(contents), HISTORY_LIMIT)
+        self.assertIn(b"version 0", contents)
+        self.assertNotIn(b"version 10", contents)
+
+    def test_content_saved_again_later_moves_up_to_its_newer_save_time(self):
+        self.save("Mine", b"A")
+        for index in range(HISTORY_LIMIT - 1):
+            self.save("Mine", f"version {index}".encode())
+        saved_again = self.save("Mine", b"A")
+        self.save("Mine", b"C")
+
+        versions = list_versions("Mine", self.history)
+        self.assertEqual(versions[0].read_bytes(), b"A")
+        self.assertEqual(versions[0].saved_at, saved_again)
+        self.assertEqual(
+            [version.read_bytes() for version in versions].count(b"A"), 1
+        )
+
+        # One more save must not prune the version that was live before C.
+        self.save("Mine", b"D")
+        contents = [version.read_bytes() for version in list_versions("Mine", self.history)]
+        self.assertEqual(contents[:2], [b"C", b"A"])
+
+    def test_a_kept_copy_that_cannot_move_does_not_block_the_save(self):
+        self.save("Mine", b"A")
+        self.save("Mine", b"B")
+        # The profile holds A again; A is already kept with an older time.
+        self.save("Mine", b"A")
+        with mock.patch.object(Path, "rename", side_effect=PermissionError("locked")):
+            kept = archive_before_save("Mine", b"D", self.profiles, self.history)
+        self.assertIsNone(kept)
+        self.assertEqual(
+            sorted(version.read_bytes() for version in list_versions("Mine", self.history)),
+            [b"A", b"B"],
         )
 
     def test_failed_restore_puts_everything_back(self):

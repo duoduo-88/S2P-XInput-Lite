@@ -12,8 +12,10 @@ At most ``HISTORY_LIMIT`` versions are kept per profile.  A profile file is
 about 3 KB, so ten versions stay around 30 KB, and ten covers a normal tuning
 session of save, try in game, adjust, save again, while the menu that lists
 them stays short enough to read at a glance.  The oldest version is dropped
-first.  Protected profiles (System Default) cannot be saved, so they have no
-history.  Mapping layers are global, not part of a profile, and are not kept.
+first, except the version a save or restore has just kept: a restored version
+carries its old save time, so it can be the oldest, and saving over it must
+still keep it.  Protected profiles (System Default) cannot be saved, so they
+have no history.  Mapping layers are global, not part of a profile, and are not kept.
 """
 
 from dataclasses import dataclass
@@ -92,21 +94,7 @@ def _set_saved_time(path, saved_at):
     os.utime(path, (timestamp, timestamp))
 
 
-def store_version(name, data, saved_at, history_dir, *, limit=HISTORY_LIMIT):
-    """Keep ``data`` as the version of ``name`` saved at ``saved_at``.
-
-    Returns the stored version, or ``None`` when the same bytes are already
-    kept (nothing new is written then).
-    """
-    if is_protected_profile(name):
-        return None
-    existing = list_versions(name, history_dir)
-    for version in existing:
-        try:
-            if version.read_bytes() == data:
-                return None
-        except OSError:
-            continue
+def _free_version_path(name, saved_at, history_dir):
     folder = _profile_history_folder(name, history_dir)
     stamp = saved_at.strftime(_STAMP_FORMAT)
     target = folder / f"{stamp}.ini"
@@ -114,19 +102,69 @@ def store_version(name, data, saved_at, history_dir, *, limit=HISTORY_LIMIT):
     while target.exists():
         target = folder / f"{stamp}-{index}.ini"
         index += 1
+    return target
+
+
+def _move_to_saved_time(version, saved_at, history_dir, name):
+    """Rename a kept version to a newer save time."""
+    target = _free_version_path(name, saved_at, history_dir)
+    version.path.rename(target)
+    _set_saved_time(target, saved_at)
+
+
+def store_version(name, data, saved_at, history_dir, *, limit=HISTORY_LIMIT):
+    """Keep ``data`` as the version of ``name`` saved at ``saved_at``.
+
+    Returns the stored version, or ``None`` when the same bytes are already
+    kept (nothing new is written then).  A kept copy with an older save time
+    takes the newer one: the content was saved again later, and keeping the
+    old time would list it, and prune it, as one of the oldest versions.
+    """
+    if is_protected_profile(name):
+        return None
+    existing = list_versions(name, history_dir)
+    for version in existing:
+        try:
+            if version.read_bytes() == data:
+                if version.saved_at < saved_at:
+                    try:
+                        _move_to_saved_time(version, saved_at, history_dir, name)
+                    except OSError:
+                        # Only the list order suffers; never block the save.
+                        pass
+                return None
+        except OSError:
+            continue
+    target = _free_version_path(name, saved_at, history_dir)
     atomic_write_bytes(data, target)
     _set_saved_time(target, saved_at)
-    prune_versions(name, history_dir, limit=limit)
-    return ProfileVersion(target, saved_at) if target.exists() else None
+    stored = ProfileVersion(target, saved_at)
+    prune_versions(name, history_dir, limit=limit, keep=(stored,))
+    return stored
 
 
-def prune_versions(name, history_dir, *, limit=HISTORY_LIMIT):
-    """Delete the oldest versions beyond ``limit``."""
-    for version in list_versions(name, history_dir)[max(0, int(limit)):]:
+def prune_versions(name, history_dir, *, limit=HISTORY_LIMIT, keep=()):
+    """Delete the oldest versions beyond ``limit``.
+
+    Versions in ``keep`` are never deleted and count toward ``limit``; the
+    oldest of the others go instead.
+    """
+    kept_paths = {
+        os.path.normcase(str(version.path)) for version in keep
+        if version is not None
+    }
+    versions = list_versions(name, history_dir)
+    excess = len(versions) - max(0, int(limit))
+    for version in reversed(versions):
+        if excess <= 0:
+            break
+        if os.path.normcase(str(version.path)) in kept_paths:
+            continue
         try:
             version.path.unlink()
         except OSError:
             pass
+        excess -= 1
 
 
 def archive_before_save(
@@ -212,7 +250,7 @@ def undo_restored_version(name, profile_dir, undo):
 def finish_restored_version(name, history_dir, undo, *, limit=HISTORY_LIMIT):
     """Drop the restored version from the list: it is the profile file now."""
     discard_version(undo[3])
-    prune_versions(name, history_dir, limit=limit)
+    prune_versions(name, history_dir, limit=limit, keep=(undo[2],))
 
 
 def rename_history(old_name, new_name, history_dir):
