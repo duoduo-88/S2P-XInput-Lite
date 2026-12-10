@@ -213,7 +213,7 @@ you can edit, rename or delete them, and a deleted one is not recreated.
 | **Action** | Action, ARPG and fighting games that need quick reactions | Faster sticks, heavier hit rumble with a short tail, back buttons click the sticks |
 | **Racing** | Racing games | Tilt the controller to steer; push the left and right sticks up to brake and accelerate |
 | **Rhythm** | Music and rhythm games | Audio rumble only, fast attack and short release that follow the drums |
-| **Audio** | Games without native rumble, or letting sound drive the rumble | Audio rumble only, with more detail and frequency follow |
+| **Audio** | Music, games without native rumble, or letting sound drive the rumble | Audio rumble only, with more detail and frequency follow; singing stays quiet, strums and plucks still rumble |
 | **Movie** | Films and series | Audio rumble with Voice Cut: dialogue stays quiet, hits and gunfire still rumble |
 | `System Default` | A baseline to compare against when troubleshooting | Linear sticks, gyro off, game rumble; read-only |
 
@@ -298,10 +298,15 @@ feels busy. **HF Rhythm** at `0.40` lets strums and plucks under the bass come
 through lightly on HF. **Voice Cut** at `1.00` keeps singing and dialogue from
 rumbling while the bass and the instruments at the sides still do; see
 [Voice Cut](#voice-cut).
+**Low Cut Hz** at `60` lets sub-bass most speakers cannot play rumble less,
+while bass notes and kick drums keep their weight; see [Low Cut Hz](#low-cut).
 
 **Movie**: audio rumble only, with **Voice Cut** at `1.00` so dialogue does not
 rumble. **H-Mid**, **High** and **Ultra** are raised so gunfire and metal hits
 such as swords still rumble clearly; see [Voice Cut](#voice-cut).
+**Low Cut Hz** is `40`, lower than the other profiles: film explosions and the
+LFE channel sit mostly at 30–50 Hz and are meant to hit hard, so more of them
+is kept. With a subwoofer, lower it to `30`; see [Low Cut Hz](#low-cut).
 
 > [!TIP]
 > Pick the closest bundled profile, then use **Save New** to make your own copy
