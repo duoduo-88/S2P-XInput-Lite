@@ -351,7 +351,8 @@ def save_layers(config, layers, layer_dir=LAYER_DIR, deletable_paths=None, *, be
             + names
         )
 
-    used_names = set()
+    # A "(2)" suffix for a repeated name must not land on a non-S2P file.
+    used_names = set(unmanaged_names)
     desired_paths = set()
     prepared = []
     for order, layer in enumerate(layers):
