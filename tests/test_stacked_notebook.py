@@ -108,14 +108,34 @@ class StackedNotebookTests(unittest.TestCase):
         self.assertEqual(self.stack.tab(self.pages[1], "text"), " Page 1 ")
         self.assertEqual(self.stack.tabs(), tuple(str(page) for page in self.pages))
 
+    def topmost_page(self):
+        """The page whose native window is highest among its siblings."""
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        user32.GetParent.restype = ctypes.c_void_p
+        user32.GetParent.argtypes = (ctypes.c_void_p,)
+        user32.GetTopWindow.restype = ctypes.c_void_p
+        user32.GetTopWindow.argtypes = (ctypes.c_void_p,)
+        user32.GetWindow.restype = ctypes.c_void_p
+        user32.GetWindow.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+        pages = {page.winfo_id(): page for page in self.pages}
+        hwnd = user32.GetTopWindow(user32.GetParent(self.pages[0].winfo_id()))
+        while hwnd:
+            if hwnd in pages:
+                return pages[hwnd]
+            hwnd = user32.GetWindow(hwnd, 2)  # GW_HWNDNEXT
+        return None
+
+    @unittest.skipUnless(sys.platform == "win32", "uses the Windows z-order")
     def test_the_selected_page_is_on_top(self):
+        # Ask Windows for the stacking order rather than hit-testing the
+        # screen, which depends on the test window being visible.
+        self.place_all()
         for index in (1, 2, 0):
             self.stack.notebook.select(index)
             self.root.update()
-            page = self.pages[index]
-            x = page.winfo_rootx() + page.entry.winfo_x() + 2
-            y = page.winfo_rooty() + page.entry.winfo_y() + 2
-            self.assertEqual(self.root.winfo_containing(x, y), page.entry)
+            self.assertIs(self.topmost_page(), self.pages[index])
 
     def test_focus_skips_controls_on_hidden_pages(self):
         self.place_all()
