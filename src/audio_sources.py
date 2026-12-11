@@ -11,6 +11,11 @@ Windows 10 build 20348 or Windows 11.  Everything here uses raw COM through
 
 The setting is stored as the executable names that are turned off, so a new
 application is heard by default and an empty list means "all sounds".
+
+Process loopback always includes the target's child processes.  A process
+whose ancestor is already captured is therefore not captured again, and an
+application that started an excluded one (Steam and the games it launches)
+is left out so the exclusion holds.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ import os
 import re
 import sys
 import threading
+import time
 import uuid
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -35,17 +41,22 @@ MAX_BUFFER_SECONDS = 0.2
 # A client this far behind the newest one is read as silence for the gap.
 LAG_SECONDS = 0.05
 PROCESS_LOOPBACK_MIN_BUILD = 20348
+# A process whose capture could not be opened is tried again this often.
+REFUSED_RETRY_SECONDS = 15.0
+# How long an activation may take before capture goes on without it.
+ACTIVATION_TIMEOUT_SECONDS = 2.0
 
 _SEPARATORS = re.compile(r"[,;|\r\n]+")
-_NAME_CHARS = re.compile(r"^[^\\/:*?\"<>]+$")
+# '%' is left out too: the settings files use configparser interpolation.
+_NAME_CHARS = re.compile(r"^[^\\/:*?\"<>%]+$")
 
 
 def parse_source_list(text):
     """Return the excluded executable names in ``text``, lowercased and sorted.
 
     Names are compared case-insensitively, so ``Discord.exe`` and
-    ``discord.exe`` are one entry.  Anything that cannot be a file name is
-    dropped.
+    ``discord.exe`` are one entry.  Anything that cannot be a file name, or
+    that the settings file could not store, is dropped.
     """
     if text is None:
         return ()
@@ -112,6 +123,11 @@ CLSCTX_ALL = 0x17
 COINIT_MULTITHREADED = 0x0
 RPC_E_CHANGED_MODE = -2147417850
 E_NOINTERFACE = -2147467262
+E_NOTIMPL = -2147467263
+REGDB_E_CLASSNOTREG = -2147221164
+# GetProcessId's success code for a session shared by several processes; the
+# id it returns is the process that started the session.
+AUDCLNT_S_NO_SINGLE_PROCESS = 0x0889000D
 AUDCLNT_SHAREMODE_SHARED = 0
 AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000
 AUDCLNT_STREAMFLAGS_EVENTCALLBACK = 0x00040000
@@ -123,7 +139,26 @@ VT_BLOB = 65
 WAVE_FORMAT_IEEE_FLOAT = 3
 AudioSessionStateExpired = 2
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TH32CS_SNAPPROCESS = 0x2
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK = "VAD\\Process_Loopback"
+
+# Activation failures that mean this Windows cannot do process loopback at
+# all, as opposed to one process or one moment refusing.
+_UNSUPPORTED_RESULTS = frozenset((E_NOTIMPL, E_NOINTERFACE, REGDB_E_CLASSNOTREG))
+
+
+class ProcessLoopbackUnsupported(OSError):
+    """Process loopback is not available on this system."""
+
+
+def _hresult(exc):
+    value = getattr(exc, "winerror", None)
+    if value is None and exc.args and isinstance(exc.args[0], int):
+        value = exc.args[0]
+    if isinstance(value, int) and value > 0x7FFFFFFF:
+        value -= 1 << 32
+    return value
 
 
 def _vcall(obj, index, argtypes=(), *args, restype=ctypes.HRESULT):
@@ -192,6 +227,11 @@ def _process_exe(pid):
         kernel32.CloseHandle(handle)
 
 
+def _usable_session_pid(result, pid):
+    """Whether GetProcessId's ``result`` and ``pid`` name a process."""
+    return result in (0, AUDCLNT_S_NO_SINGLE_PROCESS) and pid != 0
+
+
 def _default_render_sessions():
     """Sessions of the default playback device, for a thread in COM."""
     enumerator = ctypes.c_void_p()
@@ -241,13 +281,13 @@ def _default_render_sessions():
                     continue
                 control2 = _query(control, IID_IAudioSessionControl2)
                 pid = wintypes.DWORD()
-                # GetProcessId fails with AUDCLNT_S_NO_SINGLE_PROCESS for a
-                # session shared by several processes; skip those.
+                # A session shared by several processes reports the
+                # process that started it, with AUDCLNT_S_NO_SINGLE_PROCESS.
                 result = _vcall(
                     control2, 14, (ctypes.POINTER(wintypes.DWORD),),
                     ctypes.byref(pid), restype=ctypes.c_long,
                 )
-                if result != 0 or pid.value == 0:
+                if not _usable_session_pid(result, pid.value):
                     continue
                 exe = _process_exe(pid.value)
                 if exe:
@@ -265,6 +305,104 @@ def _default_render_sessions():
         _release(device)
         _release(enumerator)
     return sessions
+
+
+class _ProcessEntry32(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+def _kernel32():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    kernel32.Process32FirstW.argtypes = (
+        wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32),
+    )
+    kernel32.Process32NextW.argtypes = kernel32.Process32FirstW.argtypes
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.GetProcessTimes.argtypes = (
+        wintypes.HANDLE, ctypes.POINTER(ctypes.c_ulonglong),
+        ctypes.POINTER(ctypes.c_ulonglong), ctypes.POINTER(ctypes.c_ulonglong),
+        ctypes.POINTER(ctypes.c_ulonglong),
+    )
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    return kernel32
+
+
+def _creation_time(kernel32, pid):
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        created, ended, kernel, user = (ctypes.c_ulonglong() for _ in range(4))
+        if not kernel32.GetProcessTimes(
+            handle, ctypes.byref(created), ctypes.byref(ended),
+            ctypes.byref(kernel), ctypes.byref(user),
+        ):
+            return None
+        return created.value
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _process_parents(pids):
+    """Parent of each process on the ancestor chains of ``pids``.
+
+    A parent id can belong to a newer, unrelated process once the real parent
+    has exited, so a link is kept only when the parent started first.
+    """
+    if sys.platform != "win32" or not pids:
+        return {}
+    kernel32 = _kernel32()
+    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snapshot or snapshot == INVALID_HANDLE_VALUE:
+        return {}
+    all_parents = {}
+    try:
+        entry = _ProcessEntry32()
+        entry.dwSize = ctypes.sizeof(entry)
+        more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            all_parents[entry.th32ProcessID] = entry.th32ParentProcessID
+            more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snapshot)
+    created = {}
+
+    def started(pid):
+        if pid not in created:
+            created[pid] = _creation_time(kernel32, pid)
+        return created[pid]
+
+    parents = {}
+    for pid in pids:
+        child = pid
+        for _ in range(64):
+            parent = all_parents.get(child)
+            if not parent or parent == child or child in parents:
+                break
+            child_start, parent_start = started(child), started(parent)
+            if (
+                child_start is not None
+                and parent_start is not None
+                and parent_start > child_start
+            ):
+                break
+            parents[child] = parent
+            child = parent
+    return parents
 
 
 def list_audio_sessions(timeout=2.0):
@@ -347,12 +485,18 @@ class _HandlerObject(ctypes.Structure):
 class _CompletionHandler:
     """IActivateAudioInterfaceCompletionHandler that sets an event.
 
-    The Python object owns the COM object's memory, so it must outlive the
-    activation; Release never frees anything.
+    The Python object owns the COM object's memory and callback thunks, so it
+    is kept in ``_ACTIVATIONS`` until Windows has released its last reference
+    and a little longer, since that last Release is still running when the
+    count reaches zero.
     """
 
     def __init__(self):
         self.done = threading.Event()
+        # Our own reference, dropped once this side is done with it.
+        self.refs = 1
+        self.released_at = None
+        self._refs_lock = threading.Lock()
 
         def query_interface(this, riid, out):
             iid = riid.contents
@@ -362,12 +506,15 @@ class _CompletionHandler:
                 or iid.same(IID_IActivateAudioInterfaceCompletionHandler)
             ):
                 out[0] = this
+                add_ref(this)
                 return 0
             out[0] = None
             return E_NOINTERFACE
 
         def add_ref(_this):
-            return 1
+            with self._refs_lock:
+                self.refs += 1
+                return self.refs
 
         def activate_completed(_this, _operation):
             self.done.set()
@@ -376,18 +523,90 @@ class _CompletionHandler:
         self._vtbl = _HandlerVtbl(
             _QueryInterface(query_interface),
             _AddRefRelease(add_ref),
-            _AddRefRelease(add_ref),
+            _AddRefRelease(self.release),
             _ActivateCompleted(activate_completed),
         )
         self._object = _HandlerObject(ctypes.pointer(self._vtbl))
+
+    def release(self, _this=None):
+        with self._refs_lock:
+            self.refs = max(0, self.refs - 1)
+            if self.refs == 0 and self.released_at is None:
+                self.released_at = time.monotonic()
+            return self.refs
+
+    def finished(self, now, grace):
+        with self._refs_lock:
+            return (
+                self.refs == 0
+                and self.released_at is not None
+                and now - self.released_at >= grace
+            )
 
     @property
     def pointer(self):
         return ctypes.addressof(self._object)
 
 
-def _activate_process_loopback(pid, timeout=2.0):
+class _Activation:
+    """Everything Windows may still touch after an activation call returns."""
+
+    def __init__(self, params, variant, handler):
+        self.params = params
+        self.variant = variant
+        self.handler = handler
+        # Kept when the wait gave up, to collect the late result.
+        self.operation = None
+
+
+_ACTIVATIONS = []
+_ACTIVATIONS_LOCK = threading.Lock()
+# Time after Windows' last Release before a handler's memory may go.
+ACTIVATION_GRACE_SECONDS = 5.0
+
+
+def _reap_activations(now=None):
+    """Free finished activations and release late results.
+
+    Called from a thread in a COM apartment.
+    """
+    now = time.monotonic() if now is None else now
+    with _ACTIVATIONS_LOCK:
+        records = list(_ACTIVATIONS)
+    finished = []
+    for record in records:
+        operation = None
+        if record.handler.done.is_set():
+            # Several threads reap; only one may take the late result.
+            with _ACTIVATIONS_LOCK:
+                operation, record.operation = record.operation, None
+        if operation is not None:
+            activate_result = ctypes.c_long()
+            client = ctypes.c_void_p()
+            try:
+                _vcall(
+                    operation, 3,
+                    (ctypes.POINTER(ctypes.c_long),
+                     ctypes.POINTER(ctypes.c_void_p)),
+                    ctypes.byref(activate_result), ctypes.byref(client),
+                )
+            except OSError:
+                pass
+            _release(client)
+            _release(operation)
+            record.handler.release()
+        if record.handler.finished(now, ACTIVATION_GRACE_SECONDS):
+            finished.append(record)
+    if finished:
+        with _ACTIVATIONS_LOCK:
+            for record in finished:
+                if record in _ACTIVATIONS:
+                    _ACTIVATIONS.remove(record)
+
+
+def _activate_process_loopback(pid, timeout=ACTIVATION_TIMEOUT_SECONDS):
     """Return an IAudioClient that hears process ``pid`` and its children."""
+    _reap_activations()
     params = _ProcessLoopbackParams(
         AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         pid,
@@ -398,20 +617,38 @@ def _activate_process_loopback(pid, timeout=2.0):
     variant.cbSize = ctypes.sizeof(params)
     variant.pBlobData = ctypes.addressof(params)
     handler = _CompletionHandler()
+    record = _Activation(params, variant, handler)
+    with _ACTIVATIONS_LOCK:
+        _ACTIVATIONS.append(record)
     operation = ctypes.c_void_p()
-    activate = ctypes.windll.mmdevapi.ActivateAudioInterfaceAsync
+    try:
+        activate = ctypes.windll.mmdevapi.ActivateAudioInterfaceAsync
+    except (OSError, AttributeError) as exc:
+        handler.release()
+        raise ProcessLoopbackUnsupported(
+            "ActivateAudioInterfaceAsync is not available"
+        ) from exc
     activate.restype = ctypes.HRESULT
     activate.argtypes = (
         wintypes.LPCWSTR, ctypes.POINTER(GUID), ctypes.c_void_p,
         ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
     )
-    activate(
-        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, ctypes.byref(IID_IAudioClient),
-        ctypes.addressof(variant), handler.pointer, ctypes.byref(operation),
-    )
     try:
-        if not handler.done.wait(timeout):
-            raise OSError("process loopback activation timed out")
+        activate(
+            VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, ctypes.byref(IID_IAudioClient),
+            ctypes.addressof(variant), handler.pointer, ctypes.byref(operation),
+        )
+    except OSError as exc:
+        handler.release()
+        if _hresult(exc) in _UNSUPPORTED_RESULTS:
+            raise ProcessLoopbackUnsupported(*exc.args) from exc
+        raise
+    if not handler.done.wait(timeout):
+        # Windows still owns the handler and will finish later; keep the
+        # operation so the late client is released instead of leaked.
+        record.operation = operation
+        raise OSError("process loopback activation timed out")
+    try:
         activate_result = ctypes.c_long()
         client = ctypes.c_void_p()
         # IActivateAudioInterfaceAsyncOperation::GetActivateResult
@@ -422,10 +659,15 @@ def _activate_process_loopback(pid, timeout=2.0):
         )
         if activate_result.value < 0:
             _release(client)
+            if activate_result.value in _UNSUPPORTED_RESULTS:
+                raise ProcessLoopbackUnsupported(
+                    activate_result.value, "process loopback is not supported"
+                )
             raise OSError(activate_result.value, "process loopback refused")
         return client
     finally:
         _release(operation)
+        handler.release()
 
 
 class _ProcessCapture:
@@ -558,25 +800,48 @@ class ProcessLoopbackMixer:
 
     Call :meth:`refresh` about once a second, from the thread that reads, to
     follow applications that start or stop playing.  All COM calls happen on
-    that thread, which must be in a COM apartment (see :meth:`open`).
+    that thread, which must be in a COM apartment (see :meth:`open`), or on
+    the helper threads that open new captures.
     """
 
     sample_rate = SAMPLE_RATE
     channels = CHANNELS
 
-    def __init__(self, excluded=(), *, session_lister=None, capture_factory=None):
+    def __init__(
+        self,
+        excluded=(),
+        *,
+        session_lister=None,
+        capture_factory=None,
+        process_parents=None,
+        background_open=False,
+        clock=time.monotonic,
+    ):
         self.excluded = parse_source_list(excluded)
         self._session_lister = session_lister or _default_render_sessions
         self._capture_factory = capture_factory or _ProcessCapture
+        self._process_parents = process_parents or _process_parents
+        # Opening a capture can wait for Windows; off the reading thread it
+        # cannot stall the rumble.
+        self._background_open = background_open
+        self._clock = clock
         self._captures = {}
-        self._refused = set()
+        # pid -> time it may be tried again
+        self._refused = {}
+        self._targets = {}
+        self._opening = set()
+        self._opened = {}
+        self._open_lock = threading.Lock()
+        self._closed = False
+        # Set when Windows cannot do process loopback at all.
+        self.unsupported = False
         self._max_frames = int(SAMPLE_RATE * MAX_BUFFER_SECONDS)
         self._lag_frames = int(SAMPLE_RATE * LAG_SECONDS)
         self._apartment = None
 
     @classmethod
     def open(cls, excluded=()):
-        mixer = cls(excluded)
+        mixer = cls(excluded, background_open=True)
         mixer._apartment = _ComApartment().__enter__()
         try:
             mixer.refresh()
@@ -592,27 +857,116 @@ class ProcessLoopbackMixer:
     def sources(self):
         return tuple(sorted({capture.exe for capture in self._captures.values()}))
 
-    def refresh(self):
-        """Capture each current session whose application is not excluded."""
-        sessions = self._session_lister()
+    def capture_targets(self, sessions):
+        """The processes to capture, as ``{pid: exe}``.
+
+        A process inside a captured process's tree is already heard through
+        it, and a process that started an excluded one is left out, since
+        capturing it would hear the excluded application too.
+        """
+        excluded_pids = set()
         wanted = {}
         for session in sessions:
-            if session.exe not in self.excluded:
+            if session.exe in self.excluded:
+                excluded_pids.add(session.pid)
+            else:
                 wanted.setdefault(session.pid, session.exe)
+        if not wanted:
+            return {}
+        try:
+            parents = self._process_parents(set(wanted) | excluded_pids) or {}
+        except OSError:
+            parents = {}
+
+        def ancestors(pid):
+            seen = set()
+            parent = parents.get(pid)
+            while parent and parent not in seen and len(seen) < 64:
+                seen.add(parent)
+                yield parent
+                parent = parents.get(parent)
+
+        blocked = {
+            ancestor
+            for pid in excluded_pids
+            for ancestor in ancestors(pid)
+            if ancestor in wanted
+        }
+        candidates = {
+            pid: exe for pid, exe in wanted.items() if pid not in blocked
+        }
+        return {
+            pid: exe for pid, exe in candidates.items()
+            if not any(ancestor in candidates for ancestor in ancestors(pid))
+        }
+
+    def refresh(self):
+        """Capture each current session whose application is not excluded."""
+        self._collect_opened()
+        targets = self.capture_targets(self._session_lister())
+        self._targets = targets
         for pid in list(self._captures):
             capture = self._captures[pid]
-            if pid not in wanted or capture.failed:
+            if pid not in targets or capture.failed:
                 capture.close()
                 del self._captures[pid]
-        # A process that refused once is tried again only after it leaves.
-        self._refused &= set(wanted)
-        for pid, exe in wanted.items():
-            if pid in self._captures or pid in self._refused:
+        # A process that refused is tried again after a while, or at once
+        # once it has left and come back.
+        self._refused = {
+            pid: retry_at for pid, retry_at in self._refused.items()
+            if pid in targets
+        }
+        now = self._clock()
+        for pid, exe in targets.items():
+            if pid in self._captures or pid in self._opening:
                 continue
+            if now < self._refused.get(pid, now):
+                continue
+            self._refused.pop(pid, None)
+            self._start_open(pid, exe)
+
+    def _refuse(self, pid, exc):
+        if isinstance(exc, ProcessLoopbackUnsupported):
+            self.unsupported = True
+        self._refused[pid] = self._clock() + REFUSED_RETRY_SECONDS
+
+    def _start_open(self, pid, exe):
+        if not self._background_open:
             try:
                 self._captures[pid] = self._capture_factory(pid, exe)
-            except OSError:
-                self._refused.add(pid)
+            except OSError as exc:
+                self._refuse(pid, exc)
+            return
+        self._opening.add(pid)
+
+        def run():
+            try:
+                with _ComApartment():
+                    result = self._capture_factory(pid, exe)
+            except OSError as exc:
+                result = exc
+            with self._open_lock:
+                keep = not self._closed
+                if keep:
+                    self._opened[pid] = result
+            if not keep and not isinstance(result, BaseException):
+                result.close()
+
+        threading.Thread(
+            target=run, name=f"AudioSourceOpen-{pid}", daemon=True
+        ).start()
+
+    def _collect_opened(self):
+        with self._open_lock:
+            opened, self._opened = self._opened, {}
+        for pid, result in opened.items():
+            self._opening.discard(pid)
+            if isinstance(result, BaseException):
+                self._refuse(pid, result)
+            elif pid in self._targets and pid not in self._captures:
+                self._captures[pid] = result
+            else:
+                result.close()
 
     def get_read_available(self):
         """Frames every client has delivered, so the sum stays in step.
@@ -647,6 +1001,12 @@ class ProcessLoopbackMixer:
         pass
 
     def close(self):
+        with self._open_lock:
+            self._closed = True
+            opened, self._opened = self._opened, {}
+        for result in opened.values():
+            if not isinstance(result, BaseException):
+                result.close()
         for capture in self._captures.values():
             capture.close()
         self._captures.clear()

@@ -11,6 +11,7 @@ from functools import lru_cache
 import numpy as np
 from audio_sources import (
     ProcessLoopbackMixer,
+    ProcessLoopbackUnsupported,
     parse_source_list,
     process_loopback_supported,
 )
@@ -1391,14 +1392,21 @@ class AudioHaptics:
             return None
         try:
             return ProcessLoopbackMixer.open(self.excluded_sources)
-        except OSError as exc:
-            self._process_loopback_failed = True
-            print(_tr(
-                f"無法依程式擷取聲音，改為聽全部聲音：{exc}",
-                f"Could not capture sound by application; hearing all "
-                f"sound instead: {exc}",
-            ))
+        except ProcessLoopbackUnsupported as exc:
+            self._give_up_source_filter(exc)
             return None
+        # Any other OSError (no default device for a moment, a device
+        # change) is a capture failure: the loop retries the same way, so
+        # the excluded applications stay excluded once it works again.
+
+    def _give_up_source_filter(self, exc):
+        """Hear all sound from now on: this Windows cannot pick by app."""
+        self._process_loopback_failed = True
+        print(_tr(
+            f"無法依程式擷取聲音，改為聽全部聲音：{exc}",
+            f"Could not capture sound by application; hearing all "
+            f"sound instead: {exc}",
+        ))
 
     def _capture_loop(self, generation, stop_event):
         audio = None
@@ -1455,7 +1463,18 @@ class AudioHaptics:
                     # Follow applications that start or stop playing, and
                     # a profile that turns different ones off.
                     mixer.set_excluded(self.excluded_sources)
-                    mixer.refresh()
+                    try:
+                        mixer.refresh()
+                    except OSError:
+                        # No default device for a moment: keep what is
+                        # captured and look again next time.
+                        pass
+                    if mixer.unsupported:
+                        self._give_up_source_filter(
+                            "process loopback is not supported"
+                        )
+                        stale_reason["value"] = "sources"
+                        return True
                     return False
                 is_active = getattr(stream, "is_active", None)
                 if is_active is not None and not is_active():

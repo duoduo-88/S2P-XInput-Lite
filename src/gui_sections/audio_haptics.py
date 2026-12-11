@@ -850,7 +850,8 @@ def open_audio_source_dialog(gui):
             list_scrollbar.pack_forget()
 
     def sync_all(*_args):
-        all_var.set(bool(rows) and all(var.get() for var in rows.values()))
+        # With nothing listed, nothing is turned off: that is "all".
+        all_var.set(all(var.get() for var in rows.values()))
 
     def set_all():
         checked = all_var.get()
