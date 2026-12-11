@@ -1,12 +1,15 @@
 from tkinter import ttk
 from readable_combobox import MappingCombobox
+from stacked_notebook import StackedNotebook
 
 def build_mapping_buttons_section(gui, right_frame):
     """Build the mapping notebook and primary button-mapping tab."""
     # =========================
     # 右側：映射設定頁籤
     # =========================
-    mapping_notebook = ttk.Notebook(
+    # Pages stay mapped and a tab switch only raises one, which is much
+    # faster than ttk.Notebook unmapping and mapping every control.
+    mapping_notebook = StackedNotebook(
         right_frame
     )
 
