@@ -19,8 +19,13 @@ sys.path.insert(0, str(SRC))
 import config_gui
 import config_utils
 import mapping_layers
+import profile_history
 import console_i18n
+import localization
 from direction_deadzones import CUSTOM_DEADZONE_KEY
+
+# Saved before setUp patches the class, for the tests that open the real prompt.
+REAL_PROMPT_UNSAVED_CHANGES = config_gui.ConfigGUI.prompt_unsaved_changes
 
 
 class GUIUserWorkflowTests(unittest.TestCase):
@@ -72,6 +77,7 @@ class GUIUserWorkflowTests(unittest.TestCase):
             patch.object(config_gui.messagebox, "showerror", side_effect=lambda *args, **kwargs: self.errors.append(args)),
             patch.object(config_gui.messagebox, "askyesnocancel", side_effect=AssertionError("Unexpected confirmation dialog")),
             patch.object(config_gui.messagebox, "askyesno", side_effect=AssertionError("Unexpected confirmation dialog")),
+            patch.object(config_gui.ConfigGUI, "prompt_unsaved_changes", side_effect=AssertionError("Unexpected unsaved-changes prompt")),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -151,6 +157,157 @@ class GUIUserWorkflowTests(unittest.TestCase):
             if isinstance(widget, ttk.Button)
         ]
         self.assertNotIn(gui.tr("感測器校正"), gyro_buttons)
+
+    def _restore_commands(self):
+        """Footer Restore menu rows that restore a saved version."""
+        return [
+            entry for entry in self.gui.restore_menu_entries()[2:]
+            if entry is not None and entry[1] is not None
+        ]
+
+    def test_restore_button_replaces_defaults_in_the_same_footer_cell(self):
+        gui = self.gui
+        button = gui.restore_button
+        self.assertEqual(button.cget("text"), "Restore")
+        self.assertEqual(button.cget("style"), "Dropdown.TButton")
+        self.assertEqual(
+            (int(button.grid_info()["row"]), int(button.grid_info()["column"])),
+            (1, 1),
+        )
+        footer_texts = [
+            widget.cget("text") for widget in button.master.winfo_children()
+            if isinstance(widget, ttk.Button)
+        ]
+        self.assertNotIn("Defaults", footer_texts)
+        # Nothing saved yet: Reset to Defaults and a disabled note.
+        gui.fill_restore_menu(gui.restore_menu)
+        self.assertEqual(gui.restore_menu.entrycget(0, "label"), "Reset to Defaults")
+        self.assertEqual(gui.restore_menu.type(1), "separator")
+        self.assertEqual(
+            gui.restore_menu.entrycget(2, "label"),
+            "No earlier saved versions of “General” yet.",
+        )
+        self.assertEqual(gui.restore_menu.entrycget(2, "state"), "disabled")
+        self.assertIs(gui.restore_menu_entries()[0][1].__func__, config_gui.ConfigGUI.reset_to_defaults)
+        gui.toggle_language()
+        self.assertEqual(button.cget("text"), "還原")
+        gui.toggle_language()
+        self.assertEqual(button.cget("text"), "Restore")
+
+    def test_restore_brings_back_the_version_saved_before_the_last_save(self):
+        gui = self.gui
+        profile_file = self.profiles / "General.ini"
+        original = profile_file.read_bytes()
+        gui.audio_haptics_voice_suppression_var.set("0.40")
+        self.assertTrue(gui.save_current_profile(show_message=False))
+        first = profile_file.read_bytes()
+        gui.audio_haptics_voice_suppression_var.set("0.80")
+        self.assertTrue(gui.save_current_profile(show_message=False))
+        second = profile_file.read_bytes()
+        self.assertEqual(gui.profile_history_dir(), self.directory / "profile_history")
+        versions = config_gui.list_versions("General", gui.profile_history_dir())
+        self.assertEqual([version.read_bytes() for version in versions], [first, original])
+
+        # The menu names the moment each version was saved, newest first.
+        commands = self._restore_commands()
+        self.assertEqual(
+            [label for label, _command in commands],
+            [
+                f"Restore the version saved {gui.format_profile_version_time(version.saved_at)}"
+                for version in versions
+            ],
+        )
+        self.assertEqual(
+            gui.restore_menu_entries()[2],
+            ("Earlier saved versions of “General”:", None),
+        )
+
+        # Declining the confirmation changes nothing.
+        with patch.object(config_gui.messagebox, "askyesno", return_value=False):
+            self.assertFalse(commands[0][1]())
+        self.assertEqual(profile_file.read_bytes(), second)
+
+        gui.audio_haptics_voice_suppression_var.set("0.10")
+        with patch.object(config_gui.messagebox, "askyesno", return_value=True) as confirm:
+            self.assertTrue(commands[0][1]())
+        # Unsaved edits are mentioned before they are dropped.
+        self.assertIn("Unsaved changes on screen will be discarded.", confirm.call_args.args[1])
+        self.assertEqual(profile_file.read_bytes(), first)
+        self.assertEqual(float(gui.audio_haptics_voice_suppression_var.get()), 0.40)
+        self.assertEqual(
+            config_utils.load_config(self.config_path).getfloat(
+                "audio_haptics", "voice_suppression"
+            ),
+            0.40,
+        )
+        self.assertFalse(gui.has_unsaved_changes())
+
+        # The save just undone stays available, marked newer, and an older
+        # version can be restored next.
+        commands = self._restore_commands()
+        self.assertEqual(len(commands), 2)
+        self.assertTrue(commands[0][0].endswith(" (newer)"))
+        self.assertFalse(commands[1][0].endswith("(newer)"))
+        with patch.object(config_gui.messagebox, "askyesno", return_value=True) as confirm:
+            self.assertTrue(commands[1][1]())
+        self.assertNotIn("Unsaved changes", confirm.call_args.args[1])
+        self.assertEqual(profile_file.read_bytes(), original)
+        self.assertFalse(gui.has_unsaved_changes())
+        versions = config_gui.list_versions("General", gui.profile_history_dir())
+        self.assertEqual([version.read_bytes() for version in versions], [second, first])
+
+        # Restored content is a normal profile: saving it again works.
+        gui.audio_haptics_voice_suppression_var.set("0.60")
+        self.assertTrue(gui.save_current_profile(show_message=False))
+        self.close_gui()
+        self.open_gui()
+        self.assertEqual(float(self.gui.audio_haptics_voice_suppression_var.get()), 0.60)
+
+    def test_restore_keeps_at_most_the_history_limit(self):
+        gui = self.gui
+        for index in range(profile_history.HISTORY_LIMIT + 2):
+            gui.audio_haptics_voice_suppression_var.set(f"0.{index + 10}")
+            self.assertTrue(gui.save_current_profile(show_message=False))
+        self.assertEqual(
+            len(self._restore_commands()), profile_history.HISTORY_LIMIT
+        )
+
+    def test_system_default_has_no_saved_versions_to_restore(self):
+        gui = self.gui
+        gui.apply_selected_profile("System Default")
+        self.assertEqual(gui.active_profile, "System Default")
+        entries = gui.restore_menu_entries()
+        self.assertEqual(
+            entries[2], ("System Default is read-only and keeps no saved versions.", None)
+        )
+        self.assertEqual(self._restore_commands(), [])
+        before = (self.profiles / "System Default.ini").read_bytes()
+        version = profile_history.ProfileVersion(
+            self.profiles / "General.ini", config_gui.datetime.now()
+        )
+        with patch.object(config_gui.messagebox, "showwarning") as warning:
+            self.assertFalse(gui.restore_profile_version(version))
+        warning.assert_called_once()
+        self.assertEqual((self.profiles / "System Default.ini").read_bytes(), before)
+        self.assertFalse((self.directory / "profile_history" / "System Default").exists())
+
+    def test_profile_rename_and_delete_carry_saved_versions(self):
+        gui = self.gui
+        gui.apply_selected_profile("Action")
+        gui.audio_haptics_voice_suppression_var.set("0.40")
+        self.assertTrue(gui.save_current_profile(show_message=False))
+        history = gui.profile_history_dir()
+        self.assertEqual(len(config_gui.list_versions("Action", history)), 1)
+        with patch.object(config_gui.simpledialog, "askstring", return_value="Fight"):
+            gui.rename_selected_profile("Action")
+        self.assertEqual(gui.active_profile, "Fight")
+        self.assertEqual(config_gui.list_versions("Action", history), [])
+        self.assertEqual(len(config_gui.list_versions("Fight", history)), 1)
+        self.assertEqual(len(self._restore_commands()), 1)
+        gui.apply_selected_profile("General")
+        with patch.object(config_gui.messagebox, "askyesno", return_value=True):
+            gui.delete_selected_profile("Fight")
+        self.assertFalse((history / "Fight").exists())
 
     class _RunningConnector:
         def __init__(self):
@@ -770,20 +927,20 @@ class GUIUserWorkflowTests(unittest.TestCase):
     def test_profile_transition_cancel_discard_save_and_protected_default(self):
         self.gui.lf_strength_var.set("0.43")
         before = self.config_path.read_bytes()
-        with patch.object(config_gui.messagebox, "askyesnocancel", return_value=None):
+        with patch.object(self.gui, "prompt_unsaved_changes", return_value="cancel"):
             self.gui.apply_selected_profile("Action")
         self.pump()
         self.assertEqual(self.gui.active_profile, "General")
         self.assertEqual(self.config_path.read_bytes(), before)
         self.assertEqual(float(self.gui.lf_strength_var.get()), 0.43)
         self.assertTrue(self.gui.has_unsaved_changes())
-        with patch.object(config_gui.messagebox, "askyesnocancel", return_value=False):
+        with patch.object(self.gui, "prompt_unsaved_changes", return_value="revert"):
             self.gui.apply_selected_profile("Action")
         self.assertEqual(self.gui.active_profile, "Action")
         self.assertFalse(self.gui.has_unsaved_changes())
         self.gui.apply_selected_profile("General")
         self.gui.lf_strength_var.set("0.43")
-        with patch.object(config_gui.messagebox, "askyesnocancel", return_value=True):
+        with patch.object(self.gui, "prompt_unsaved_changes", return_value="save"):
             self.gui.apply_selected_profile("Action")
         self.gui.apply_selected_profile("General")
         self.assertEqual(float(self.gui.lf_strength_var.get()), 0.43)
@@ -791,7 +948,7 @@ class GUIUserWorkflowTests(unittest.TestCase):
         original = (self.profiles / "System Default.ini").read_bytes()
         self.gui.lf_strength_var.set("0.38")
         with (
-            patch.object(config_gui.messagebox, "askyesnocancel", return_value=True),
+            patch.object(self.gui, "prompt_unsaved_changes", return_value="save"),
             patch.object(config_gui.simpledialog, "askstring", return_value="Custom Default"),
         ):
             self.gui.apply_selected_profile("Action")
@@ -1151,9 +1308,271 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertEqual(config_utils.load_config(self.config_path, persist=False).get("rumble", "lf_strength"), "0.91")
         self.assertEqual(float(self.gui.lf_strength_var.get()), 0.42)
 
+    def test_language_sized_slider_rows_keep_the_right_column_width(self):
+        import tkinter.font as tkfont
+
+        font = tkfont.nametofont("TkDefaultFont")
+        char_width = font.measure("0")
+        rows = self.gui._language_sized_rows
+        self.assertGreaterEqual(len(rows), 19)
+        widths = {}
+        for language in ("en", "zh"):
+            if self.gui.language != language:
+                self.gui.toggle_language()
+            self.root.update_idletasks()
+            widths[language] = self.gui.right_frame.winfo_reqwidth()
+            for label_widget, scale, _chars, base_chars, base_length in rows:
+                with self.subTest(language=language, label=label_widget.cget("text")):
+                    chars = int(label_widget.cget("width"))
+                    self.assertLessEqual(
+                        font.measure(label_widget.cget("text")), chars * char_width
+                    )
+                    self.assertEqual(
+                        chars * char_width + int(scale.cget("length")),
+                        base_chars * char_width + base_length,
+                    )
+        self.assertEqual(widths["en"], widths["zh"])
+        self.pump()
+
+    def test_scrollbar_goes_away_when_the_screen_grows_back(self):
+        # A full-screen game lowered the desktop resolution during a layout.
+        self.gui._check_focus_save_prompt = Mock()
+        self.root.deiconify()
+        self.root.update()
+        small = (0, 0, 1280, 720)
+        large = (0, 0, 2560, 1392)
+        with patch.object(self.gui, "get_work_area", return_value=small):
+            self.gui.update_adaptive_window()
+            self.root.update()
+            self.assertTrue(self.gui.scrollbar.winfo_ismapped())
+        with patch.object(self.gui, "get_work_area", return_value=large):
+            self.gui.poll_work_area()
+            self.root.update()
+            self.assertFalse(self.gui.scrollbar.winfo_ismapped())
+            self.assertEqual(self.gui._adaptive_work_area, large)
+            # An unchanged screen does not lay the window out again.
+            with patch.object(self.gui, "request_adaptive_window_update") as request:
+                self.gui.poll_work_area()
+            request.assert_not_called()
+        self.pump()
+
+    def test_mouse_wheel_steps_the_eq_band_under_the_pointer(self):
+        gui = self.gui
+        gui._check_focus_save_prompt = Mock()
+        self.root.deiconify()
+        notebook = gui.audio_haptics_response_frame.master.master
+        notebook.select(gui.audio_haptics_response_frame.master)
+        gui.audio_haptics_mode_var.set("AUDIO")
+        self.root.update()
+        canvas = gui.audio_haptics_eq_canvas
+        gains = gui.audio_haptics_band_gain_vars
+
+        def band_x(index):
+            return 32 + 274 * index // 5
+
+        def wheel(x, delta, state=0):
+            canvas.event_generate(
+                "<MouseWheel>", x=x, y=60, delta=delta, state=state
+            )
+            self.root.update()
+
+        gains[3].set("0.40")
+        wheel(band_x(3), 120)
+        self.assertEqual(gains[3].get(), "0.45")
+        wheel(band_x(3) + 10, -240)
+        self.assertEqual(gains[3].get(), "0.35")
+        # Shift steps finely.
+        wheel(band_x(3), 120, state=1)
+        self.assertEqual(gains[3].get(), "0.36")
+        # Only the band under the pointer moves, within 0..2.
+        gains[0].set("2.00")
+        wheel(band_x(0), 120)
+        self.assertEqual(gains[0].get(), "2.00")
+        gains[5].set("0.00")
+        wheel(band_x(5), -120)
+        self.assertEqual(gains[5].get(), "0.00")
+        self.assertEqual(gains[3].get(), "0.36")
+        # Off every band, or with the EQ disabled, nothing changes.
+        gains[0].set("1.00")
+        wheel(2, 120)
+        self.assertEqual(gains[0].get(), "1.00")
+        gui.audio_haptics_mode_var.set("GAME")
+        self.root.update()
+        wheel(band_x(3), 120)
+        self.assertEqual(gains[3].get(), "0.36")
+        self.pump()
+
+    def test_output_source_never_moves_the_tabs_or_status_rows(self):
+        # MIX used to add its ratio row, which made the Advanced Rumble tab
+        # the tallest one: the notebook grew, the status rows moved down and
+        # the content outgrew the window until a later layout added a
+        # scrollbar. The row now stays in place, greyed out unless MIX.
+        self.gui._check_focus_save_prompt = Mock()
+        self.root.deiconify()
+        self.root.update()
+        notebook = self.gui.audio_haptics_response_frame.master.master
+        notebook.select(self.gui.audio_haptics_response_frame.master)
+        status = self.gui.controller_status_label.master
+        mix_scale = self.gui.audio_mix_ratio_widgets[1]
+
+        layout = {}
+        for language in ("en", "zh"):
+            if self.gui.language != language:
+                self.gui.toggle_language()
+            for mode in ("GAME", "AUDIO", "MIX"):
+                self.gui.audio_haptics_mode_var.set(mode)
+                self.root.update()
+                layout[language, mode] = (
+                    self.gui.main_frame.winfo_reqheight(),
+                    notebook.winfo_height(),
+                    status.winfo_y(),
+                )
+                self.assertTrue(mix_scale.winfo_ismapped(), mode)
+                self.assertEqual(mix_scale.instate(["disabled"]), mode != "MIX", mode)
+            self.assertEqual(len({layout[language, mode] for mode in ("GAME", "AUDIO", "MIX")}), 1, layout)
+            # No tab is taller than the one that already sets the height.
+            other_tabs = [
+                notebook.nametowidget(tab).winfo_reqheight()
+                for tab in notebook.tabs()
+                if notebook.nametowidget(tab) is not self.gui.audio_haptics_response_frame.master
+            ]
+            self.assertLessEqual(
+                self.gui.audio_haptics_response_frame.master.winfo_reqheight(), max(other_tabs)
+            )
+        # The status rows sit at the bottom of the right column.
+        right = self.gui.right_frame
+        self.assertEqual(status.winfo_y() + status.winfo_height(), right.winfo_height())
+        self.pump()
+
+    def test_unsaved_changes_are_listed_and_reverted(self):
+        self.gui.lf_strength_var.set("0.44")
+        self.gui.button_vars["A"].set("KEYBOARD:CTRL+A")
+        self.assertTrue(self.gui.has_unsaved_changes())
+
+        lines = self.gui.describe_unsaved_changes()
+
+        self.assertTrue(any(
+            line.startswith("Rumble · LF strength:") and line.endswith("→ 0.44")
+            for line in lines
+        ), lines)
+        self.assertTrue(any(line.startswith("Button mapping · A:") for line in lines), lines)
+        for line in lines:
+            self.assertNotRegex(line, r"[一-鿿]")
+
+        self.gui.revert_unsaved_changes()
+        self.pump()
+        self.assertFalse(self.gui.has_unsaved_changes())
+        self.assertEqual(self.gui.describe_unsaved_changes(), [])
+        self.assertNotEqual(float(self.gui.lf_strength_var.get()), 0.44)
+
+    def test_unsaved_changes_prompt_lists_changes_and_returns_each_choice(self):
+        # Showing the window must not also start the leave-window prompt.
+        self.gui._check_focus_save_prompt = Mock()
+        self.root.deiconify()
+        self.gui.lf_strength_var.set("0.44")
+        seen = {}
+
+        def descendants(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from descendants(child)
+
+        def press(label):
+            def find_and_press():
+                for window in self.root.winfo_children():
+                    if not isinstance(window, tk.Toplevel):
+                        continue
+                    widgets = list(descendants(window))
+                    texts = [
+                        widget.get("1.0", "end").strip()
+                        for widget in widgets
+                        if isinstance(widget, tk.Text)
+                    ]
+                    buttons = {
+                        str(widget.cget("text")): widget
+                        for widget in widgets
+                        if isinstance(widget, ttk.Button)
+                    }
+                    seen.update(title=window.title(), texts=texts, buttons=sorted(buttons))
+                    buttons[label].invoke()
+                    return
+                self.root.after(20, find_and_press)
+            self.root.after(20, find_and_press)
+
+        for label, expected in (
+            ("Cancel", "cancel"),
+            ("Save/Apply", "save"),
+            ("Revert", "revert"),
+        ):
+            with self.subTest(label=label):
+                press(label)
+                choice = REAL_PROMPT_UNSAVED_CHANGES(
+                    self.gui, "目前方案有尚未儲存的變更。"
+                )
+                self.assertEqual(choice, expected)
+                self.assertEqual(seen["title"], "Unsaved Settings")
+                self.assertEqual(seen["buttons"], ["Cancel", "Revert", "Save/Apply"])
+                self.assertIn("Rumble · LF strength:", seen["texts"][0])
+        # The prompt only answers; the caller decides what to do.
+        self.assertTrue(self.gui.has_unsaved_changes())
+        self.pump()
+
+    def test_close_and_restart_follow_the_unsaved_prompt_choice(self):
+        self.gui.lf_strength_var.set("0.44")
+        saved_strength = config_utils.read_profile("General", self.profiles).get("rumble", "lf_strength")
+        with (
+            patch.object(self.gui, "prompt_unsaved_changes", return_value="revert"),
+            patch.object(self.gui, "refresh_vigembus_status", return_value=False),
+            patch.object(self.gui, "prompt_vigembus_install", return_value=False),
+        ):
+            self.gui.restart_main()
+        self.assertFalse(self.gui.has_unsaved_changes())
+        self.assertEqual(
+            config_utils.read_profile("General", self.profiles).get("rumble", "lf_strength"),
+            saved_strength,
+        )
+
+        self.gui.lf_strength_var.set("0.45")
+        with (
+            patch.object(self.gui, "prompt_unsaved_changes", return_value="save"),
+            patch.object(self.gui, "_close_mode_warning_is_suppressed", return_value=False),
+            patch.object(self.gui, "_prompt_close_mode_warning", return_value=(False, False)),
+        ):
+            self.gui.on_close()
+        self.assertTrue(self.root.winfo_exists())
+        self.assertEqual(
+            config_utils.read_profile("General", self.profiles).getfloat("rumble", "lf_strength"),
+            0.45,
+        )
+
+        self.gui.lf_strength_var.set("0.46")
+        before = (self.profiles / "General.ini").read_bytes()
+        with (
+            patch.object(self.gui, "prompt_unsaved_changes", return_value="revert"),
+            patch.object(self.gui, "_close_mode_warning_is_suppressed", return_value=True),
+        ):
+            self.gui.on_close()
+        self.assertFalse(self.root.tk.call("info", "commands", str(self.root)))
+        self.assertEqual((self.profiles / "General.ini").read_bytes(), before)
+        self.close_gui()
+
+    def test_close_and_restart_prompts_name_the_system_default(self):
+        self.gui.apply_selected_profile("System Default")
+        self.gui.lf_strength_var.set("0.39")
+        with patch.object(self.gui, "prompt_unsaved_changes", return_value="cancel") as prompt:
+            self.gui.restart_main()
+            self.gui.on_close()
+        messages = [call.args[0] for call in prompt.call_args_list]
+        self.assertEqual(len(messages), 2)
+        for message in messages:
+            self.assertTrue(message.startswith("系統預設"), message)
+            self.assertIsNotNone(localization.EN_TEXT.get(message), message)
+        self.assertTrue(self.root.winfo_exists())
+        self.pump()
+
     def test_cancel_close_then_save_close_and_reopen(self):
         self.gui.lf_strength_var.set("0.44")
-        with patch.object(config_gui.messagebox, "askyesno", return_value=False):
+        with patch.object(self.gui, "prompt_unsaved_changes", return_value="cancel"):
             self.gui.on_close()
         self.assertTrue(self.root.winfo_exists())
         self.assertFalse(self.gui._close_in_progress)

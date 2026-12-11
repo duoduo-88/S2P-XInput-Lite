@@ -1,12 +1,19 @@
 """Convert Windows system-output audio into LF/HF rumble levels."""
 
+import ctypes
 import math
+import sys
 import time
 import threading
 from collections import deque, namedtuple
 from functools import lru_cache
 
 import numpy as np
+from audio_sources import (
+    ProcessLoopbackMixer,
+    parse_source_list,
+    process_loopback_supported,
+)
 from console_i18n import current_language
 from console_i18n import localized_print as print
 
@@ -150,13 +157,31 @@ SUSTAIN_MIN_EVIDENCE = 0.30
 # faint sound can actually pull the frequency down instead of freezing it.
 TEXTURE_VALID_PRESENCE = 0.50
 
+# Repeated hits.  A bass line, a drum pattern or automatic fire hits again
+# every few hundred ms.  Each hit raised the pitch and each ring-out lowered
+# it, so a held bass line swung the frequency up and down on every note and
+# felt like random shaking.  Hit activity is the punch averaged over about
+# a second; once hits keep coming the hit raise and the decay drop shrink,
+# so a repeating pattern keeps a steady pitch while a lone hit still flicks
+# high and rings down.  Busy music averages 0.10-0.20, a lone hit about
+# 0.01, and fire at ten shots a second about 0.06.
+REPEAT_ACTIVITY_SECONDS = 1.0
+# Activity where the damping starts and where it is full.
+REPEAT_ACTIVITY = (0.03, 0.10)
+# Share of the hit raise, decay drop and sustain drop kept for a steady
+# pattern.
+REPEAT_TEXTURE_KEEP = 0.30
+# A steady pattern also follows the spectrum this many times slower, so the
+# mix shifting under each note does not jitter the pitch either.
+REPEAT_TILT_SLOWDOWN = 3.0
+
 TextureState = namedtuple(
-    "TextureState", "transient sustain_age decay loudness_ref"
+    "TextureState", "transient sustain_age decay loudness_ref activity"
 )
 
 
 def _empty_texture_state():
-    return TextureState(0.0, 0.0, 0.0, 0.0)
+    return TextureState(0.0, 0.0, 0.0, 0.0, 0.0)
 
 
 def _smoothstep(value):
@@ -236,6 +261,11 @@ def _texture_offset(features, tactile, texture_state, block_seconds):
         LOUDNESS_REF_RISE_SECONDS
         if slow > texture_state.loudness_ref else LOUDNESS_REF_FALL_SECONDS,
     )
+    punch = _clamp01(tactile.punch) if features.valid else 0.0
+    activity = _follow_feature_envelope(
+        texture_state.activity, punch, block_seconds,
+        REPEAT_ACTIVITY_SECONDS,
+    )
     if not features.valid:
         # Silence carries no texture; the caller holds the tilt itself.
         return 0.0, TextureState(
@@ -243,6 +273,7 @@ def _texture_offset(features, tactile, texture_state, block_seconds):
             texture_state.sustain_age * sustain_decay,
             texture_state.decay * transient_decay,
             loudness_ref,
+            activity,
         )
 
     signed_decay = (slow - features.fast_envelope) / max(1e-6, slow)
@@ -253,8 +284,9 @@ def _texture_offset(features, tactile, texture_state, block_seconds):
         TEXTURE_DECAY_SMOOTH_SECONDS,
     )
 
-    punch = _clamp01(tactile.punch)
     transient = max(punch, texture_state.transient * transient_decay)
+    repeating = _repeating(activity)
+    movement = 1.0 - (1.0 - REPEAT_TEXTURE_KEEP) * repeating
     age = texture_state.sustain_age
     if punch >= SUSTAIN_ONSET_PUNCH:
         age *= math.exp(-block_seconds / TILT_RISE_SECONDS)
@@ -272,12 +304,22 @@ def _texture_offset(features, tactile, texture_state, block_seconds):
     # The slow envelope reads an isolated click as faint, so a hit overrides
     # the quiet drop: faintness only lowers continuous sound.
     offset = (
-        TEXTURE_TRANSIENT_RAISE * transient
-        - TEXTURE_DECAY_DROP * decaying
+        movement * (
+            TEXTURE_TRANSIENT_RAISE * transient
+            - TEXTURE_DECAY_DROP * decaying
+            - TEXTURE_SUSTAIN_DROP * age
+        )
         - TEXTURE_QUIET_DROP * (1.0 - loud) * (1.0 - transient)
-        - TEXTURE_SUSTAIN_DROP * age
     )
-    return offset, TextureState(transient, age, decay, loudness_ref)
+    return offset, TextureState(transient, age, decay, loudness_ref, activity)
+
+
+def _repeating(activity):
+    """Return 0..1, how much the hits form a steady pattern."""
+    return _smoothstep(
+        (float(activity) - REPEAT_ACTIVITY[0])
+        / (REPEAT_ACTIVITY[1] - REPEAT_ACTIVITY[0])
+    )
 
 
 def _texture_tilt(spectral_tilt, offset):
@@ -493,6 +535,67 @@ def _dsp_v2_targets(
     return lf_target, hf_target, next_state, features, tactile
 
 
+# HF Rhythm.  HF follows the absolute level of the mid and high bands, but
+# music keeps most of its energy in the bass: a strummed or plucked
+# instrument over a bass drone is 10-20 dB quieter than the drone, so even
+# the top band gains leave HF at a few percent and the beat is lost under LF.
+# HF Rhythm adds a short HF pulse on each sharp attack in the mid and high
+# bands, with a fixed extra gain of its own.
+#
+# An attack is a jump of the combined Mid-Ultra level within one analysis
+# window (20 ms) over the lowest level in it.  A strum, pluck or drum gets
+# there that fast; a crescendo, a held note swelling, vibrato and bow
+# changes rise far slower and are not attacks.  The bands are read combined,
+# so a melody moving from band to band keeps the level steady and its note
+# changes are not attacks either.
+#
+# The gain is fixed and follows Strength, like the rest of audio rumble, and
+# is never adapted to recent loudness: quiet music stays light.
+HF_RHYTHM_BANDS = slice(2, 6)
+# Gate-adjusted mid/high level times Strength that gives a full pulse.  At
+# the Audio profile's Strength a loud strum (about -17 dBFS) is full; one
+# 6 dB quieter is about a third.
+HF_RHYTHM_GAIN = 30.0
+# The attack must happen within this many hops (one 20 ms analysis window).
+HF_RHYTHM_ATTACK_HOPS = 4
+# Rise over the lowest level in that window, as a share of the current
+# level, where an attack starts to count and where it is full.  An attack
+# out of silence reads 1.0.
+HF_RHYTHM_JUMP = (0.35, 0.70)
+# How long the felt pulse of one attack lasts.
+HF_RHYTHM_PULSE_SECONDS = 0.060
+# How far a full pulse at the slider's top pushes HF toward its ceiling.
+# HF is sharper to the hand than LF: a push of about 0.15 sits level with
+# the bass rumble, and 0.40 already feels stronger than it, so the slider
+# spans 0-0.40 and its middle lands near the natural setting.
+HF_RHYTHM_MAX_PUSH = 0.40
+
+HFRhythmState = namedtuple("HFRhythmState", "history pulse")
+
+
+def _empty_hf_rhythm_state():
+    return HFRhythmState((), 0.0)
+
+
+def _hf_rhythm_level(energies, state, block_seconds, strength):
+    """Return the 0..1 HF pulse for sharp mid/high attacks."""
+    block_seconds = max(0.0, float(block_seconds))
+    level = math.sqrt(sum(
+        max(0.0, float(value)) ** 2 for value in energies[HF_RHYTHM_BANDS]
+    ))
+    lowest = min(state.history, default=0.0)
+    jump = (level - lowest) / level if level > 0.0 else 0.0
+    start, full = HF_RHYTHM_JUMP
+    attack = _smoothstep((jump - start) / (full - start)) * min(
+        1.0, level * HF_RHYTHM_GAIN * max(0.0, float(strength))
+    )
+    pulse = max(attack, state.pulse * math.exp(
+        -block_seconds / HF_RHYTHM_PULSE_SECONDS
+    ))
+    history = (state.history + (level,))[-HF_RHYTHM_ATTACK_HOPS:]
+    return pulse, HFRhythmState(history, pulse)
+
+
 # Voice Suppression.  Dialogue sits on the same bands as tactile body: voice
 # fundamentals (~85-255 Hz) fall in L-Mid, which routes almost entirely to LF,
 # so speech becomes a constant hum and leaves no headroom for the impacts that
@@ -541,6 +644,23 @@ VOICE_ENERGY_SECONDS = 0.200
 # High bands keep most of their level: sibilance is quiet in rumble, and
 # gunshots and debris live there.
 VOICE_BAND_WEIGHTS = (1.00, 1.00, 1.00, 0.90, 0.85, 0.60)
+# Only the centre of the stereo image is cut.  Lead vocals and dialogue are
+# mixed identically into both channels, while guitars, keys and most effects
+# are panned or spread.  Cutting whole bands also took the instruments under
+# a singer with it, and the bass with the Low band (a third of LF in a song).
+# Per FFT bin, spread = |L - R| / (|L| + |R|): at or below the first value
+# the bin counts as centre and is cut in full, at or above the second it is
+# kept in full.  A source panned 80/60 reads about 0.14.  A mono endpoint
+# has no spread, so everything in the voice's range is cut as before.  Bins
+# below the voice band (VOICE_FOCUS_HZ) are never cut: the kick and the bass
+# line live there, not the voice.
+VOICE_CENTRE_SPREAD = (0.10, 0.40)
+# The Low band's top (80-120 Hz) holds a low voice's fundamental, but in a
+# song it holds the bass guitar's notes too, also mixed to the centre.  It
+# is cut only while the sound above it is close to mono (side power below
+# this share of the middle's): mono video still loses a deep voice's hum,
+# while a stereo mix keeps its bass line.
+VOICE_LOW_MONO_SIDE_SHARE = 0.05
 # A sound louder than this multiple of the tracked voice level keeps the
 # excess, so impacts under dialogue still come through.  Speech level varies
 # from syllable to syllable; the margin keeps a stressed syllable from
@@ -658,19 +778,125 @@ def _follow_voice_profile(profile, levels, voiced, block_seconds):
     return tuple(result)
 
 
-def _suppress_voice(levels, gains, profile):
+def _suppress_voice(levels, gains, profile, free_levels=None):
     """Cut voice while keeping whatever rises above the speaker's level.
 
-    A punch or explosion under dialogue is louder than the voice, so the
-    part above ``VOICE_HEADROOM`` times the tracked voice level passes even
-    while the voice cut is active.
+    ``free_levels`` are the same bands without the centre of the stereo
+    image (see ``_voice_free_ratios``); only the difference between the two
+    is cut.  Without them the whole level is cut.  A punch or explosion under
+    dialogue is louder than the voice, so the part above ``VOICE_HEADROOM``
+    times the tracked voice level passes even while the voice cut is active.
     """
+    if free_levels is None:
+        free_levels = (0.0,) * len(levels)
     return tuple(
-        max(0.0, level * gain, level - VOICE_HEADROOM * voice * weight)
-        for level, gain, voice, weight in zip(
-            levels, gains, profile, VOICE_BAND_WEIGHTS
+        max(
+            0.0,
+            min(free, level) + (level - min(free, level)) * gain,
+            level - VOICE_HEADROOM * voice * weight,
+        )
+        for level, gain, voice, weight, free in zip(
+            levels, gains, profile, VOICE_BAND_WEIGHTS, free_levels
         )
     )
+
+
+# Channels after front left/right that carry no side, by channel count, in
+# the Windows speaker order.  3.0/2.1 and 4.1/5.0 have one centre or LFE
+# channel; quad (FL FR BL BR) has none, so its rear pair keeps its sides;
+# 6.1 adds a back centre to 5.1's centre and LFE.
+_SHARED_CHANNELS = {3: (2,), 4: (), 5: (2,), 6: (2, 3), 7: (2, 3, 4), 8: (2, 3)}
+
+
+def _stereo_pair(samples):
+    """Return ``(frames, 2)`` left/right for any channel layout.
+
+    Mono is copied to both sides.  Centre, LFE and back-centre channels go
+    to both sides and the side and rear pairs to their side, so dialogue on
+    the centre channel reads as centre and a sound panned to the rear left
+    still reads as left.
+    """
+    data = np.asarray(samples, dtype=np.float32)
+    if data.ndim == 1:
+        data = data[:, None]
+    channel_count = int(data.shape[1])
+    if channel_count == 1:
+        return np.repeat(data, 2, axis=1)
+    if channel_count == 2:
+        return data
+    left = data[:, 0].copy()
+    right = data[:, 1].copy()
+    shared_channels = _SHARED_CHANNELS.get(channel_count, (2, 3))
+    if shared_channels:
+        shared = np.sum(data[:, list(shared_channels)], axis=1) * 0.7
+        left += shared
+        right += shared
+    sided = [
+        index for index in range(2, channel_count)
+        if index not in shared_channels
+    ]
+    for position, index in enumerate(sided):
+        if position % 2 == 0:
+            left += data[:, index]
+        else:
+            right += data[:, index]
+    return np.stack((left, right), axis=1)
+
+
+def _voice_free_ratios(stereo, sample_rate, low_samples=None):
+    """Per band, the RMS share left after cutting the stereo centre.
+
+    ``stereo`` is the ``(frames, 2)`` analysis window; ``low_samples`` is the
+    hearing-weighted mono copy the Low band is read from.  Returns 0..1 RMS
+    multipliers, 1.0 for a silent band.
+    """
+    data = np.asarray(stereo, dtype=np.float32)
+    sample_count = int(data.shape[0])
+    if sample_count < 8 or sample_rate <= 0:
+        return (1.0,) * len(AUDIO_BANDS_HZ)
+    window, _denominator, band_bins = _spectral_plan(
+        sample_count, float(sample_rate)
+    )
+    left = np.fft.rfft(data[:, 0] * window)
+    right = np.fft.rfft(data[:, 1] * window)
+    middle = 0.5 * (left + right)
+    power = middle.real * middle.real + middle.imag * middle.imag
+    difference = 0.5 * (left - right)
+    spread = np.abs(left - right) / np.maximum(
+        np.abs(left) + np.abs(right), 1e-12
+    )
+    centre, side = VOICE_CENTRE_SPREAD
+    keep = np.clip((spread - centre) / (side - centre), 0.0, 1.0)
+    below_voice = int(math.ceil(
+        VOICE_FOCUS_HZ[0] * sample_count / float(sample_rate)
+    ))
+    keep[:below_voice] = 1.0
+    low_start, low_stop = band_bins[0]
+    above_low = slice(low_stop, None)
+    middle_above = float(np.sum(power[above_low]))
+    side_above = float(np.sum(
+        difference.real[above_low] ** 2 + difference.imag[above_low] ** 2
+    ))
+    width = (
+        _clamp01(side_above / (VOICE_LOW_MONO_SIDE_SHARE * middle_above))
+        if middle_above > 1e-20 else 0.0
+    )
+    keep[low_start:low_stop] = np.maximum(keep[low_start:low_stop], width)
+    if low_samples is not None and len(low_samples) == sample_count:
+        low = np.fft.rfft(np.asarray(low_samples, dtype=np.float32) * window)
+        low_power = low.real * low.real + low.imag * low.imag
+    else:
+        low_power = power
+    ratios = []
+    for index, (start, stop) in enumerate(band_bins):
+        source = low_power if index == 0 else power
+        total = float(np.sum(source[start:stop]))
+        if total <= 1e-20:
+            ratios.append(1.0)
+            continue
+        kept = float(np.sum(source[start:stop] * keep[start:stop]))
+        ratios.append(math.sqrt(min(1.0, max(0.0, kept / total))))
+    return tuple(ratios)
 
 
 def _downmix(samples):
@@ -689,11 +915,13 @@ def _downmix(samples):
     return np.sum(data, axis=1) / float(min(channel_count, 2))
 
 
-def _spectral_band_rms(samples, sample_rate):
+def _spectral_band_rms(samples, sample_rate, low_samples=None):
     """Return low-latency, window-corrected RMS for the six bands.
 
     ``samples`` is either mono ``(frames,)`` or ``(frames, channels)``,
-    which is downmixed by ``_downmix``.
+    which is downmixed by ``_downmix``.  ``low_samples``, when given, is a
+    mono copy of the same window that the Low band is read from instead
+    (the hearing-weighted stream, see ``_LowHearingFilter``).
     """
     mono = _downmix(samples)
     sample_count = int(mono.size)
@@ -702,13 +930,83 @@ def _spectral_band_rms(samples, sample_rate):
     window, denominator, band_bins = _spectral_plan(
         sample_count, float(sample_rate)
     )
-    spectrum = np.fft.rfft(mono * window)
-    power = np.abs(spectrum) ** 2
+    power = np.abs(np.fft.rfft(mono * window)) ** 2
+    if low_samples is not None and len(low_samples) == sample_count:
+        low_power = np.abs(np.fft.rfft(
+            np.asarray(low_samples, dtype=np.float32) * window
+        )) ** 2
+    else:
+        low_power = power
     levels = []
-    for start, stop in band_bins:
-        band_power = float(np.sum(power[start:stop]))
+    for index, (start, stop) in enumerate(band_bins):
+        source = low_power if index == 0 else power
+        band_power = float(np.sum(source[start:stop]))
         levels.append(math.sqrt(max(0.0, 2.0 * band_power / denominator)))
     return tuple(levels)
+
+
+# Low-band hearing weight.  Mastered music often carries a sub-bass line at
+# 40-60 Hz as its loudest component, louder than everything above 300 Hz,
+# yet the ear barely hears it: at ordinary listening levels 50 Hz needs
+# about 7 dB more than 100 Hz to sound as loud, 40 Hz about 10 dB, and small
+# speakers and headphones reproduce it weakly.  Read unweighted, such a line
+# keeps LF rumbling hard through passages that sound light.  The Low band is
+# therefore read through a second-order Butterworth high-pass at this
+# corner: about 0.97 at 100 Hz, 0.82 at 60 Hz, 0.71 at 50 Hz, 0.54 at
+# 40 Hz.  A 65 Hz corner followed hearing more closely but took a third to
+# a half off kick drums, whose fundamental sits at 50-60 Hz, and the beat
+# felt weak; at 50 Hz the kick stays and the deepest sub-bass still drops.
+# The 20 ms analysis window cannot tell 46 Hz from 60 Hz (its bins are
+# 50 Hz apart), so the weighting is a real filter on the audio rather than
+# a weight on the bins.
+#
+# The corner is the Low Cut setting.  It follows what the speakers can
+# play: with a subwoofer or sealed headphones the sub-bass is heard and
+# felt, and 0 turns the weighting off.
+AUDIO_LOW_HEARING_CORNER_HZ = 50.0
+AUDIO_LOW_CUT_MAX_HZ = 80.0
+# A 20 ms window holds only one or two cycles of a 40-70 Hz bass, so the Low
+# reading of a perfectly steady bass note swings 15-30% from hop to hop with
+# the wave's phase.  Felt through the fast attack and slower release, that
+# swing turns a held bass into a grainy sawtooth.  The Low band therefore
+# reads the highest of its last few hops: a rise still shows at once, a
+# steady note swings only 3-9%, and a note's end comes at most 10 ms later.
+AUDIO_LOW_HOLD_HOPS = 3
+
+
+class _LowHearingFilter:
+    """Causal second-order Butterworth high-pass, kept across hops."""
+
+    def __init__(self, sample_rate, corner_hz=AUDIO_LOW_HEARING_CORNER_HZ):
+        omega = 2.0 * math.pi * float(corner_hz) / float(sample_rate)
+        cos_omega = math.cos(omega)
+        alpha = math.sin(omega) / (2.0 * math.sqrt(0.5))
+        a0 = 1.0 + alpha
+        self.b0 = (1.0 + cos_omega) / 2.0 / a0
+        self.b1 = -(1.0 + cos_omega) / a0
+        self.b2 = self.b0
+        self.a1 = -2.0 * cos_omega / a0
+        self.a2 = (1.0 - alpha) / a0
+        self.reset()
+
+    def reset(self):
+        self.x1 = self.x2 = self.y1 = self.y2 = 0.0
+
+    def process(self, samples):
+        b0, b1, b2, a1, a2 = self.b0, self.b1, self.b2, self.a1, self.a2
+        x1, x2, y1, y2 = self.x1, self.x2, self.y1, self.y2
+        output = []
+        append = output.append
+        for x in np.asarray(samples, dtype=np.float64).tolist():
+            y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2, x1 = x1, x
+            y2, y1 = y1, y
+            append(y)
+        # Denormals after long silence would slow the loop to a crawl.
+        if abs(y1) < 1e-20 and abs(y2) < 1e-20:
+            y1 = y2 = 0.0
+        self.x1, self.x2, self.y1, self.y2 = x1, x2, y1, y2
+        return np.asarray(output, dtype=np.float32)
 
 
 @lru_cache(maxsize=8)
@@ -742,12 +1040,187 @@ def _spectral_plan(sample_count, sample_rate):
     return window, denominator, tuple(band_bins)
 
 
+# Onset correction.  Even the asymmetric window gives the newest 5 ms hop
+# only about a third of its energy, so a sound that has just started reads
+# at 31-58% of its level (bass lowest) and a short hit reaches its peak
+# reading only after about 15 ms.  When the newest hop is clearly louder
+# than the hops just before it, the window reading is split into the old
+# sound and the new hop, and each band is lifted to the level the new hop
+# implies.  Hop energy over the mean of the previous hops: where the lift
+# starts and where it is full.  Steady bass swings far less than this
+# between hops, so it is left alone.
+ONSET_RATIO_START = 2.5
+ONSET_RATIO_FULL = 6.0
+ONSET_HISTORY_HOPS = 3
+# The next window still reads low, but it no longer holds only one hop of
+# the new sound; correcting it again overshoots (a 40 Hz tone read 152%).
+ONSET_COOLDOWN_HOPS = 2
+ONSET_MIN_ENERGY = 1e-6
+
+
+@lru_cache(maxsize=8)
+def _newest_hop_share(sample_count, hop_frames, sample_rate):
+    """Return the share of window energy that falls on the newest hop."""
+    window, _denominator, _bins = _spectral_plan(sample_count, sample_rate)
+    weights = np.asarray(window, dtype=np.float64) ** 2
+    total = float(np.sum(weights))
+    if total <= 0.0 or hop_frames <= 0:
+        return 1.0
+    return max(1e-3, min(1.0, float(np.sum(weights[-hop_frames:])) / total))
+
+
+def _onset_strength(hop_energy, history):
+    """Return 0..1: how clearly this hop starts a new, louder sound."""
+    if hop_energy <= ONSET_MIN_ENERGY:
+        return 0.0
+    before = sum(history) / len(history) if history else 0.0
+    ratio = hop_energy / max(before, 1e-8)
+    position = (ratio - ONSET_RATIO_START) / (
+        ONSET_RATIO_FULL - ONSET_RATIO_START
+    )
+    position = max(0.0, min(1.0, position))
+    return position * position * (3.0 - 2.0 * position)
+
+
+def _onset_corrected_band_rms(band_rms, previous_band_rms, onset, new_share):
+    """Lift each band toward the level the newest hop implies.
+
+    The window reading is old_level^2 * (1 - share) + new_level^2 * share,
+    with the previous reading standing in for the old level.  The lift is
+    capped at what a sound starting in the newest hop can be under-read by,
+    and never lowers a band.
+    """
+    if onset <= 0.0 or not 0.0 < new_share < 1.0:
+        return tuple(band_rms)
+    cap = 1.0 / math.sqrt(new_share)
+    corrected = []
+    for level, old in zip(band_rms, previous_band_rms):
+        level = max(0.0, float(level))
+        old = max(0.0, float(old))
+        new_energy = (level * level - old * old * (1.0 - new_share)) / new_share
+        estimate = min(math.sqrt(max(0.0, new_energy)), level * cap)
+        corrected.append(level + onset * max(0.0, estimate - level))
+    return tuple(corrected)
+
+
+# The default Windows playback device, read through Core Audio so a change
+# is seen without restarting PortAudio, whose device list is fixed when it
+# starts.  Audio software that adds or switches the default device (a virtual
+# sound card, an effects app, Bluetooth headphones) would otherwise leave the
+# capture on the old device until the controller is reconnected.
+_CLSID_MM_DEVICE_ENUMERATOR = "{BCDE0395-E52F-467C-8E3D-C4579291692E}"
+_IID_IMM_DEVICE_ENUMERATOR = "{A95664D2-9614-4F35-A746-DE8DB63617E6}"
+_E_RENDER = 0
+_E_CONSOLE = 0
+_CLSCTX_ALL = 0x17
+_COINIT_APARTMENTTHREADED = 0x2
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_ulong),
+        ("Data2", ctypes.c_ushort),
+        ("Data3", ctypes.c_ushort),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+@lru_cache(maxsize=1)
+def _ole32():
+    ole32 = ctypes.WinDLL("ole32")
+    ole32.CLSIDFromString.argtypes = (
+        ctypes.c_wchar_p, ctypes.POINTER(_GUID),
+    )
+    ole32.CLSIDFromString.restype = ctypes.c_long
+    ole32.CoInitializeEx.argtypes = (ctypes.c_void_p, ctypes.c_ulong)
+    ole32.CoInitializeEx.restype = ctypes.c_long
+    ole32.CoUninitialize.argtypes = ()
+    ole32.CoUninitialize.restype = None
+    ole32.CoCreateInstance.argtypes = (
+        ctypes.POINTER(_GUID), ctypes.c_void_p, ctypes.c_ulong,
+        ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p),
+    )
+    ole32.CoCreateInstance.restype = ctypes.c_long
+    ole32.CoTaskMemFree.argtypes = (ctypes.c_void_p,)
+    ole32.CoTaskMemFree.restype = None
+    return ole32
+
+
+def _com_method(obj, index, *argtypes):
+    vtable = ctypes.cast(
+        obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))
+    )[0]
+    prototype = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)
+    return prototype(vtable[index])
+
+
+def _default_render_endpoint_id():
+    """Return the default playback endpoint's ID, or None if unknown."""
+    if sys.platform != "win32":
+        return None
+    try:
+        ole32 = _ole32()
+    except (OSError, AttributeError):
+        return None
+    hr = ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
+    # S_OK and S_FALSE must be balanced; a thread already in another COM
+    # mode can still make the calls.
+    initialized = hr in (0, 1)
+    enumerator = ctypes.c_void_p()
+    device = ctypes.c_void_p()
+    text = ctypes.c_void_p()
+    try:
+        clsid = _GUID()
+        iid = _GUID()
+        if (
+            ole32.CLSIDFromString(_CLSID_MM_DEVICE_ENUMERATOR, ctypes.byref(clsid))
+            or ole32.CLSIDFromString(_IID_IMM_DEVICE_ENUMERATOR, ctypes.byref(iid))
+        ):
+            return None
+        if ole32.CoCreateInstance(
+            ctypes.byref(clsid), None, _CLSCTX_ALL, ctypes.byref(iid),
+            ctypes.byref(enumerator),
+        ) or not enumerator.value:
+            return None
+        # IMMDeviceEnumerator::GetDefaultAudioEndpoint
+        get_default = _com_method(
+            enumerator, 4, ctypes.c_int, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_void_p),
+        )
+        if get_default(
+            enumerator, _E_RENDER, _E_CONSOLE, ctypes.byref(device)
+        ) or not device.value:
+            return None
+        # IMMDevice::GetId
+        get_id = _com_method(device, 5, ctypes.POINTER(ctypes.c_void_p))
+        if get_id(device, ctypes.byref(text)) or not text.value:
+            return None
+        return ctypes.wstring_at(text.value)
+    except (OSError, ValueError):
+        return None
+    finally:
+        if text.value:
+            ole32.CoTaskMemFree(text)
+        for interface in (device, enumerator):
+            if interface.value:
+                _com_method(interface, 2)(interface)  # IUnknown::Release
+        if initialized:
+            ole32.CoUninitialize()
+
+
 class AudioHaptics:
     """Capture the default WASAPI loopback device on a background thread."""
 
     # Longer than one WASAPI shared-mode period plus scheduling jitter, so a
     # normally flowing stream never receives synthetic silence.
     LOOPBACK_STALL_SECONDS = 0.040
+    # How often capture checks that it is still on the default playback
+    # device, and how long it waits before retrying after a failure.
+    DEVICE_CHECK_SECONDS = 1.0
+    CAPTURE_RETRY_SECONDS = 2.0
+    # A stream that ran this long before stopping starts a new run of stops,
+    # which is reported again.
+    CAPTURE_STALL_RESET_SECONDS = 30.0
     # Below this envelope level every amplitude rounds to zero.
     IDLE_LEVEL = 1e-3
     # Detail Boost reaches its full lift at this routed level.
@@ -802,6 +1275,17 @@ class AudioHaptics:
         )
         self.voice_suppression = _bounded_float(
             config, section, "voice_suppression", 0.0, 0.0, 1.0
+        )
+        self.low_cut_hz = _bounded_float(
+            config, section, "low_cut_hz", AUDIO_LOW_HEARING_CORNER_HZ,
+            0.0, AUDIO_LOW_CUT_MAX_HZ,
+        )
+        self.hf_rhythm = _bounded_float(
+            config, section, "hf_rhythm", 0.0, 0.0, 1.0
+        )
+        # Applications turned off under Source; empty hears everything.
+        self.excluded_sources = parse_source_list(
+            config.get(section, "excluded_sources", fallback="")
         )
         self.attack_ms = _bounded_float(config, section, "attack_ms", 6, 1, 500)
         self.release_ms = _bounded_float(
@@ -884,46 +1368,163 @@ class AudioHaptics:
             self._level_callback(lf, hf, lf_tilt, hf_tilt)
             return True
 
+    def _wants_source_filter(self):
+        """Whether capture should hear only the applications left on."""
+        return bool(self.excluded_sources) and (
+            process_loopback_supported()
+            and not getattr(self, "_process_loopback_failed", False)
+        )
+
+    def _open_source_mixer(self):
+        """Open per-application capture, or None to hear everything."""
+        if not self._wants_source_filter():
+            if self.excluded_sources and not process_loopback_supported():
+                if not getattr(self, "_source_filter_reported", False):
+                    print(_tr(
+                        "這個 Windows 版本不支援依程式選擇聲音來源"
+                        "（需要 Windows 11），改為聽全部聲音",
+                        "This version of Windows cannot pick sound sources "
+                        "by application (Windows 11 is needed); hearing all "
+                        "sound instead",
+                    ))
+                    self._source_filter_reported = True
+            return None
+        try:
+            return ProcessLoopbackMixer.open(self.excluded_sources)
+        except OSError as exc:
+            self._process_loopback_failed = True
+            print(_tr(
+                f"無法依程式擷取聲音，改為聽全部聲音：{exc}",
+                f"Could not capture sound by application; hearing all "
+                f"sound instead: {exc}",
+            ))
+            return None
+
     def _capture_loop(self, generation, stop_event):
         audio = None
         stream = None
+        retry = False
         try:
-            import pyaudiowpatch as pyaudio
+            mixer = self._open_source_mixer()
+            if mixer is not None:
+                stream = mixer
+                sample_rate = mixer.sample_rate
+                channels = mixer.channels
+                source_name = _tr(
+                    "已排除 " + "、".join(self.excluded_sources),
+                    "excluding " + ", ".join(self.excluded_sources),
+                )
+            else:
+                import pyaudiowpatch as pyaudio
 
-            audio = pyaudio.PyAudio()
-            device = self._default_loopback_device(pyaudio, audio)
-            sample_rate = int(device["defaultSampleRate"])
-            channels = max(1, int(device["maxInputChannels"]))
+                audio = pyaudio.PyAudio()
+                device = self._default_loopback_device(pyaudio, audio)
+                sample_rate = int(device["defaultSampleRate"])
+                channels = max(1, int(device["maxInputChannels"]))
+                source_name = device["name"]
             # Read a small hop for low latency, while retaining a 20 ms
             # rolling window so the lowest EQ bands keep useful resolution.
             hop_frames = max(128, min(512, sample_rate // 200))
             analysis_frames = max(512, min(2048, sample_rate // 50))
-            stream = audio.open(
-                format=pyaudio.paFloat32,
-                channels=channels,
-                rate=sample_rate,
-                input=True,
-                input_device_index=int(device["index"]),
-                frames_per_buffer=hop_frames,
-            )
+            if mixer is None:
+                stream = audio.open(
+                    format=pyaudio.paFloat32,
+                    channels=channels,
+                    rate=sample_rate,
+                    input=True,
+                    input_device_index=int(device["index"]),
+                    frames_per_buffer=hop_frames,
+                )
             with self._lifecycle_lock:
                 if generation == self._generation:
                     self._audio = audio
                     self._stream = stream
-            print(f"音訊震動已啟動：{device['name']}")
-            self._process_stream(
+            if not getattr(self, "_capture_stall_reported", False):
+                print(f"音訊震動已啟動：{source_name}")
+            self._capture_failure_reported = False
+            endpoint = _default_render_endpoint_id()
+            started_at = time.monotonic()
+            stale_reason = {"value": None}
+
+            def capture_is_stale():
+                if (mixer is not None) != self._wants_source_filter():
+                    # Source turned all applications on, or some off.
+                    stale_reason["value"] = "sources"
+                    return True
+                if mixer is not None:
+                    # Follow applications that start or stop playing, and
+                    # a profile that turns different ones off.
+                    mixer.set_excluded(self.excluded_sources)
+                    mixer.refresh()
+                    return False
+                is_active = getattr(stream, "is_active", None)
+                if is_active is not None and not is_active():
+                    stale_reason["value"] = "stalled"
+                    return True
+                current = _default_render_endpoint_id()
+                if (
+                    endpoint is not None
+                    and current is not None
+                    and current != endpoint
+                ):
+                    stale_reason["value"] = "device"
+                    return True
+                return False
+
+            result = self._process_stream(
                 sample_rate,
                 channels,
                 hop_frames,
                 analysis_frames,
                 stream=stream,
                 stop_event=stop_event,
+                device_check=capture_is_stale,
             )
+            if result == "restart" and not stop_event.is_set():
+                if stale_reason["value"] == "sources":
+                    retry = True
+                elif stale_reason["value"] == "device":
+                    self._capture_stall_reported = False
+                    print(_tr(
+                        "Windows 播放裝置已變更，重新開始音訊震動擷取",
+                        "The Windows playback device changed; restarting "
+                        "audio rumble capture",
+                    ))
+                    retry = True
+                else:
+                    # The stream stopped on the same device (another app
+                    # took it exclusively, a driver reset).  Reopening at
+                    # once would cycle PortAudio every second, which can
+                    # crash in ntdll on some systems, so wait like a failed
+                    # open does and report a run of stops only once.
+                    if (
+                        time.monotonic() - started_at
+                        >= self.CAPTURE_STALL_RESET_SECONDS
+                    ):
+                        self._capture_stall_reported = False
+                    if not getattr(self, "_capture_stall_reported", False):
+                        print(_tr(
+                            "音訊震動擷取中斷，稍後自動重新開始",
+                            "Audio rumble capture stopped; restarting it "
+                            "shortly",
+                        ))
+                        self._capture_stall_reported = True
+                    retry = not stop_event.wait(self.CAPTURE_RETRY_SECONDS)
         except ImportError:
             print("音訊震動無法啟動：缺少 PyAudioWPatch；遊戲震動仍可正常使用。")
         except Exception as exc:
             if not stop_event.is_set():
-                print(f"音訊震動擷取失敗：{exc}")
+                # Report once; a device that stays unusable must not flood
+                # the console every retry.
+                if not getattr(self, "_capture_failure_reported", False):
+                    print(f"音訊震動擷取失敗：{exc}")
+                    print(_tr(
+                        "會自動重試，不需要重新連接手把",
+                        "Retrying automatically; there is no need to "
+                        "reconnect the controller",
+                    ))
+                    self._capture_failure_reported = True
+                retry = not stop_event.wait(self.CAPTURE_RETRY_SECONDS)
         finally:
             current_thread = threading.current_thread()
             with self._lifecycle_lock:
@@ -962,7 +1563,7 @@ class AudioHaptics:
                         self._audio = None
                     self._thread = None
                     restart = (
-                        self._restart_after_exit
+                        (self._restart_after_exit or retry)
                         and self.mode in ("AUDIO", "MIX")
                     )
                     self._restart_after_exit = False
@@ -995,7 +1596,13 @@ class AudioHaptics:
         *,
         stream=None,
         stop_event=None,
+        device_check=None,
     ):
+        """Turn the loopback stream into rumble until stopped.
+
+        Returns ``"restart"`` when ``device_check`` reports that the capture
+        no longer follows the default playback device.
+        """
         stream = self._stream if stream is None else stream
         stop_event = self._stop_event if stop_event is None else stop_event
         lf_envelope = 0.0
@@ -1006,12 +1613,24 @@ class AudioHaptics:
         feature_state = _empty_feature_state()
         previous_band_levels = (0.0,) * len(AUDIO_BANDS_HZ)
         previous_feature_levels = (0.0,) * len(AUDIO_BANDS_HZ)
+        previous_band_rms = (0.0,) * len(AUDIO_BANDS_HZ)
+        low_hold = deque(maxlen=AUDIO_LOW_HOLD_HOPS)
+        onset_history = deque(maxlen=ONSET_HISTORY_HOPS)
+        onset_cooldown = 0
+        hf_rhythm_state = _empty_hf_rhythm_state()
         if analysis_frames is None:
             analysis_frames = max(hop_frames, sample_rate // 50)
         analysis_frames = max(hop_frames, int(analysis_frames))
         # Starting with silence lets a new transient affect the first 5 ms
         # update instead of waiting for an entire 20 ms window to fill.
         rolling_audio = np.zeros(analysis_frames, dtype=np.float32)
+        # The same window through the hearing filter, for the Low band.
+        # Rebuilt when Low Cut changes; None when it is off.
+        low_cut = None
+        low_hearing = None
+        rolling_low = np.zeros(analysis_frames, dtype=np.float32)
+        # Left/right of the same window, for Voice Cut's centre cut.
+        rolling_stereo = np.zeros((analysis_frames, 2), dtype=np.float32)
         # Voice detection needs two periods of a low voice, so it keeps its
         # own longer window; the 20 ms band analysis is unchanged.
         voice_frames = max(
@@ -1029,6 +1648,9 @@ class AudioHaptics:
         voice_delay = deque()
 
         hop_seconds = hop_frames / sample_rate
+        new_hop_share = _newest_hop_share(
+            analysis_frames, hop_frames, float(sample_rate)
+        )
         silent_audio = np.zeros(
             (analysis_frames, max(1, int(channels))), dtype=np.float32
         )
@@ -1037,8 +1659,15 @@ class AudioHaptics:
         output_idle = True
         stall_deadline = time.perf_counter() + self.LOOPBACK_STALL_SECONDS
         last_synthetic_time = None
+        next_device_check = time.perf_counter() + self.DEVICE_CHECK_SECONDS
 
         while self._running and not stop_event.is_set():
+            if device_check is not None:
+                now = time.perf_counter()
+                if now >= next_device_check:
+                    next_device_check = now + self.DEVICE_CHECK_SECONDS
+                    if device_check():
+                        return "restart"
             samples = None
             get_read_available = getattr(
                 stream, "get_read_available", None
@@ -1110,21 +1739,66 @@ class AudioHaptics:
                 feature_state = _empty_feature_state()
                 previous_band_levels = (0.0,) * len(AUDIO_BANDS_HZ)
                 previous_feature_levels = (0.0,) * len(AUDIO_BANDS_HZ)
+                previous_band_rms = (0.0,) * len(AUDIO_BANDS_HZ)
+                low_hold.clear()
+                onset_history.clear()
+                onset_cooldown = 0
+                hf_rhythm_state = _empty_hf_rhythm_state()
+                if low_hearing is not None:
+                    low_hearing.reset()
+                rolling_low[:] = 0.0
+                rolling_stereo[:] = 0.0
                 output_idle = True
                 continue
             mono = _downmix(samples)
+            if self.low_cut_hz != low_cut:
+                low_cut = self.low_cut_hz
+                low_hearing = (
+                    _LowHearingFilter(sample_rate, low_cut)
+                    if low_cut > 0.0 else None
+                )
+            low_mono = mono if low_hearing is None else low_hearing.process(mono)
+            pair = _stereo_pair(samples)
             if frame_count >= analysis_frames:
                 rolling_audio[:] = mono[-analysis_frames:]
+                rolling_low[:] = low_mono[-analysis_frames:]
+                rolling_stereo[:] = pair[-analysis_frames:]
             else:
                 rolling_audio[:-frame_count] = rolling_audio[frame_count:]
                 rolling_audio[-frame_count:] = mono
+                rolling_low[:-frame_count] = rolling_low[frame_count:]
+                rolling_low[-frame_count:] = low_mono
+                rolling_stereo[:-frame_count] = rolling_stereo[frame_count:]
+                rolling_stereo[-frame_count:] = pair
             if frame_count >= voice_frames:
                 voice_audio[:] = mono[-voice_frames:]
             else:
                 voice_audio[:-frame_count] = voice_audio[frame_count:]
                 voice_audio[-frame_count:] = mono
-            band_rms = _spectral_band_rms(rolling_audio, sample_rate)
-            hop_rms = math.sqrt(float(np.mean(mono * mono)))
+            band_rms = _spectral_band_rms(
+                rolling_audio, sample_rate, low_samples=rolling_low
+            )
+            low_hold.append(band_rms[0])
+            band_rms = (max(low_hold),) + tuple(band_rms[1:])
+            hop_energy = float(np.mean(mono * mono))
+            hop_rms = math.sqrt(hop_energy)
+            # Only a regular hop has a known share of the window; a longer
+            # synthetic block replaces most of it.
+            onset = (
+                _onset_strength(hop_energy, onset_history)
+                if frame_count == hop_frames else 0.0
+            )
+            if onset_cooldown > 0:
+                onset = 0.0
+                onset_cooldown -= 1
+            elif onset > 0.0:
+                onset_cooldown = ONSET_COOLDOWN_HOPS
+            onset_history.append(hop_energy)
+            raw_band_rms = band_rms
+            band_rms = _onset_corrected_band_rms(
+                band_rms, previous_band_rms, onset, new_hop_share
+            )
+            previous_band_rms = raw_band_rms
             hop_peak = float(np.max(np.abs(mono)))
             feature_energies = tuple(
                 self._feature_energy_from_rms(rms, gain)
@@ -1165,15 +1839,34 @@ class AudioHaptics:
                 voice_gains = _voice_band_gains(
                     voice_evidence * voice_focus, self.voice_suppression
                 )
-                voice_delay.append(
-                    (band_levels, feature_energies, hop_rms, hop_peak)
+                free_rms = tuple(
+                    rms * ratio for rms, ratio in zip(
+                        band_rms,
+                        _voice_free_ratios(
+                            rolling_stereo, sample_rate, rolling_low
+                        ),
+                    )
                 )
+                free_levels = tuple(
+                    self._level_from_rms(rms, gain)
+                    for rms, gain in zip(free_rms, self.band_gains)
+                )
+                free_energies = tuple(
+                    self._feature_energy_from_rms(rms, gain)
+                    for rms, gain in zip(free_rms, self.band_gains)
+                )
+                voice_delay.append((
+                    band_levels, feature_energies, hop_rms, hop_peak,
+                    free_levels, free_energies,
+                ))
                 if len(voice_delay) > voice_delay_hops:
                     (
                         band_levels, feature_energies, hop_rms, hop_peak,
+                        free_levels, free_energies,
                     ) = voice_delay.popleft()
                 else:
                     band_levels = feature_energies = silent_bands
+                    free_levels = free_energies = silent_bands
                     hop_rms = hop_peak = 0.0
                 voice_level_profile = _follow_voice_profile(
                     voice_level_profile, band_levels, voiced, block_seconds
@@ -1185,10 +1878,12 @@ class AudioHaptics:
                 # Both paths are cut, so syllable onsets do not register as
                 # impacts and the routed baseline leaves impact headroom.
                 band_levels = _suppress_voice(
-                    band_levels, voice_gains, voice_level_profile
+                    band_levels, voice_gains, voice_level_profile,
+                    free_levels,
                 )
                 feature_energies = _suppress_voice(
-                    feature_energies, voice_gains, voice_energy_profile
+                    feature_energies, voice_gains, voice_energy_profile,
+                    free_energies,
                 )
             else:
                 voice_evidence = 0.0
@@ -1220,6 +1915,17 @@ class AudioHaptics:
             )
             previous_band_levels = band_levels
             previous_feature_levels = feature_levels
+            # Followed even at 0 so raising the slider during a song starts
+            # from the song's real recent level.
+            rhythm_pulse, hf_rhythm_state = _hf_rhythm_level(
+                feature_energies, hf_rhythm_state, block_seconds,
+                self.strength,
+            )
+            if self.hf_rhythm > 0.0:
+                rhythm_level = (
+                    self.hf_rhythm * HF_RHYTHM_MAX_PUSH * rhythm_pulse
+                )
+                hf_target = hf_target + (1.0 - hf_target) * rhythm_level
             lf_target = self._shape_level(lf_target)
             hf_target = self._shape_level(hf_target)
             (
@@ -1231,14 +1937,18 @@ class AudioHaptics:
             if features.valid:
                 lf_presence = max(lf_presence, TEXTURE_VALID_PRESENCE)
                 hf_presence = max(hf_presence, TEXTURE_VALID_PRESENCE)
-            urgency = texture_state.transient
+            repeating = _repeating(texture_state.activity)
+            urgency = texture_state.transient * (1.0 - repeating)
+            tilt_seconds = block_seconds / (
+                1.0 + (REPEAT_TILT_SLOWDOWN - 1.0) * repeating
+            )
             lf_tilt = _follow_tilt(
                 lf_tilt, _texture_tilt(lf_spectral, texture), lf_presence,
-                block_seconds, urgency,
+                tilt_seconds, urgency,
             )
             hf_tilt = _follow_tilt(
                 hf_tilt, _texture_tilt(hf_spectral, texture), hf_presence,
-                block_seconds, urgency,
+                tilt_seconds, urgency,
             )
             lf_envelope = self._smooth_envelope(
                 lf_envelope, lf_target, block_seconds

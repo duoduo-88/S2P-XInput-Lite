@@ -10,7 +10,12 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from audio_haptics import AudioHaptics, _voice_cues  # noqa: E402
+from audio_haptics import (  # noqa: E402
+    AudioHaptics,
+    _stereo_pair,
+    _voice_cues,
+    _voice_free_ratios,
+)
 
 
 SAMPLE_RATE = 48000
@@ -121,8 +126,103 @@ class VoiceCueTests(unittest.TestCase):
         )
 
 
+def _strums(seconds, seed=5):
+    """Guitar-like strums every 0.5 s, 200-2000 Hz."""
+    count = int(seconds * SAMPLE_RATE)
+    out = np.zeros(count, np.float32)
+    length = int(0.4 * SAMPLE_RATE)
+    for index, start in enumerate(range(0, count, SAMPLE_RATE // 2)):
+        clip = _band_noise(0.4, 200, 2000, seed + index) * _decay(
+            length, 0.004, 0.12
+        )
+        end = min(count, start + length)
+        out[start:end] += clip[:end - start]
+    return _scale_peak(out, 0.35)
+
+
+def _bass(seconds, frequency, peak):
+    t = np.arange(int(seconds * SAMPLE_RATE)) / SAMPLE_RATE
+    return (peak * np.sin(2 * np.pi * frequency * t)).astype(np.float32)
+
+
+def _stereo(centre, left=None, right=None):
+    left = centre if left is None else centre + left
+    right = centre if right is None else centre + right
+    return np.stack((left, right), axis=1).astype(np.float32)
+
+
+class CentreCutTests(unittest.TestCase):
+    def test_centre_sound_is_cut_and_panned_sound_kept(self):
+        t = np.arange(ANALYSIS) / SAMPLE_RATE
+        tone = (0.2 * np.sin(2 * np.pi * 450 * t)).astype(np.float32)
+        centre = _voice_free_ratios(_stereo(tone), SAMPLE_RATE)
+        panned = _voice_free_ratios(
+            _stereo(np.zeros_like(tone), tone, 0.1 * tone), SAMPLE_RATE
+        )
+        self.assertLess(centre[2], 0.05)
+        self.assertGreater(panned[2], 0.95)
+
+    def test_bass_below_the_voice_is_never_cut(self):
+        t = np.arange(ANALYSIS) / SAMPLE_RATE
+        bass = (0.3 * np.sin(2 * np.pi * 50 * t)).astype(np.float32)
+        self.assertGreater(
+            _voice_free_ratios(_stereo(bass), SAMPLE_RATE)[0], 0.9
+        )
+
+    def test_a_deep_voice_in_the_low_band_is_cut_only_in_mono(self):
+        t = np.arange(ANALYSIS) / SAMPLE_RATE
+        hum = (0.2 * np.sin(2 * np.pi * 100 * t)).astype(np.float32)
+        mono = _voice_free_ratios(_stereo(hum), SAMPLE_RATE)
+        guitar = (0.1 * np.sin(2 * np.pi * 700 * t)).astype(np.float32)
+        song = _voice_free_ratios(
+            _stereo(hum, guitar, np.zeros_like(guitar)), SAMPLE_RATE
+        )
+        self.assertLess(mono[0], 0.5)
+        self.assertGreater(song[0], 0.95)
+
+    def test_a_surround_centre_channel_reads_as_centre(self):
+        frames = np.zeros((4, 6), np.float32)
+        frames[:, 2] = 1.0
+        pair = _stereo_pair(frames)
+        np.testing.assert_allclose(pair[:, 0], pair[:, 1])
+        self.assertGreater(float(pair[0, 0]), 0.0)
+
+    def test_quad_rear_channels_keep_their_side(self):
+        # Quad is FL FR BL BR: there is no centre channel to share.
+        frames = np.zeros((4, 4), np.float32)
+        frames[:, 2] = 1.0
+        pair = _stereo_pair(frames)
+        np.testing.assert_allclose(pair[:, 0], 1.0)
+        np.testing.assert_allclose(pair[:, 1], 0.0)
+        frames[:, 2] = 0.0
+        frames[:, 3] = 1.0
+        pair = _stereo_pair(frames)
+        np.testing.assert_allclose(pair[:, 0], 0.0)
+        np.testing.assert_allclose(pair[:, 1], 1.0)
+
+    def test_surround_side_channels_keep_their_side(self):
+        for channel_count, side_left in ((5, 3), (6, 4), (7, 5), (8, 4), (8, 6)):
+            with self.subTest(channels=channel_count, channel=side_left):
+                frames = np.zeros((4, channel_count), np.float32)
+                frames[:, side_left] = 1.0
+                pair = _stereo_pair(frames)
+                np.testing.assert_allclose(pair[:, 0], 1.0)
+                np.testing.assert_allclose(pair[:, 1], 0.0)
+
+    def test_surround_centre_lfe_and_back_centre_read_as_centre(self):
+        for channel_count, shared in ((3, 2), (5, 2), (6, 3), (7, 4), (8, 3)):
+            with self.subTest(channels=channel_count, channel=shared):
+                frames = np.zeros((4, channel_count), np.float32)
+                frames[:, shared] = 1.0
+                pair = _stereo_pair(frames)
+                np.testing.assert_allclose(pair[:, 0], pair[:, 1])
+                self.assertGreater(float(pair[0, 0]), 0.0)
+
+
 class VoiceSuppressionPipelineTests(unittest.TestCase):
     def _run(self, signal, suppression=None, profile="System Default"):
+        pcm = np.asarray(signal, dtype=np.float32)
+        channels = 1 if pcm.ndim == 1 else int(pcm.shape[1])
         config = configparser.ConfigParser()
         self.assertTrue(config.read(
             ROOT / "src" / "profiles" / f"{profile}.ini", encoding="utf-8"
@@ -137,7 +237,6 @@ class VoiceSuppressionPipelineTests(unittest.TestCase):
             config, lambda lf, hf, *_tilts: levels.append((lf, hf))
         )
         stop = threading.Event()
-        pcm = np.asarray(signal, dtype=np.float32)
         chunks = [
             pcm[start:start + HOP].tobytes()
             for start in range(0, len(pcm) - HOP + 1, HOP)
@@ -158,7 +257,8 @@ class VoiceSuppressionPipelineTests(unittest.TestCase):
 
         audio._running = True
         audio._process_stream(
-            SAMPLE_RATE, 1, HOP, ANALYSIS, stream=Stream(), stop_event=stop
+            SAMPLE_RATE, channels, HOP, ANALYSIS, stream=Stream(),
+            stop_event=stop,
         )
         return np.array(levels[:hop_count])
 
@@ -215,6 +315,25 @@ class VoiceSuppressionPipelineTests(unittest.TestCase):
                     cut[window, channel].max(), 0.6 * expected, (at, channel)
                 )
 
+    def test_a_singer_is_cut_but_the_bass_and_guitar_keep_their_rumble(self):
+        # A song: bass line (100 Hz, centre), guitar panned left, singer in
+        # the centre.  Cutting whole bands took the bass and guitar with the
+        # voice; only the centre of the voice's range should go.
+        seconds = 3.0
+        voice = _voiced_speech(seconds, f0=220.0, rms=0.10)
+        guitar = _scale_peak(_strums(seconds), 0.6)
+        bass = _bass(seconds, 100.0, peak=0.1)
+        alone = self._run(_stereo(bass, guitar, 0.15 * guitar), 0.0, "Movie")
+        song = _stereo(voice + bass, guitar, 0.15 * guitar)
+        plain = self._run(song, 0.0, "Movie")
+        cut = self._run(song, 1.0, "Movie")
+        settle = slice(self._hop(0.25), None)
+        alone, plain, cut = (
+            run[settle].mean(axis=0) for run in (alone, plain, cut)
+        )
+        self.assertGreater(cut[0], 0.6 * alone[0])
+        self.assertGreater(cut[1], 0.85 * alone[1])
+        self.assertLess(cut[1] - alone[1], 0.6 * (plain[1] - alone[1]))
 
 if __name__ == "__main__":
     unittest.main()

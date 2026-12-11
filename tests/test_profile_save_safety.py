@@ -88,20 +88,25 @@ class ProfileSaveSafetyTests(unittest.TestCase):
         gui._focus_save_prompt_open = False
         gui.has_unsaved_changes = Mock(return_value=True)
         gui.save_current_profile = Mock()
+        gui.revert_unsaved_changes = Mock()
+        gui.prompt_unsaved_changes = Mock(side_effect=("cancel", "save", "revert"))
+        prompt = gui.prompt_unsaved_changes
 
-        with patch.object(config_gui.messagebox, "askyesno", side_effect=(False, True)) as prompt:
-            gui._check_focus_save_prompt()
-            prompt.assert_not_called()
-            gui._another_app_has_focus.return_value = True
-            gui.has_unsaved_changes.return_value = False
-            gui._check_focus_save_prompt()
-            prompt.assert_not_called()
-            gui.has_unsaved_changes.return_value = True
-            gui._check_focus_save_prompt()
-            gui.save_current_profile.assert_not_called()
-            gui._check_focus_save_prompt()
+        gui._check_focus_save_prompt()
+        prompt.assert_not_called()
+        gui._another_app_has_focus.return_value = True
+        gui.has_unsaved_changes.return_value = False
+        gui._check_focus_save_prompt()
+        prompt.assert_not_called()
+        gui.has_unsaved_changes.return_value = True
+        gui._check_focus_save_prompt()  # Cancel: nothing saved or reverted.
+        gui.save_current_profile.assert_not_called()
+        gui._check_focus_save_prompt()  # Save.
+        gui.revert_unsaved_changes.assert_not_called()
+        gui._check_focus_save_prompt()  # Revert.
 
         gui.save_current_profile.assert_called_once_with(show_message=False)
+        gui.revert_unsaved_changes.assert_called_once_with()
 
     def test_external_compensation_reset_updates_clean_values_and_keeps_local_edits(self):
         gui = self.gui

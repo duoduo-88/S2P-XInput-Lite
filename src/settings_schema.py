@@ -13,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from audio_sources import format_source_list, parse_source_list
 from direction_deadzones import CUSTOM_DEADZONE_KEY, format_custom_zones, parse_custom_zones
 
 
@@ -130,6 +131,13 @@ AUDIO_HAPTICS_SCHEMA = {
     ),
     "voice_suppression": _float(
         "人聲抑制", "voice suppression", 0.0, 1.0, 2
+    ),
+    "hf_rhythm": _float("HF 節奏", "HF rhythm", 0.0, 1.0, 2),
+    "low_cut_hz": _int("低頻削減", "low cut", 0, 80),
+    # Applications that audio rumble does not hear; empty hears all sound.
+    "excluded_sources": SettingSpec(
+        "source_list", "排除的聲音來源", "excluded sound sources",
+        formatter=format_source_list,
     ),
     "noise_gate": _float("噪音閘", "noise gate", 0.0, 0.25, 3),
     "attack_ms": _float("啟動 ms", "attack ms", 1.0, 500.0),
@@ -272,6 +280,8 @@ def _parse_one(spec: SettingSpec, value: Any) -> Any:
         return _parse_output_shape(value)
     if spec.kind == "angular_deadzones":
         return parse_custom_zones(value)
+    if spec.kind == "source_list":
+        return parse_source_list(value)
     return str(value)
 
 

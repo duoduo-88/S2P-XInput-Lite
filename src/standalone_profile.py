@@ -32,6 +32,13 @@ STANDALONE_CHUNK_BYTES = 96
 DEADZONE_EDGES_KEY = "direction_deadzone_edges"
 SUPPORTED_BUTTON_TARGETS = frozenset(XINPUT_BUTTON_TARGETS) | {"NONE"}
 GAMEPAD_COMBO_FEATURE = "standalone_gamepad_combo"
+# [audio_haptics] values that also shape game rumble on the desktop.
+GAME_RUMBLE_AUDIO_KEYS = (
+    "motor_emulation",
+    "freq_range",
+    "final_tail_strength",
+    "final_tail_decay_ms",
+)
 
 
 def _standalone_target_supported(target):
@@ -402,16 +409,20 @@ def compile_standalone_profile(
     for side in ("left", "right"):
         stick = typed_sections[f"stick_direction_{side}"]
         _compile_direction_deadzone(stick, stick["mode"])
-    # Motor Emulation lives with the audio settings on the desktop, but it
-    # shapes game rumble, so firmware that plays XInput rumble needs it too.
-    # Only that one value is taken: the rest of [audio_haptics] needs Windows
-    # audio capture, so a stray value there must not block the export.
+    # Motor Emulation, its Frequency Range and the final-output tail live with
+    # the audio settings on the desktop, but they shape game rumble too, so
+    # firmware that plays XInput rumble needs them.  Only these values are
+    # taken: the rest of [audio_haptics] needs Windows audio capture, so a
+    # stray value there must not block the export.  Firmware that does not
+    # know a key ignores it.
     rumble = dict(typed_sections["rumble"])
-    rumble["motor_emulation"] = normalize_section_values(
+    audio_haptics = normalize_section_values(
         "audio_haptics",
         sections.get("audio_haptics", {}),
         strict=False,
-    )["motor_emulation"]
+    )
+    for key in GAME_RUMBLE_AUDIO_KEYS:
+        rumble[key] = audio_haptics[key]
     document = {
         "schema": STANDALONE_PROFILE_SCHEMA,
         "profile_name": str(profile_name).strip() or "Unnamed",

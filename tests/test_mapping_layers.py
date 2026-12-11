@@ -287,6 +287,26 @@ class MappingLayerTests(unittest.TestCase):
             )
             self.assertFalse((layer_dir / "Mouse (2).json").exists())
 
+    def test_repeated_name_suffix_skips_unmanaged_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            layer_dir = Path(directory)
+            ordinary = layer_dir / "Mouse (2).json"
+            ordinary.write_text('{"name": "notes"}', encoding="utf-8")
+            normalized = normalize_layers(
+                [layer("first", ["GL"]), layer("second", ["GR"])],
+                BASE_BUTTONS, BASE_STICKS, MASKS,
+            )
+            # save_layers must stay safe even if two layers share a name.
+            candidate = [{**item, "name": "Mouse"} for item in normalized]
+
+            save_layers(None, candidate, layer_dir)
+
+            self.assertEqual(
+                ordinary.read_text(encoding="utf-8"), '{"name": "notes"}'
+            )
+            self.assertTrue((layer_dir / "Mouse.json").is_file())
+            self.assertTrue((layer_dir / "Mouse (3).json").is_file())
+
     def test_save_does_not_delete_valid_file_outside_managed_baseline(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

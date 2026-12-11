@@ -42,6 +42,23 @@ class StandaloneProfileTests(unittest.TestCase):
         self.assertEqual(rumble["motor_emulation"], 0.75)
         self.assertEqual(rumble["max_amplitude"], 800)
 
+    def test_frequency_range_and_tail_are_exported_with_rumble(self):
+        settings = _settings()
+        settings["sections"]["audio_haptics"].update(
+            freq_range="0.25", final_tail_strength="0.40", final_tail_decay_ms="180",
+        )
+        rumble = compile_standalone_profile("Action", settings).document["rumble"]
+        self.assertEqual(rumble["freq_range"], 0.25)
+        self.assertEqual(rumble["final_tail_strength"], 0.40)
+        self.assertEqual(rumble["final_tail_decay_ms"], 180.0)
+
+    def test_missing_game_rumble_values_export_their_defaults(self):
+        settings = _settings()
+        settings["sections"]["audio_haptics"] = {}
+        rumble = compile_standalone_profile("Action", settings).document["rumble"]
+        for key in ("motor_emulation", "freq_range", "final_tail_strength", "final_tail_decay_ms"):
+            self.assertIn(key, rumble)
+
     def test_motor_emulation_export_tolerates_bad_audio_values(self):
         settings = _settings()
         settings["sections"]["audio_haptics"].update(

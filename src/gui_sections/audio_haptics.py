@@ -1,6 +1,29 @@
 import tkinter as tk
 from tkinter import ttk
 
+from audio_sources import (
+    format_source_list,
+    list_audio_sessions,
+    parse_source_list,
+    process_loopback_supported,
+)
+from gui_sections.language_rows import register_language_sized_row
+
+
+# Every slider row is as wide as a 7-character label and a 190 px slider.
+# Rows with longer names take a wider label in that language and a shorter
+# slider, so no block widens the right half of the settings window.
+AUDIO_LABEL_CHARS = 7
+AUDIO_SLIDER_LENGTH = 190
+# "LF／HF 重心" needs 10 characters; "LF/HF Balance" needs 12.
+ROUTING_LABEL_CHARS = {"zh": 10, "en": 12}
+# The Chinese names fit the base width; "Motor Emulation" needs 14.
+FINAL_LABEL_CHARS = {"zh": 7, "en": 14}
+# Tight rows keep this tab, with the MIX row always shown, no taller than
+# the tallest other tab, so the notebook and the status rows below it never
+# move when the output source changes.
+ROW_PADY = 1
+GROUP_PADDING = (10, 5)
 
 AUDIO_ATTACK_VALUES = (
     1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 35, 50, 75, 100,
@@ -25,8 +48,10 @@ def build_audio_haptics_section(gui, mapping_notebook):
     mapping_notebook.add(audio_haptics_frame, text=" 進階震動 ")
     audio_haptics_frame.columnconfigure(0, weight=1)
 
+    # The source button is 4 px taller than the radio buttons; take that
+    # from the group's padding so this tab does not outgrow the others.
     mode_frame = ttk.LabelFrame(
-        audio_haptics_frame, text="輸出來源", padding=(10, 7)
+        audio_haptics_frame, text="輸出來源", padding=(10, 3)
     )
     mode_frame.grid(row=0, column=0, sticky="ew", pady=(0, 6))
     mode_frame.columnconfigure(0, weight=1)
@@ -41,26 +66,59 @@ def build_audio_haptics_section(gui, mapping_notebook):
             text=label_text,
             value=value,
             variable=gui.audio_haptics_mode_var,
-        ).grid(row=0, column=column, padx=12, sticky="w")
+        # Tighter than a lone row of buttons so the source button fits
+        # without widening the right column.
+        ).grid(row=0, column=column, padx=8, sticky="w")
+    # The sound sources sit on the same row as the mode buttons, so the tab
+    # gains no height; the list itself opens in a dialog.
+    gui.audio_source_button = ttk.Button(
+        mode_content,
+        text="來源：全部 ▼",
+        command=lambda: open_audio_source_dialog(gui),
+    )
+    gui.audio_source_button.grid(row=0, column=3, padx=(4, 0), sticky="w")
+
+    def refresh_audio_source_button(*_args):
+        excluded = parse_source_list(
+            gui.audio_haptics_excluded_sources_var.get()
+        )
+        if excluded:
+            text = gui.tr("來源：排除 {count} ▼").format(count=len(excluded))
+        else:
+            text = gui.tr("來源：全部 ▼")
+        try:
+            gui.audio_source_button.configure(text=text)
+            # apply_language re-translates from this key; keep it current.
+            gui.audio_source_button._s2p_zh_text = text
+        except tk.TclError:
+            pass
+
+    gui._refresh_audio_source_button = refresh_audio_source_button
+    gui.audio_haptics_excluded_sources_var.trace_add(
+        "write", refresh_audio_source_button
+    )
+    refresh_audio_source_button()
     gui.create_help(
         mode_content,
         "遊戲：只輸出遊戲原生震動。\n\n"
         "音訊：只將 Windows 預設輸出裝置的聲音轉成震動。\n\n"
-        "混合：以柔和飽和方式合併遊戲與音訊震動，避免直接相加造成削波。"
-    ).grid(row=0, column=3, padx=(8, 0))
+        "混合：以柔和飽和方式合併遊戲與音訊震動，避免直接相加造成削波。\n\n"
+        "來源：選擇哪些程式的聲音會產生音訊震動，預設全部。"
+        "取消勾選的程式照常播放聲音，只是不會震動。"
+        "依程式選擇需要 Windows 11，較舊的 Windows 會使用全部聲音。"
+    ).grid(row=0, column=4, padx=(8, 0))
 
     def add_audio_scale_row(
         parent, row_index, label_text, variable,
         minimum, maximum, step, number_format, help_text,
         allowed_values=None,
-        length=190,
-        label_width=7,
+        label_chars=None,
         show_help=True,
     ):
         label_widget = ttk.Label(
-            parent, text=label_text, width=label_width, anchor="e"
+            parent, text=label_text, width=AUDIO_LABEL_CHARS, anchor="e"
         )
-        label_widget.grid(row=row_index, column=0, sticky="e", pady=2)
+        label_widget.grid(row=row_index, column=0, sticky="e", pady=ROW_PADY)
 
         allowed_values = tuple(allowed_values or ())
 
@@ -101,18 +159,23 @@ def build_audio_haptics_section(gui, mapping_notebook):
             variable=scale_variable,
             command=snap_audio_value,
             orient="horizontal",
-            length=length,
+            length=AUDIO_SLIDER_LENGTH,
         )
+        if label_chars is not None:
+            register_language_sized_row(
+                gui, label_widget, scale, label_chars,
+                base_chars=AUDIO_LABEL_CHARS, base_length=AUDIO_SLIDER_LENGTH,
+            )
         # Discrete time sliders store an index in the Scale while ``variable``
         # stores the real millisecond value.  Keep the real setting attached so
         # the shared right-click reset menu can resolve it correctly.
         scale._s2p_parameter_variable = variable
-        scale.grid(row=row_index, column=1, padx=(8, 8), pady=2)
+        scale.grid(row=row_index, column=1, padx=(8, 8), pady=ROW_PADY)
         value_label = ttk.Label(
             parent, width=6, anchor="w",
             text=format(float(variable.get()), number_format),
         )
-        value_label.grid(row=row_index, column=2, sticky="w", pady=2)
+        value_label.grid(row=row_index, column=2, sticky="w", pady=ROW_PADY)
 
         def update_value_label(*_args):
             try:
@@ -141,7 +204,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
         help_widget = None
         if show_help:
             help_widget = gui.create_help(parent, help_text)
-            help_widget.grid(row=row_index, column=3, sticky="w", pady=2)
+            help_widget.grid(row=row_index, column=3, sticky="w", pady=ROW_PADY)
         gui.bind_slider_value_editor(
             value_label,
             variable,
@@ -159,7 +222,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
         return widgets
 
     response_frame = ttk.LabelFrame(
-        audio_haptics_frame, text="音訊反應", padding=(10, 6)
+        audio_haptics_frame, text="音訊反應", padding=GROUP_PADDING
     )
     gui.audio_haptics_response_frame = response_frame
     response_frame.grid(row=1, column=0, sticky="ew", pady=(0, 6))
@@ -187,6 +250,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
          "讓 HD Rumble 的頻率跟著聲音的音色與動態移動，只影響音訊震動。\n\n"
          "0.00 = 關閉（固定使用進階震動的 LF／HF 頻率）\n"
          "提高：短促的擊打讓頻率往上（較清脆）；聲音衰減或比周圍小聲時往下（較低沉）；低沉的聲音往下（顆粒感更明顯），明亮的聲音往上（較滑順）\n"
+         "連續的節拍（例如每拍都彈的 bass、鼓點）會讓頻率穩住，不會每一下都跳\n"
          "最多能移動多遠由「頻率範圍」決定，1.00 會用滿；頻率不會低於 190 Hz 或高於 350 Hz。\n"
          "建議：想要更有質感的變化時試 0.50 ～ 0.80。"),
         ("噪閘", gui.audio_haptics_noise_gate_var, 0.0, 0.25, 0.005, ".3f",
@@ -218,7 +282,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
             gui.audio_mix_ratio_widgets = row_widgets
 
     eq_frame = ttk.LabelFrame(
-        audio_haptics_frame, text="六頻段調整", padding=(10, 6)
+        audio_haptics_frame, text="六頻段調整", padding=GROUP_PADDING
     )
     gui.audio_haptics_eq_frame = eq_frame
     eq_frame.grid(row=2, column=0, sticky="ew", pady=(0, 6))
@@ -227,15 +291,26 @@ def build_audio_haptics_section(gui, mapping_notebook):
     eq_content.grid(row=0, column=0, sticky="ns")
     eq_content.columnconfigure(0, weight=1)
     eq_canvas = tk.Canvas(
-        eq_content, width=320, height=165, background="#FFFFFF",
+        eq_content, width=320, height=120, background="#FFFFFF",
         highlightthickness=1, highlightbackground="#A0A0A0",
     )
     gui.audio_haptics_eq_canvas = eq_canvas
     eq_canvas.grid(row=0, column=0)
     band_labels = ("Low", "L-Mid", "Mid", "H-Mid", "High", "Ultra")
-    chart_left, chart_top = 32, 14
-    chart_right, chart_bottom = 306, 128
+    # The chart is kept short so the HF Rhythm and Low Cut rows fit below
+    # it without making this tab taller than the tallest other tab.
+    chart_left, chart_top = 32, 12
+    chart_right, chart_bottom = 306, 96
+    band_label_y = 109
     dragged_band = {"index": None}
+    # The band under the pointer, ringed so it is clear which one the wheel
+    # adjusts.
+    hovered_band = {"index": None}
+    # Within this distance of a band's column the pointer is on that band,
+    # for dragging and for the wheel.
+    band_reach = 28
+    wheel_step = 0.05
+    fine_wheel_step = 0.01
 
     def audio_eq_enabled():
         return gui.audio_haptics_mode_var.get().strip().upper() in (
@@ -294,6 +369,11 @@ def build_audio_haptics_section(gui, mapping_notebook):
             y = chart_bottom - (
                 (chart_bottom - chart_top) * gain / 2.0
             )
+            if enabled and index == hovered_band["index"]:
+                eq_canvas.create_oval(
+                    x - 10, y - 10, x + 10, y + 10,
+                    outline=curve_color, width=2,
+                )
             eq_canvas.create_oval(
                 x - 6, y - 6, x + 6, y + 6,
                 fill=curve_color, outline="#FFFFFF", width=2,
@@ -304,7 +384,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
                 fill=text_color, font=("Segoe UI", 8),
             )
             eq_canvas.create_text(
-                x, 148, text=band_labels[index],
+                x, band_label_y, text=band_labels[index],
                 fill=text_color, font=("Segoe UI", 8),
             )
 
@@ -321,16 +401,56 @@ def build_audio_haptics_section(gui, mapping_notebook):
             f"{max(0.0, min(2.0, gain)):.2f}"
         )
 
+    def band_under_pointer(x):
+        index = min(
+            range(len(band_labels)),
+            key=lambda item: abs(x - band_x(item)),
+        )
+        return index if abs(x - band_x(index)) <= band_reach else None
+
     def begin_audio_eq_drag(event):
         if not audio_eq_enabled():
             return
-        index = min(
-            range(len(band_labels)),
-            key=lambda item: abs(event.x - band_x(item)),
-        )
-        if abs(event.x - band_x(index)) <= 28:
+        index = band_under_pointer(event.x)
+        if index is not None:
             dragged_band["index"] = index
             update_dragged_band(event)
+
+    def update_hovered_band(event):
+        index = band_under_pointer(event.x) if audio_eq_enabled() else None
+        if dragged_band["index"] is not None:
+            index = dragged_band["index"]
+        if index != hovered_band["index"]:
+            hovered_band["index"] = index
+            draw_audio_eq()
+
+    def clear_hovered_band(_event):
+        if hovered_band["index"] is not None:
+            hovered_band["index"] = None
+            draw_audio_eq()
+
+    def wheel_audio_eq_band(event):
+        """Step the band under the pointer; elsewhere the page scrolls."""
+        if not audio_eq_enabled():
+            return None
+        index = band_under_pointer(event.x)
+        delta = int(getattr(event, "delta", 0) or 0)
+        if index is None or not delta:
+            return None
+        notches = delta / 120.0
+        if abs(notches) < 1.0:
+            notches = 1.0 if notches > 0 else -1.0
+        # Shift is bit 0 of the event state.
+        step = fine_wheel_step if int(event.state) & 0x0001 else wheel_step
+        variable = gui.audio_haptics_band_gain_vars[index]
+        try:
+            gain = float(variable.get())
+        except (ValueError, tk.TclError):
+            gain = 1.0
+        gain = round((gain + notches * step) / fine_wheel_step) * fine_wheel_step
+        variable.set(f"{max(0.0, min(2.0, gain)):.2f}")
+        hovered_band["index"] = index
+        return "break"
 
     def end_audio_eq_drag(_event):
         dragged_band["index"] = None
@@ -374,11 +494,14 @@ def build_audio_haptics_section(gui, mapping_notebook):
     eq_canvas.bind("<Double-Button-1>", reset_audio_eq_band)
     eq_canvas.bind("<B1-Motion>", update_dragged_band)
     eq_canvas.bind("<ButtonRelease-1>", end_audio_eq_drag)
+    eq_canvas.bind("<Motion>", update_hovered_band)
+    eq_canvas.bind("<Leave>", clear_hovered_band)
+    eq_canvas.bind("<MouseWheel>", wheel_audio_eq_band)
     for variable in gui.audio_haptics_band_gain_vars:
         variable.trace_add("write", draw_audio_eq)
 
     routing_content = ttk.Frame(eq_content)
-    routing_content.grid(row=1, column=0, pady=(5, 0))
+    routing_content.grid(row=1, column=0, pady=(1, 0))
     routing_widgets = add_audio_scale_row(
         routing_content,
         0,
@@ -398,13 +521,13 @@ def build_audio_haptics_section(gui, mapping_notebook):
         "High：2000 ～ 4000 Hz（高頻摩擦與人聲邊緣）\n"
         "Ultra：4000 ～ 8000 Hz（尖銳提示音與極高頻細節）\n\n"
         "拖曳控制點調整增益；雙擊控制點還原該頻段預設。\n"
+        "滑鼠移到頻段上滾動滾輪也能調整：每格 0.05，按住 Shift 為 0.01。\n"
         "1.00 代表原始增益。\n\n"
         "LF／HF 重心只改變中間頻段的輸出分配，不改變六段增益：\n"
         "-1.00 偏向 LF；0.00 平衡；+1.00 偏向 HF。\n"
         "建議先在 -0.15 ～ +0.15 內調整。\n\n"
         "本區只影響音訊與混合模式，不影響純遊戲震動。",
-        length=170,
-        label_width=11,
+        label_chars=ROUTING_LABEL_CHARS,
     )
     gui.audio_haptics_response_widgets.extend(routing_widgets)
     # Voice Suppression decides which sounds become rumble, like the bands
@@ -418,29 +541,72 @@ def build_audio_haptics_section(gui, mapping_notebook):
         1.0,
         0.05,
         ".2f",
-        "看電影、影集時，讓講話不再一直震動，只影響音訊震動。\n\n"
-        "0.00 = 關閉（原本的手感，聽音樂建議維持關閉）\n"
-        "提高：辨識到人聲時，壓低人聲所在頻段的震動\n"
+        "看電影、聽音樂時，讓講話和歌聲不再一直震動，只影響音訊震動。\n\n"
+        "0.00 = 關閉（原本的手感）\n"
+        "提高：辨識到人聲時，壓低左右聲道正中央、人聲所在頻段的震動；"
+        "擺在兩側的樂器與低音照常震動\n"
         "爆炸、槍聲、拳腳、刀劍等撞擊聲不會被壓低，"
         "疊在對白上時也會照常震動。\n"
-        "歌曲的人聲也會被當成講話。\n"
-        "建議：看電影 0.80 ～ 1.00。",
-        length=170,
-        label_width=11,
+        "單聲道的聲音沒有左右之分，中央的樂器會跟著人聲一起被壓低。\n"
+        "建議：看電影 0.80 ～ 1.00；聽音樂覺得歌聲的震動不自然時 0.50 ～ 1.00。",
+        label_chars=ROUTING_LABEL_CHARS,
     )
     gui.audio_haptics_response_widgets.extend(voice_widgets)
+    # HF Rhythm also decides which sounds reach HF, so it sits with routing.
+    rhythm_widgets = add_audio_scale_row(
+        routing_content,
+        2,
+        "HF 節奏",
+        gui.audio_haptics_hf_rhythm_var,
+        0.0,
+        1.0,
+        0.05,
+        ".2f",
+        "中高頻出現急促的起音時，加一下短促的 HF 震動，即使它比低音小聲很多。只影響音訊震動。\n"
+        "\n"
+        "0.00 = 關閉（原本的手感）\n"
+        "提高：刷弦、撥弦、鼓點這類 20 ms 內就響起的聲音，每一下會讓 HF 跳一下；數值就是每一下的強度，也會跟著音量和「強度」變化\n"
+        "長音漸強、顫音、旋律換音不會觸發；管樂每句的第一個音可能會跳一下。低音的 LF 震動不受影響。\n"
+        "想讓長音也有輕輕麻麻的感覺，請提高六頻段的 H-Mid、High。\n"
+        "建議：聽音樂 0.40 左右（0.25 ～ 0.75）。",
+        label_chars=ROUTING_LABEL_CHARS,
+    )
+    gui.audio_haptics_response_widgets.extend(rhythm_widgets)
+    # Low Cut weights the Low band like hearing, for the speakers in use.
+    low_cut_widgets = add_audio_scale_row(
+        routing_content,
+        3,
+        "低頻削減 Hz",
+        gui.audio_haptics_low_cut_var,
+        0.0,
+        80.0,
+        5.0,
+        ".0f",
+        "讓喇叭放不出來、聽不太到的超低音震得比較輕。只影響音訊震動的 Low 頻段。\n"
+        "\n"
+        "數值是開始削減的頻率：在這個頻率約保留 70%，越低削得越多，低一半的頻率約剩 25%。\n"
+        "0 = 不削減（原始低頻）\n"
+        "50 = 預設：40 Hz 約剩一半，50 ～ 60 Hz 的大鼓保留大部分\n"
+        "依喇叭能放出的最低頻率設定：\n"
+        "有重低音、密封的耳機：0 ～ 30\n"
+        "書架喇叭：40 ～ 50\n"
+        "小型電腦喇叭、Soundbar：60 ～ 80",
+        label_chars=ROUTING_LABEL_CHARS,
+    )
+    gui.audio_haptics_response_widgets.extend(low_cut_widgets)
+    gui.audio_haptics_response_widgets.append(gui.audio_source_button)
     draw_audio_eq()
 
     final_frame = ttk.LabelFrame(
-        audio_haptics_frame, text="最終輸出", padding=(10, 6)
+        audio_haptics_frame, text="最終輸出", padding=GROUP_PADDING
     )
     final_frame.grid(row=3, column=0, sticky="ew", pady=(0, 6))
     final_frame.columnconfigure(0, weight=1)
     final_content = ttk.Frame(final_frame)
     final_content.grid(row=0, column=0, sticky="ns")
-    # English "Decay ms" and "Motor Emulation" need a wider label column than
-    # the audio rows; shorter sliders keep the block the same width.
-    final_row_layout = {"label_width": 15, "length": 150}
+    # English "Motor Emulation" needs a wider label column than the audio
+    # rows; its shorter slider keeps the block the same width.
+    final_row_layout = {"label_chars": FINAL_LABEL_CHARS}
     add_audio_scale_row(
         final_content, 0, "餘震強度",
         gui.audio_haptics_final_tail_strength_var,
@@ -552,12 +718,19 @@ def build_audio_haptics_section(gui, mapping_notebook):
                     )
                 except tk.TclError:
                     pass
-        visible = mode == "MIX"
+        # The MIX row stays in place in every mode, greyed out unless MIX is
+        # chosen, so the rows below it and the tab height never move.
+        mix_enabled = mode == "MIX"
         for widget in gui.audio_mix_ratio_widgets:
-            if visible:
-                widget.grid()
-            else:
-                widget.grid_remove()
+            try:
+                widget.state(["!disabled"] if mix_enabled else ["disabled"])
+            except (AttributeError, tk.TclError):
+                try:
+                    widget.configure(
+                        state="normal" if mix_enabled else "disabled"
+                    )
+                except tk.TclError:
+                    pass
         draw_audio_eq()
 
     # Profile reload calls this once after all saved values are restored.
@@ -566,3 +739,186 @@ def build_audio_haptics_section(gui, mapping_notebook):
         "write", update_audio_response_state
     )
     update_audio_response_state()
+
+
+# The source list shows this many rows and scrolls past them.
+AUDIO_SOURCE_VISIBLE_ROWS = 8
+
+
+def audio_source_choices(sessions, excluded):
+    """Rows for the source list: ``(exe, playing, checked)``.
+
+    Every application with a session is listed once, and an excluded one
+    that is not playing now is listed too so it can be turned back on.
+    Applications playing now come first, then the rest, each by name.
+    """
+    excluded = set(parse_source_list(excluded))
+    playing = {}
+    for session in sessions:
+        playing[session.exe] = playing.get(session.exe, False) or session.active
+    names = set(playing) | excluded
+    return [
+        (name, playing.get(name, False), name not in excluded)
+        for name in sorted(
+            names, key=lambda name: (not playing.get(name, False), name)
+        )
+    ]
+
+
+def open_audio_source_dialog(gui):
+    """Let the user pick which applications audio rumble hears."""
+    supported = process_loopback_supported()
+    window = tk.Toplevel(gui.root)
+    window.withdraw()
+    window.title(gui.tr("聲音來源"))
+    window.resizable(False, False)
+    window.transient(gui.root)
+
+    content = ttk.Frame(window, padding=(12, 12))
+    content.pack(fill="both", expand=True)
+    ttk.Label(
+        content,
+        text=gui.tr(
+            "勾選的程式會產生音訊震動。取消勾選的程式照常播放聲音，只是不會震動。"
+            "之後才開始播放的程式預設會一起震動。"
+        ),
+        justify="left",
+        wraplength=360,
+    ).pack(fill="x", pady=(0, 8))
+    if not supported:
+        ttk.Label(
+            content,
+            text=gui.tr(
+                "這個 Windows 版本不支援依程式選擇聲音來源（需要 Windows 11），"
+                "目前會聽全部聲音。"
+            ),
+            justify="left",
+            wraplength=360,
+            foreground="#B00020",
+        ).pack(fill="x", pady=(0, 8))
+
+    all_var = tk.BooleanVar(master=window, value=True)
+    all_check = ttk.Checkbutton(content, text=gui.tr("全部"), variable=all_var)
+    all_check.pack(anchor="w")
+    ttk.Separator(content).pack(fill="x", pady=4)
+    # A long list scrolls inside a fixed height instead of growing the
+    # dialog past the screen.
+    list_area = ttk.Frame(content)
+    list_area.pack(fill="both", expand=True)
+    list_canvas = tk.Canvas(
+        list_area, borderwidth=0, highlightthickness=0, height=1, width=1
+    )
+    list_canvas.configure(background=ttk.Style().lookup("TFrame", "background"))
+    list_scrollbar = ttk.Scrollbar(
+        list_area, orient="vertical", command=list_canvas.yview
+    )
+    list_canvas.configure(yscrollcommand=list_scrollbar.set)
+    list_canvas.pack(side="left", fill="both", expand=True)
+    list_frame = ttk.Frame(list_canvas)
+    list_canvas.create_window((0, 0), window=list_frame, anchor="nw")
+    rows = {}
+    scroll_state = {"enabled": False}
+
+    def on_wheel(event):
+        if scroll_state["enabled"]:
+            list_canvas.yview_scroll(int(-event.delta / 120) or (
+                -1 if event.delta > 0 else 1
+            ), "units")
+        return "break"
+
+    window.bind("<MouseWheel>", on_wheel)
+
+    def fit_list():
+        list_frame.update_idletasks()
+        children = list_frame.winfo_children()
+        visible = children[:AUDIO_SOURCE_VISIBLE_ROWS]
+        height = sum(child.winfo_reqheight() for child in visible) or 1
+        scroll_state["enabled"] = len(children) > AUDIO_SOURCE_VISIBLE_ROWS
+        list_canvas.configure(
+            width=max(240, list_frame.winfo_reqwidth()),
+            height=height,
+            scrollregion=(
+                0, 0, list_frame.winfo_reqwidth(), list_frame.winfo_reqheight()
+            ),
+            yscrollincrement=max(1, visible[0].winfo_reqheight())
+            if visible else 1,
+        )
+        list_canvas.yview_moveto(0)
+        if scroll_state["enabled"]:
+            list_scrollbar.pack(side="right", fill="y")
+        else:
+            list_scrollbar.pack_forget()
+
+    def sync_all(*_args):
+        all_var.set(bool(rows) and all(var.get() for var in rows.values()))
+
+    def set_all():
+        checked = all_var.get()
+        for var in rows.values():
+            var.set(checked)
+
+    all_check.configure(command=set_all)
+
+    def fill(excluded):
+        for child in list_frame.winfo_children():
+            child.destroy()
+        rows.clear()
+        choices = audio_source_choices(list_audio_sessions(), excluded)
+        if not choices:
+            ttk.Label(
+                list_frame, text=gui.tr("目前沒有程式在播放聲音。")
+            ).pack(anchor="w")
+        for name, playing, checked in choices:
+            var = tk.BooleanVar(master=window, value=checked)
+            label = name if not playing else (
+                name + gui.tr("（播放中）")
+            )
+            check = ttk.Checkbutton(
+                list_frame, text=label, variable=var, command=sync_all
+            )
+            check._s2p_zh_text = label
+            check.pack(anchor="w")
+            if not supported:
+                check.state(["disabled"])
+            rows[name] = var
+        if not supported:
+            all_check.state(["disabled"])
+        sync_all()
+        fit_list()
+        window.update_idletasks()
+
+    def current_excluded():
+        return format_source_list(
+            name for name, var in rows.items() if not var.get()
+        )
+
+    fill(gui.audio_haptics_excluded_sources_var.get())
+
+    actions = ttk.Frame(content)
+    actions.pack(fill="x", pady=(12, 0))
+
+    def accept():
+        gui.audio_haptics_excluded_sources_var.set(current_excluded())
+        window.destroy()
+
+    cancel_button = ttk.Button(
+        actions, text=gui.tr("取消"), command=window.destroy
+    )
+    cancel_button.pack(side="right")
+    ok_button = ttk.Button(actions, text=gui.tr("確定"), command=accept)
+    ok_button.pack(side="right", padx=(0, 8))
+    ttk.Button(
+        actions,
+        text=gui.tr("重新整理"),
+        command=lambda: fill(current_excluded()),
+    ).pack(side="left")
+
+    window.bind("<Escape>", lambda _event: window.destroy())
+    window.protocol("WM_DELETE_WINDOW", window.destroy)
+    window.update_idletasks()
+    gui._center_child_window(window)
+    gui._bring_child_to_front(window, ok_button)
+    try:
+        gui.root.wait_window(window)
+    except tk.TclError:
+        pass

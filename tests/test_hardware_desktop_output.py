@@ -435,6 +435,34 @@ class BridgeHidQueryTests(unittest.TestCase):
         reply = bridge.bridge_hid_command("status", timeout=1.0)
         self.assertEqual(reply["bridge_hid_enabled"], 1)  # its own answer
 
+    def test_a_reply_landing_as_the_wait_times_out_is_not_left_behind(self):
+        import threading
+
+        bridge, _ = self.make()
+        late = self.reply(0)
+
+        class TimesOutAsTheReplyLands(threading.Event):
+            def wait(self, timeout=None):
+                if not self.is_set():
+                    # The wait gives up, and the reply arrives before the
+                    # query has marked itself as timed out.
+                    bridge._handle_text(late)
+                    return False
+                return True
+
+        bridge._bridge_hid_event = TimesOutAsTheReplyLands()
+        self.replies.append(None)
+        self.assertEqual(
+            bridge.bridge_hid_command("off", timeout=0.05)["bridge_hid_enabled"], 0
+        )
+        self.assertFalse(bridge._bridge_hid_orphans)
+
+        bridge._bridge_hid_event = threading.Event()
+        self.replies.append(self.reply(1))
+        reply = bridge.bridge_hid_command("status", timeout=1.0)
+        self.assertIsNotNone(reply)
+        self.assertEqual(reply["bridge_hid_enabled"], 1)
+
     def test_a_lost_reply_stops_mattering_after_a_while(self):
         bridge, _ = self.make()
         self.replies.append(None)
@@ -443,6 +471,28 @@ class BridgeHidQueryTests(unittest.TestCase):
         self.replies.append(self.reply(1))
         self.assertIsNotNone(bridge.bridge_hid_command("status", timeout=1.0))
         self.assertFalse(bridge._bridge_hid_orphans)
+
+    def test_a_very_late_reply_is_not_taken_as_the_answer_to_off(self):
+        bridge, _ = self.make()
+        self.replies.append(None)
+        self.assertIsNone(bridge.bridge_hid_command("status", timeout=0.05))
+        # Its orphan record expired before the reply finally came in.
+        bridge._bridge_hid_orphans[0] -= bridge.BRIDGE_HID_ORPHAN_SECONDS + 1
+        self.replies.append([self.reply(1), self.reply(0)])
+        reply = bridge.bridge_hid_command("off", timeout=1.0)
+        self.assertIsNotNone(reply)
+        self.assertEqual(reply["bridge_hid_enabled"], 0)
+
+    def test_a_stale_reply_with_no_answer_after_it_times_out(self):
+        bridge, _ = self.make()
+        self.replies.append(self.reply(0))
+        self.assertIsNone(bridge.bridge_hid_command("on", timeout=0.2))
+
+    def test_a_refused_change_is_returned_as_is(self):
+        bridge, _ = self.make()
+        self.replies.append(b'{"cmd":"bridge_hid","ok":0,"error":"nvs_ESP_FAIL"}')
+        reply = bridge.bridge_hid_command("on", timeout=1.0)
+        self.assertEqual(reply["ok"], 0)
 
 
 if __name__ == "__main__":

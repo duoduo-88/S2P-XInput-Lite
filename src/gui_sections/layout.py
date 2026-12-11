@@ -119,7 +119,10 @@ def build_main_layout(gui):
         content_frame,
         padding=(6, 0, 0, 0)
     )
-    right_frame.grid(row=0, column=1, sticky="n")
+    # Stretch to the taller column; the status rows sit in the last row,
+    # which takes the spare height, so they stay at the bottom.
+    right_frame.grid(row=0, column=1, sticky="ns")
+    right_frame.rowconfigure(1, weight=1)
     gui.right_frame = right_frame
 
     return main, left_frame, right_frame

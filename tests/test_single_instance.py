@@ -1,4 +1,7 @@
 import os
+import subprocess
+import sys
+import textwrap
 import unittest
 import uuid
 from unittest.mock import Mock, patch
@@ -163,6 +166,56 @@ class SingleInstanceTests(unittest.TestCase):
             window.attributes.call_args_list[-1].args,
             ("-topmost", False),
         )
+
+
+class TkRootLifetimeTests(unittest.TestCase):
+    SCRIPT = textwrap.dedent("""
+        import sys, threading, time, tkinter as tk
+        sys.path.insert(0, sys.argv[1])
+        from single_instance import keep_tk_root_until_exit
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            sys.exit(3)
+        if sys.argv[2] == "keep":
+            keep_tk_root_until_exit(root)
+        root.withdraw()
+
+        class Gui:
+            def __init__(self, root):
+                self.root = root
+
+        def worker(gui):
+            time.sleep(0.3)  # the window closes meanwhile
+            del gui  # this thread drops the last reference to the GUI
+
+        holder = [Gui(root)]
+        thread = threading.Thread(target=worker, args=(holder.pop(),))
+        thread.start()
+        root.destroy()
+        del root
+        thread.join()
+    """)
+
+    def run_script(self, mode):
+        src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+        return subprocess.run(
+            [sys.executable, "-c", self.SCRIPT, src, mode],
+            capture_output=True, text=True, timeout=30,
+        )
+
+    def test_a_worker_holding_the_gui_at_close_does_not_crash_tcl(self):
+        kept = self.run_script("keep")
+        if kept.returncode == 3:
+            self.skipTest("Tk is not available")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        # Without the keep-alive the same close ends in a Tcl panic on the
+        # bundled threaded Tcl.  That shows the script still reproduces the
+        # crash; a Tcl build that no longer panics is not a failure.
+        dropped = self.run_script("drop")
+        if dropped.returncode == 0:
+            self.skipTest("this Tcl build does not panic; the keep-alive is not exercised")
+        self.assertIn("wrong thread", dropped.stderr)
 
 
 if __name__ == "__main__":

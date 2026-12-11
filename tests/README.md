@@ -36,6 +36,11 @@ The automated suite covers:
   analysis;
 - Traditional Chinese/English key coverage, formatting placeholders, and
   compact English labels used by constrained GUI rows;
+- audio rumble sound-source lists: parsing, profile storage, the unsaved-change
+  text, and the per-application loopback mixer (with fake capture clients);
+- the stacked settings notebook: its size, page stacking, deferred page
+  placement and focus skipping hidden pages;
+- ESP32-S3 CDC command-line length and hexadecimal payload checks;
 - GitHub release parsing, semantic version comparison, automatic-check
   preferences, and per-version notification suppression;
 - standalone A/B fallback, commit ordering, schema validation, and callback
@@ -48,7 +53,7 @@ The automated suite covers:
   mapping-layer management and cancelled edits, and closing with unsaved changes. Device, network and tray
   operations are mocked so these checks do not access physical controllers.
 
-The v0.8.5 suite contains 1,532 tests: all pass and one optional full ESP-IDF
+The v0.8.6 suite contains 1,655 tests: all pass and one optional full ESP-IDF
 rebuild test is skipped unless `S2P_RUN_IDF_BUILD=1` is set. The complete
 suite takes about three minutes on the development machine. Package
 preparation also verifies the firmware build separately.

@@ -61,11 +61,12 @@
 #include "standalone_xinput.h"
 #include "bridge_host_watchdog.h"
 #include "bridge_hid_output.h"
+#include "cdc_command_line.h"
 
 static const char *TAG = "S3_BLUEDROID";
 
 #define APP_FIRMWARE_PRODUCT      "S2P-FW"
-#define APP_FIRMWARE_VERSION      "1.0.10"
+#define APP_FIRMWARE_VERSION      "1.0.11"
 #define APP_PROTOCOL_NAME         "s2p_bridge"
 #define APP_PROTOCOL_VERSION      "1.0.0"
 #define EXPECTED_FIRMWARE_PROFILE "s2p_usb_bridge"
@@ -375,7 +376,7 @@ static QueueHandle_t s_event_queue; // connection lifecycle JSON (P1)
 static QueueHandle_t s_out_queue;   // scan/debug JSON (low priority)
 static TaskHandle_t s_cdc_task_h;
 static volatile uint32_t s_event_queue_drops = 0;
-typedef struct { char text[256]; } line_t;
+typedef struct { char text[CDC_LINE_MAX + 1u]; } line_t;
 typedef struct {
     uint8_t data[CDC_TX_BUFFER_SIZE];
     size_t length;
@@ -391,8 +392,7 @@ typedef struct {
     uint32_t recovery_release_mask;
     uint8_t data[REPORT_SIZE];
 } in_report_t;
-static char s_rx_buf[512];
-static int  s_rx_len = 0;
+static cdc_line_t s_rx_line;
 static in_report_t s_in_shadow[MAX_CH];
 static volatile bool s_in_dirty[MAX_CH];
 static bool s_mode_chord_report_pending[MAX_CH];
@@ -1200,7 +1200,6 @@ static bool request_scan_stop(void) {
     s_scan_retry_after_ms = now_ms() + 250u;
     return false;
 }
-static size_t parse_hex(const char *s, uint8_t *out, size_t max);
 static const char *output_mode_name(standalone_output_mode_t mode) {
     if (mode == STANDALONE_OUTPUT_HID) return "standalone_hid";
     return "bridge";
@@ -1381,13 +1380,6 @@ static void send_notify_handle_frame(uint8_t channel, uint16_t handle, const uin
     if (!cdc_tx_submit(frame, 6 + plen))
         ESP_LOGW(TAG, "CDC TX busy while submitting notify frame");
 }
-static int hexval(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
 static void uuid_to_str(const esp_bt_uuid_t *uuid, char *out, size_t out_len) {
     if (!uuid || !out || out_len == 0) return;
     if (uuid->len == ESP_UUID_LEN_16) {
@@ -1404,16 +1396,6 @@ static void uuid_to_str(const esp_bt_uuid_t *uuid, char *out, size_t out_len) {
     }
     snprintf(out, out_len, "unknown");
 }
-static size_t parse_hex(const char *s, uint8_t *out, size_t max) {
-    size_t n = 0;
-    while (s[0] && s[1] && n < max) {
-        int hi = hexval(s[0]), lo = hexval(s[1]);
-        if (hi < 0 || lo < 0) break;
-        out[n++] = (uint8_t)((hi << 4) | lo); s += 2;
-    }
-    return n;
-}
-
 static bool write_cccd_value(int ch, uint16_t handle, bool enable) {
     if (ch < 0 || ch >= MAX_CH || !s_ch[ch].used || handle == 0) return false;
     esp_gattc_descr_elem_t descr;
@@ -1802,7 +1784,8 @@ static void do_wr(char *args) {  // wr <ch> <c|r> <hex>
     if (!ch_s || !k_s || !h_s) return;
     int ch = atoi(ch_s);
     if (ch < 0 || ch >= MAX_CH || !s_ch[ch].used) return;
-    uint8_t buf[96]; size_t len = parse_hex(h_s, buf, sizeof(buf));
+    uint8_t buf[96];
+    size_t len = cdc_parse_hex_exact(h_s, buf, sizeof(buf));
     if (len == 0) return;
     uint16_t handle = (k_s[0] == 'c') ? s_ch[ch].cmd_handle : s_ch[ch].rumble_handle;
     if (handle == 0) return;
@@ -1822,7 +1805,7 @@ static void do_rs(char *args) {  // rs <ch> <hex>
     rumble_pkt_t pkt;
     pkt.ch = ch;
     pkt.generation = s_ch[ch].generation;
-    pkt.len = parse_hex(h_s, pkt.data, sizeof(pkt.data));
+    pkt.len = cdc_parse_hex_exact(h_s, pkt.data, sizeof(pkt.data));
     if (pkt.len == 0) return;
 
     if (s_rumble_queue) {
@@ -1872,8 +1855,12 @@ static void do_wrpair(char *args) {  // wrpair <ch_l> <ch_r> <kind> <hex_l> <hex
     char *hl = strtok_r(NULL, " ", &s), *hr = strtok_r(NULL, " ", &s);
     if (!cl || !cr || !k || !hl || !hr) return;
     uint8_t bl[96], br[96];
-    wr_one(atoi(cl), k[0], bl, parse_hex(hl, bl, sizeof(bl)));
-    wr_one(atoi(cr), k[0], br, parse_hex(hr, br, sizeof(br)));
+    size_t left = cdc_parse_hex_exact(hl, bl, sizeof(bl));
+    size_t right = cdc_parse_hex_exact(hr, br, sizeof(br));
+    /* A pair is written together or not at all. */
+    if (!left || !right) return;
+    wr_one(atoi(cl), k[0], bl, left);
+    wr_one(atoi(cr), k[0], br, right);
 }
 
 static uint8_t s_standalone_rumble_packet_id;
@@ -2754,31 +2741,39 @@ void tinyusb_cdc_rx_callback(int itf, cdcacm_event_t *event) {
     uint8_t tmp[128]; size_t n = 0;
     if (tinyusb_cdcacm_read(itf, tmp, sizeof(tmp), &n) != ESP_OK || n == 0) return;
     for (size_t i = 0; i < n; i++) {
-        char c = (char)tmp[i];
-        if (c == '\r') continue;
-        if (c == '\n') {
-            s_rx_buf[s_rx_len] = '\0';
-            if (s_rx_len > 0 && bridge_hid_is_command(s_rx_buf)) {
-                /* Full-state keyboard/mouse input: applied to a latest-state
-                 * slot here so a burst can never overflow the command queue. */
-                standalone_xinput_bridge_hid_command(s_rx_buf);
-                if (s_cdc_task_h) xTaskNotifyGive(s_cdc_task_h);
-            } else if (s_rx_len > 0) {
-                QueueHandle_t destination =
-                    command_is_control(s_rx_buf)
-                        ? s_control_queue : s_query_queue;
-                line_t L; strncpy(L.text, s_rx_buf, sizeof(L.text) - 1); L.text[sizeof(L.text)-1] = '\0';
-                if (
-                    destination &&
-                    xQueueSend(destination, &L, 0) == pdTRUE &&
-                    s_cdc_task_h
-                )
-                    xTaskNotifyGive(s_cdc_task_h);
-            }
-            s_rx_len = 0;
-        } else if (s_rx_len < (int)sizeof(s_rx_buf) - 1) {
-            s_rx_buf[s_rx_len++] = c;
+        cdc_line_result_t result = cdc_line_feed(&s_rx_line, (char)tmp[i]);
+        if (result == CDC_LINE_TOO_LONG) {
+            /* Never run a command whose tail was cut off. */
+            char message[96];
+            snprintf(
+                message, sizeof(message),
+                "{\"cmd\":\"line_rejected\",\"error\":\"too_long\","
+                "\"length\":%lu,\"max\":%u}\n",
+                (unsigned long)cdc_line_length(&s_rx_line),
+                (unsigned)CDC_LINE_MAX
+            );
+            out_json(message);
+        } else if (
+            result == CDC_LINE_READY && bridge_hid_is_command(s_rx_line.text)
+        ) {
+            /* Full-state keyboard/mouse input: applied to a latest-state
+             * slot here so a burst can never overflow the command queue. */
+            standalone_xinput_bridge_hid_command(s_rx_line.text);
+            if (s_cdc_task_h) xTaskNotifyGive(s_cdc_task_h);
+        } else if (result == CDC_LINE_READY) {
+            QueueHandle_t destination =
+                command_is_control(s_rx_line.text)
+                    ? s_control_queue : s_query_queue;
+            line_t L;
+            memcpy(L.text, s_rx_line.text, s_rx_line.length + 1u);
+            if (
+                destination &&
+                xQueueSend(destination, &L, 0) == pdTRUE &&
+                s_cdc_task_h
+            )
+                xTaskNotifyGive(s_cdc_task_h);
         }
+        if (result != CDC_LINE_PENDING) cdc_line_reset(&s_rx_line);
     }
 }
 static void cdc_task(void *arg) {

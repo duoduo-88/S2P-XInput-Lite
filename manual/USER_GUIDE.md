@@ -9,7 +9,7 @@ rumble. The bundled Gamepad Tester checks input, rumble, and report rate, and
 includes an Aim Test.
 
 This guide covers desktop **v0.8** and the bundled ESP32-S3 firmware
-**S2P-FW 1.0.10**. Screenshots show the English interface. Select **中／En** at
+**S2P-FW 1.0.11**. Screenshots show the English interface. Select **中／En** at
 the lower left of the main window to switch languages. Profiles and values in
 the screenshots are examples.
 
@@ -167,7 +167,7 @@ The main window has four areas:
 | **Extensions** | Open the built-in Gamepad Test or manage independent extension tools (several at once, with conflict checks). See [2.7](#27-extensions). |
 | **中／En** | Switch the interface language. |
 | **Pin** | Make the detected controller the preferred device. The controller vibrates when this succeeds. |
-| **Defaults** | Reset everything on screen to defaults. See [Restore a stable setup](#restore-a-stable-setup). |
+| **Restore ▼** | Menu: **Reset to Defaults** resets everything on screen to defaults (see [Restore a stable setup](#restore-a-stable-setup)); below it, the current profile's earlier saved versions, each named by the time it was saved. See [2.3](#23-profiles). |
 | **Calibrate ▼** | Menu: **Stick Calibration** (see [3.4](#34-stick-calibration)) and **Sensor Calibration**, which calibrates the gyro, accelerometer, and magnetometer (see [6.4](#64-gyro-response)). |
 | **Flash FW ▼** | Check and flash the bundled or a custom ESP32-S3 firmware. See [9.2](#flash-esp32-s3). |
 | **ESP32 ▼** | Write the profile and switch to Android USB HID standalone mode, or switch back to Bridge. See [9.5](#95-write-settings-and-enable-android-usb-hid). |
@@ -182,6 +182,21 @@ The main window has four areas:
   settings take effect on the next connection, or select **Restart**.
 - **Create a profile**: select **Save New** and enter a name. This is the only
   way to keep changes made to `System Default`.
+- **Undo a save**: open **Restore ▼** and choose
+  **Restore the version saved …**. Each save that changes a profile first keeps
+  the version it replaces, so after a save that turned out worse you can go
+  back to the one before it. Confirm, and the profile file, the values on
+  screen and a running connection switch to that version. The version you
+  replaced stays in the menu, marked **(newer)**, so a restore can be undone
+  too; to go back several saves, pick an older time.
+  - Up to 10 versions are kept per profile; the oldest is dropped first. They
+    are stored in the `profile_history` folder next to the `profiles` folder.
+  - Renaming a profile keeps its versions; deleting it removes them.
+  - Unsaved changes on screen are discarded by a restore; the confirmation
+    says so.
+  - Only profile settings are kept. Mapping layers are shared by all profiles
+    and are not changed by a restore.
+  - `System Default` is read-only, so it has no saved versions.
 
 <a name="bundled-profiles"></a>
 
@@ -198,7 +213,7 @@ you can edit, rename or delete them, and a deleted one is not recreated.
 | **Action** | Action, ARPG and fighting games that need quick reactions | Faster sticks, heavier hit rumble with a short tail, back buttons click the sticks |
 | **Racing** | Racing games | Tilt the controller to steer; push the left and right sticks up to brake and accelerate |
 | **Rhythm** | Music and rhythm games | Audio rumble only, fast attack and short release that follow the drums |
-| **Audio** | Games without native rumble, or letting sound drive the rumble | Audio rumble only, with more detail and frequency follow |
+| **Audio** | Music, games without native rumble, or letting sound drive the rumble | Audio rumble only, with more detail and frequency follow; singing stays quiet, strums and plucks still rumble |
 | **Movie** | Films and series | Audio rumble with Voice Cut: dialogue stays quiet, hits and gunfire still rumble |
 | `System Default` | A baseline to compare against when troubleshooting | Linear sticks, gyro off, game rumble; read-only |
 
@@ -272,16 +287,26 @@ Racing, **C** switches both the gyro and the mouse mode.
 **Rhythm**: audio rumble only, with **Atk** at `1 ms` and **Rel.** at `45 ms`, so
 every beat is short and distinct instead of blurring together. **Low** is raised
 to bring out the drums and the upper bands are lowered so vocals and melody do
-not rumble constantly.
+not rumble constantly. **HF Rhythm** at `0.50` adds a short HF pulse on each
+strum, pluck or hi-hat that the lowered upper bands would miss; see
+[HF Rhythm](#hf-rhythm).
 
 **Audio**: audio rumble only, with a higher **Lvl**, all six bands raised, and
 **Detail** plus more **Freq**, so different sounds produce differently textured
 rumble. A lower **Gate** lets quiet details through; raise **Gate** first if it
-feels busy.
+feels busy. **HF Rhythm** at `0.40` lets strums and plucks under the bass come
+through lightly on HF. **Voice Cut** at `1.00` keeps singing and dialogue from
+rumbling while the bass and the instruments at the sides still do; see
+[Voice Cut](#voice-cut).
+**Low Cut Hz** at `60` lets sub-bass most speakers cannot play rumble less,
+while bass notes and kick drums keep their weight; see [Low Cut Hz](#low-cut).
 
 **Movie**: audio rumble only, with **Voice Cut** at `1.00` so dialogue does not
 rumble. **H-Mid**, **High** and **Ultra** are raised so gunfire and metal hits
 such as swords still rumble clearly; see [Voice Cut](#voice-cut).
+**Low Cut Hz** is `40`, lower than the other profiles: film explosions and the
+LFE channel sit mostly at 30–50 Hz and are meant to hit hard, so more of them
+is kept. With a subwoofer, lower it to `30`; see [Low Cut Hz](#low-cut).
 
 > [!TIP]
 > Pick the closest bundled profile, then use **Save New** to make your own copy
@@ -407,7 +432,7 @@ separately from S2P-XInput-Lite, and the notes below apply to it as well.
 |---|---|---|
 | **Allow input** | On | Hand button, trigger, and stick states to S2P. |
 | **Allow reading controller state** | Off | See your controller's buttons, sticks, and S2P's output. |
-| **Allow hardware keyboard/mouse output** | Off | Switch S2P's keyboard and mouse mappings to the ESP32's USB keyboard and mouse (ESP32 Bridge with S2P-FW 1.0.10 only). See [9.1](#91-two-operating-modes). |
+| **Allow hardware keyboard/mouse output** | Off | Switch S2P's keyboard and mouse mappings to the ESP32's USB keyboard and mouse (ESP32 Bridge with S2P-FW 1.0.10 or later only). See [9.1](#91-two-operating-modes). |
 | **Allow keyboard/mouse input** | Off | Press keyboard keys and mouse buttons through S2P. They follow S2P's keyboard and mouse output, so they also leave the ESP32 while hardware output is on. Keys are released when the tool stops, closes, or goes silent. |
 
 A tool connects with the permissions you allowed. Anything it asks for that is
@@ -870,7 +895,7 @@ feedback while reducing the chance of noise.
 
 ### 7.2 Advanced Rumble: Game
 
-![Advanced Rumble in Game mode](assets/v0.8.2/main-rumble-game.png)
+![Advanced Rumble in Game mode](assets/v0.8.6/main-rumble-game.png)
 
 **Source** chooses where rumble comes from:
 
@@ -879,7 +904,28 @@ feedback while reducing the chance of noise.
 - **Mix**: blends game and audio rumble with soft saturation instead of adding
   them directly, to avoid clipping. Up to a **Mix** value of 0.50, game rumble
   keeps its full strength and audio is added in proportion; above 0.50, game
-  rumble fades out until 1.00 leaves audio only.
+  rumble fades out until 1.00 leaves audio only. While game rumble is strong,
+  audio adds up to half as much, so an explosion the game already rumbles for
+  is not felt twice.
+
+<a name="audio-sources"></a>
+
+**Apps: All ▼**, beside the three source buttons, chooses which
+applications' sound makes audio rumble in **Audio** and **Mix**. It opens a
+list of the applications that have sound on the default output device,
+playing ones first; after eight rows the list scrolls. All are checked by
+default. An unchecked application still plays its sound, it just does not
+rumble, and the button then reads **Apps: 2 off ▼**. Use it to keep voice
+chat, music or a video in the background from rumbling.
+
+- The choice is saved in the profile with **Save/Apply**, as the names of the
+  applications turned off. An application that starts playing later rumbles
+  unless it is turned off, and a turned-off application stays off after it
+  restarts. A running connection notices applications that start or stop
+  within about a second; select **Refresh** in the list to see new ones.
+- Picking applications needs Windows 11 (build 20348 or later). On an older
+  Windows the list cannot be changed and audio rumble uses all sound.
+- Windows system sounds are left out while some applications are turned off.
 
 Under **Final Output**, **Tail** and **Decay ms** control the rumble's tail
 and fade. **Motor Emulation** emulates classic Xbox motors: stronger game
@@ -904,7 +950,7 @@ stays at least 100 Hz below HF so the two do not beat against each other.
 
 ### 7.3 Audio and Mix
 
-![Advanced Rumble in Audio mode](assets/v0.8.2/main-rumble-audio.png)
+![Advanced Rumble in Audio mode](assets/v0.8.6/main-rumble-audio.png)
 
 **Audio Response**:
 
@@ -912,10 +958,33 @@ stays at least 100 Hz below HF so the two do not beat against each other.
 |---|---|---|
 | **Lvl** | Overall sensitivity of audio-to-rumble. | Raise it if rumble is weak; lower it if sounds start too strong. |
 | **Detail** | Makes quieter sounds easier to feel (audio rumble only). `0.00` is off. | Raise it (start around 0.10) to feel more small detail; maximum strength stays the same and background sound near the gate is not amplified. Lower it if rumble feels busy. |
-| **Freq** | Lets the HD Rumble frequencies follow the tone of the sound (audio rumble only). `0.00` is off. | Raise it (try 0.50–0.80) for more textured variation. Sharp hits raise the frequency and fading or quieter sounds lower it; deeper sounds lower it and brighter sounds raise it. **Freq Range** sets how far it can move, always within 190–350 Hz. |
+| **Freq** | Lets the HD Rumble frequencies follow the tone of the sound (audio rumble only). `0.00` is off. | Raise it (try 0.50–0.80) for more textured variation. Sharp hits raise the frequency and fading or quieter sounds lower it; deeper sounds lower it and brighter sounds raise it. A steady run of hits, such as a bass line or a drum pattern, holds the frequency steady instead of moving it on every hit. **Freq Range** sets how far it can move, always within 190–350 Hz. |
 | **Gate** | Noise threshold. | Raise it if quiet scenes still rumble; lower it if only loud sounds react. |
 | **Atk** | Attack speed. | Lower values respond faster. |
 | **Rel.** | Release time after a sound ends. | Higher values give a longer tail. |
+
+#### What audio rumble hears
+
+S2P reads the sound Windows sends to the default
+playback device (WASAPI loopback), so whatever shapes the sound before that
+point also shapes the rumble:
+
+- **Changes the rumble**: EQ and sound effects in the player or game (such as
+  Spotify's EQ), and Windows audio effects such as Equalizer APO, Dolby Atmos
+  for Headphones, Dolby Audio, DTS, Sonic Studio, the Realtek software EQ and
+  Loudness Equalization. Boosting the bass there makes LF stronger; a volume
+  leveler such as Dolby's flattens the difference between loud and quiet hits;
+  virtual surround can make the bass a little stronger or weaker. Some
+  vendors place their effects after the capture point, so a few may not.
+- **Does not change it**: the Windows master volume (capture happens before
+  it), and anything after the computer, such as a DAC or headphone amplifier,
+  a Bluetooth headset's own EQ app, a soundbar or receiver EQ, or the
+  subwoofer level.
+
+To check a setting, play the same passage with it on and off and compare the
+rumble. From a source checkout, `runtime\python.exe tests\record_loopback.py 15 build\test.wav`
+records exactly what S2P receives. If an EQ boosts the bass, lower **Low** or
+raise [Low Cut Hz](#low-cut) to balance it.
 
 ### 7.4 6-Band EQ
 
@@ -929,25 +998,81 @@ stays at least 100 Hz below HF so the two do not beat against each other.
 | Ultra | 4000–8000 Hz | Sharp cues and very high detail |
 
 - Drag a point to set that band's gain, or double-click to restore it. `1.00` is neutral.
+- With the pointer over a band, the mouse wheel steps its gain by `0.05`, or `0.01` while holding Shift.
 - Hover over the **?** beside **LF/HF Balance** for the full band ranges and controls.
-- These settings affect Audio and Mix only, not Game.
+- The settings in this section affect Audio and Mix only, not Game.
 
-**LF/HF Balance** only changes how the middle bands are routed and does not
-change the six band gains. `-1.00` favors LF, `0.00` is balanced, and `+1.00`
-favors HF. Start between `-0.15` and `+0.15`.
+#### Controls below the chart
+
+From top to bottom: LF/HF Balance, Voice Cut, HF Rhythm and Low Cut Hz.
+
+<a name="lf-hf-balance"></a>
+
+##### LF/HF Balance
+
+Changes only how much of the middle bands goes to LF or HF; the six band gains
+are not changed.
+
+- `-1.00` favors LF, `0.00` is balanced, and `+1.00` favors HF.
+- Start between `-0.15` and `+0.15`.
 
 <a name="voice-cut"></a>
 
-**Voice Cut**, below LF/HF Balance, is for films and shows: while speech is
-recognised it lowers rumble from the bands the voice occupies, so dialogue no
-longer rumbles constantly. Explosions, gunshots, punches, blades and other
-impacts are not cut, even when they land over dialogue. `0.00` is off; use
-`0.80–1.00` for films. Sung vocals are treated as speech too, so leave it off
-for music. While it is on, rumble is delayed by about 15 ms so each sentence is
-recognised from its first syllable; the delay is not noticeable with video.
+##### Voice Cut
 
-The **Movie** profile turns Voice Cut on and raises the H-Mid, High and Ultra
-bands so gunshots and metal hits such as blades are clearly felt.
+Keeps dialogue and singing from rumbling constantly. While a voice is
+recognised, it lowers rumble only from the centre of the stereo image, in the
+bands the voice occupies (about 80–8000 Hz).
+
+- **What stays**: dialogue and lead vocals are almost always mixed to the
+  centre, while guitars, keys and most effects are panned to the sides, so the
+  instruments at the sides keep their rumble; the kick and bass line below
+  80 Hz are not touched. Explosions, gunshots, punches, blades and other
+  impacts are not cut either, even when they land over dialogue.
+- **Suggested values**: `0.00` is off. Use `0.80–1.00` for films, and
+  `0.50–1.00` for music when sung vocals rumble unnaturally. The **Movie** and
+  **Audio** profiles use `1.00`.
+- **Mono sound** has no sides, so instruments in the centre (such as a snare's
+  mids) are cut along with the voice, and 80–120 Hz is cut too so a deep voice
+  does not hum in LF.
+- **Delay**: while it is on, rumble is delayed by about 15 ms so each sentence
+  is recognised from its first syllable; it is not noticeable with video or
+  music.
+
+<a name="hf-rhythm"></a>
+
+##### HF Rhythm
+
+Brings out strummed, plucked and struck instruments in music. Music keeps most
+of its energy in the bass, so a strum or a pluck over a bass drone is far
+quieter than the drone and barely reaches HF, even with the top band gains.
+
+- **How it works**: each sharp attack in the mid and high bands (a sound that
+  starts within 20 ms, read with all those bands together) adds a short HF
+  pulse. LF from the bass is unchanged.
+- **What does not trigger it**: swelling held notes, vibrato and note changes
+  in a melody, such as a violin solo, rise far slower; the first note of a wind
+  phrase may trigger it.
+- **Suggested values**: `0.00` is off and keeps the original feel. The value is
+  the strength of each pulse, which also follows the volume and **Lvl**, so
+  quiet music stays light. Start with about `0.40` for music (`0.25–0.75`); at
+  `1.00` each pulse can feel stronger than the bass.
+- For a light buzz on held notes too, raise the **H-Mid** and **High** bands
+  instead.
+
+<a name="low-cut"></a>
+
+##### Low Cut Hz
+
+Weights the **Low** band like hearing: sub-bass below the set frequency counts
+less the lower it goes. Most speakers cannot play it, yet it is often the
+loudest part of modern music.
+
+- The default `50` keeps about half at 40 Hz, while kick drums at 50–60 Hz
+  keep most of their weight and bass notes above 80 Hz nearly all of it.
+- Set it to the lowest frequency your speakers play: `0–30` with a subwoofer or
+  sealed headphones (`0` turns it off), `40–50` for bookshelf speakers, `60–80`
+  for small PC speakers or a soundbar.
 
 ### 7.5 High-frequency noise
 
@@ -1355,7 +1480,7 @@ data, choose the interface whose values change when you move the controller.
 
 In Bridge mode the test briefly uses the main program's serial connection. In
 standalone mode it opens the ESP32's diagnostic channel directly. The full
-diagnostic commands require the bundled S2P-FW 1.0.10.
+diagnostic commands require the bundled S2P-FW 1.0.11.
 
 ### 8.9 About
 
@@ -1434,7 +1559,7 @@ firmware version…" for a few seconds.
 
 ![Confirm the firmware version](assets/v0.8.2/flash-confirm.png)
 
-The confirmation lists the installed version and the bundled **S2P-FW 1.0.10**.
+The confirmation lists the installed version and the bundled **S2P-FW 1.0.11**.
 Choose **Yes** to continue or **No** to cancel. If the version check paused the
 connector, canceling resumes it. You can also reflash the same version.
 
@@ -1516,7 +1641,7 @@ for the completion message before closing the program or starting another operat
 
 1. Choose the profile to write, finish your changes, and select **Save/Apply**.
    Changes to `System Default` must first be saved with **Save New**.
-2. Check that the ESP32 is connected and has the bundled S2P-FW 1.0.10.
+2. Check that the ESP32 is connected and has the bundled S2P-FW 1.0.11.
 3. Select **ESP32 ▼ → Write and enable standalone**.
 4. Review the compatibility notice. If the profile uses Windows-only outputs,
    cancel to change them or confirm skipping the unsupported items.
@@ -1578,7 +1703,7 @@ are not supported. For hardware validation status, see
 
 ### 9.8 Build your own firmware
 
-The bundled S2P-FW 1.0.10 comes with its complete source. You can change it to
+The bundled S2P-FW 1.0.11 comes with its complete source. You can change it to
 suit your needs, rebuild it, and flash the result with **Flash custom
 firmware…**. The source is in:
 
@@ -1879,6 +2004,8 @@ center. See the note in [1.2](#12-install-and-first-launch).
 ### Audio rumble does not respond
 
 - Check `WASAPI: Ready` and the Windows default output device.
+- When the default playback device changes, for example when audio software or Bluetooth headphones
+  start, capture follows it within about a second; reconnecting the controller is not needed.
 - Set **Source** to **Audio** or **Mix**.
 - Lower **Gate** or raise **Lvl**.
 
@@ -1887,6 +2014,8 @@ center. See the note in [1.2](#12-install-and-first-launch).
 - Raise **Gate** and lower **Lvl**.
 - Lower the **High** and **Ultra** bands.
 - Make sure microphone monitoring or system sounds are not sent to the default output.
+- If audio effects such as Equalizer APO or Dolby boost the bass or loudness, rumble follows them;
+  see [What audio rumble hears](#73-audio-and-mix).
 
 ### Rumble makes a knocking sound
 
@@ -1913,13 +2042,16 @@ center. See the note in [1.2](#12-install-and-first-launch).
 ### Restore a stable setup
 
 1. Right-click suspicious parameters and restore their last saved values.
-2. If the problem remains, switch to `System Default` to compare.
-3. Select **Defaults** only when you want to reset everything.
-4. Select **Save/Apply**.
-5. Select **Restart** and test input and rumble again.
+2. If a recent save made things worse, open **Restore ▼** and restore a version
+   saved before it. See [2.3](#23-profiles).
+3. If the problem remains, switch to `System Default` to compare.
+4. Select **Restore ▼** > **Reset to Defaults** only when you want to reset
+   everything.
+5. Select **Save/Apply**.
+6. Select **Restart** and test input and rumble again.
 
 > [!NOTE]
-> **Defaults** does not change stick calibration or saved profiles, but it
+> **Reset to Defaults** does not change stick calibration or saved profiles, but it
 > disables mapping layers and removes this program's HidHide hiding.
 
 ---

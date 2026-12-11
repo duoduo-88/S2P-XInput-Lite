@@ -29,7 +29,15 @@ def _clamp_field(value, maximum):
 
 
 def encode_vibration_frame(lf_freq, lf_amp, hf_freq, hf_amp):
-    """Encode four 10-bit slots; frequency commands use nine valid bits."""
+    """Encode four 10-bit slots; frequency commands use nine valid bits.
+
+    An output packet repeats this frame three times, and the payload repeats
+    that segment twice.  Checked on the controller: giving the three frames
+    different states adds nothing ([S 0 0] is felt, but [0 S 0] or [0 0 S]
+    is not, even streamed every 15 ms), and the two halves do not drive the
+    left and right grips separately.  One packet alone only rumbles briefly,
+    so output must keep streaming.
+    """
     value = _clamp_field(lf_freq, FREQUENCY_MAX)
     value |= _clamp_field(lf_amp, AMPLITUDE_MAX) << 10
     value |= _clamp_field(hf_freq, FREQUENCY_MAX) << 20

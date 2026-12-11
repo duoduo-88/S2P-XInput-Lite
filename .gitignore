@@ -32,6 +32,8 @@ src/controller_status.json
 !/src/profiles/Racing.ini
 !/src/profiles/Rhythm.ini
 !/src/profiles/System Default.ini
+# Earlier saved versions kept for the footer Restore menu.
+/src/profile_history/
 
 # Generated release packages
 dist/

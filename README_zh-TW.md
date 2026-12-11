@@ -1,6 +1,6 @@
 # S2P-XInput-Lite
 
-[English](README.md) · [使用手冊](manual/USER_GUIDE_zh-TW.md) · [English Guide](manual/USER_GUIDE.md) · [v0.8.5 更新說明](RELEASE_NOTES_v0.8.5.md)
+[English](README.md) · [使用手冊](manual/USER_GUIDE_zh-TW.md) · [English Guide](manual/USER_GUIDE.md) · [v0.8.6 更新說明](RELEASE_NOTES_v0.8.6.md)
 
 **[下載最新 Windows 版本](https://github.com/duoduo-88/S2P-XInput-Lite/releases/latest)** · **[在 Ko-fi 贊助本專案](https://ko-fi.com/duoduo88)**
 
@@ -10,8 +10,8 @@ S2P-XInput-Lite 讓 Windows 遊戲把 Switch 2 Pro Controller 當成 XInput 相�
 瞄準測試。
 
 > [!IMPORTANT]
-> **v0.8.5 隨附 ESP32-S3 韌體 S2P-FW 1.0.10（與 v0.8.4 相同），為橋接模式加入 USB 鍵盤與滑鼠。**
-> 使用 ESP32-S3 橋接器且還沒刷過 1.0.10 時，請在主視窗按 **刷入韌體 ▼ → 刷入內建韌體** 確認並更新韌體。
+> **v0.8.6 隨附新的 ESP32-S3 韌體 S2P-FW 1.0.11，過長或格式錯誤的指令會直接拒絕，不再截斷後照樣執行。**
+> 使用 ESP32-S3 橋接器時，請在主視窗按 **刷入韌體 ▼ → 刷入內建韌體** 確認並更新韌體；更新前 1.0.10 仍可正常使用。
 > [刷寫步驟](manual/USER_GUIDE_zh-TW.md#flash-esp32-s3)
 
 ![S2P-XInput-Lite 橫幅](image/S2P-XInput-Lite-banner.jpg)
@@ -77,7 +77,8 @@ S2P-XInput-Lite 讓 Windows 遊戲把 Switch 2 Pro Controller 當成 XInput 相�
 **震動**
 - USB、ESP32 與 BLE 共用同一套 XInput 至 HD Rumble 2 轉換，只送出最新的震動並優先送出停止訊框。
 - 音訊震動以六頻段分析聲音，可選遊戲、音訊或混合來源。「細節增強」可放大細小聲音，「頻率跟隨」讓 HD Rumble
-  頻率隨聲音的音色變化，「人聲抑制」讓電影對白不再一直震動，爆炸、槍聲等撞擊照常震動。
+  頻率隨聲音的音色變化，「人聲抑制」讓對白和歌聲不再一直震動，爆炸、槍聲等撞擊、低音與擺在兩側的樂器照常震動，
+  「HF 節奏」讓比低音小聲的刷弦、撥弦和敲擊，每一下都在 HF 跳一下。「來源 ▼」可選擇哪些程式的聲音會震動（Windows 11）。
 - 「馬達模擬」讓遊戲震動像傳統馬達：輕震動更有顆粒感，強震動維持滑順，並帶有馬達的轉速慣性。
   「頻率範圍」決定頻率最多能移動多遠，一律限制在手把表現良好的 190 ～ 350 Hz，LF 也會保持比 HF 低至少 100 Hz。
   [震動手冊](manual/USER_GUIDE_zh-TW.md#rumble-game)
@@ -85,6 +86,7 @@ S2P-XInput-Lite 讓 Windows 遊戲把 Switch 2 Pro Controller 當成 XInput 相�
 **方案**
 - 遊戲方案可一起切換搖桿、陀螺儀、震動、音訊與映射設定，執行中的連線不必重連即可套用。
 - **匯入設定** 可從舊版安裝遷移方案、映射層與校正資料，提供預覽、衝突選擇與失敗還原。
+- **Restore ▼**（還原）保留每個方案之前儲存的版本；尚未儲存的提示會先列出變更內容，再選擇儲存、還原或取消。
 - 繁體中文與英文介面。
 
 **ESP32-S3**
@@ -158,7 +160,8 @@ Windows 鍵盤／滑鼠輸出、音訊震動、依程式自動切換方案、陀
   `app/src/profiles/System Default.ini` 建立；舊設定缺少的欄位會自動補齊，不會覆寫既有值。
   每個發佈包都必須保留 `System Default.ini`。
 - 首次啟動提供 General、Audio、Movie、FPS-COMP、FPS-IMM、Racing、Action 與 Rhythm 方案。
-  **System Default** 是唯讀基準；**還原預設** 只重設目前畫面，不會刪除已儲存的方案或校正資料。
+  **System Default** 是唯讀基準；**還原 ▼** > **還原預設值** 只重設目前畫面，不會刪除已儲存的方案或校正資料。
+  同一個選單也列出目前方案之前儲存的版本（最多 10 個，存在 `app/src/profile_history`），存完發現變差時可以還原。
   各方案適合的情境與設計原因，請見使用手冊的[內建方案](manual/USER_GUIDE_zh-TW.md#bundled-profiles)。
 - 映射層檔案是全域資源，存放在 `app/src/layers`；各方案會保存啟用哪些映射層與其順序。
   同一時間只套用優先權最高的符合映射層：按住優先於切換，其餘依清單順序決定。
@@ -166,13 +169,13 @@ Windows 鍵盤／滑鼠輸出、音訊震動、依程式自動切換方案、陀
   取樣會持續累積到 64 個。
 - 偵測到 USB 手把、HidHide 已安裝但尚未設定時，程式會先詢問，再將 `app\runtime\python.exe`、
   `app\src\raw_hid_probe.exe` 與選定的 Nintendo HID 加入 HidHide。其他程式的 HidHide 項目會保留；
-  **還原預設** 只移除本程式加入的項目。設定失敗時，請先關閉 HidHide Configuration Client 再重試。
+  **還原預設值** 只移除本程式加入的項目。設定失敗時，請先關閉 HidHide Configuration Client 再重試。
 - 每個 HD Rumble 2 震動訊框封裝 9-bit LF 頻率、10-bit LF 振幅、9-bit HF 頻率與 10-bit HF 振幅。
   頻率範圍 `0`～`511`，約可視為 Hz。
 - 振幅 `0`～`1023` 是協議欄位範圍，不是經認證的連續輸出安全上限。預設最大振幅為 `500`
   （約欄位上限的 49%），因為振幅越高，震動快速變化時越容易出現輕微撞擊聲；出現撞擊聲或異音時請調低。
 - 連線與 **Pin** 提示在所有連線方式都使用兩次短震動（LF `225`、HF `481`、振幅 `800`）；HF `481` 只用於這個提示。
-- 刷寫前會比對 ESP32 韌體與隨附的 `S2P-FW 1.0.10`，並確認實際 Flash 容量為 16 MB；容量不足或無法確認時不會刷寫。
+- 刷寫前會比對 ESP32 韌體與隨附的 `S2P-FW 1.0.11`，並確認實際 Flash 容量為 16 MB；容量不足或無法確認時不會刷寫。
 - Bridge 模式下，CDC 連續消失 3 秒或主機心跳逾時 8 秒，ESP32 會解除 BLE。詳見[關閉流程調查](docs/bridge-host-shutdown.md)。
 - 持續收到磁力計資料時狀態列顯示 9 軸，只有陀螺儀與加速度計時顯示 6 軸。USB 有線一律要求完整的感測報告。
 

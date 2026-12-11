@@ -19,6 +19,7 @@ if (
 import configparser
 import ctypes
 from copy import deepcopy
+from datetime import datetime
 import hashlib
 import json
 import logging
@@ -103,6 +104,19 @@ from config_utils import (
     config_file_lock,
 )
 from command_queue import enqueue_controller_command
+from profile_history import (
+    archive_before_save,
+    delete_history,
+    discard_version,
+    finish_restored_version,
+    history_dir_for,
+    is_newer,
+    list_versions,
+    profile_bytes,
+    rename_history,
+    undo_restored_version,
+    write_restored_version,
+)
 from idle_disconnect import (
     IDLE_DISCONNECT_OPTIONS,
     load_idle_disconnect_minutes,
@@ -140,6 +154,7 @@ from mapping_targets import (
     validate_profile_mapping_targets,
 )
 from settings_schema import SECTION_SCHEMAS, SettingValidationError, normalize_config_in_place, validate_config_sections
+from audio_sources import format_source_list
 from gyro_compensation import COMPENSATION_FIELDS, profile_compensation
 from gyro_compensation_window import GyroCompensationSettings
 from runtime_status import settings_reload_result
@@ -148,7 +163,13 @@ from parameter_controls import (
     show_restore_menu,
     widget_is_disabled,
 )
-from single_instance import GYRO_SETTINGS_ACTION, SETTINGS_INSTANCE_NAME, SingleInstance, activate_tk_window
+from single_instance import (
+    GYRO_SETTINGS_ACTION,
+    SETTINGS_INSTANCE_NAME,
+    SingleInstance,
+    activate_tk_window,
+    keep_tk_root_until_exit,
+)
 from system_tray import SystemTrayIcon
 from gui_settings import (
     apply_gui_settings_to_config,
@@ -156,7 +177,9 @@ from gui_settings import (
     collect_gui_settings,
     config_settings_bundle,
 )
+from unsaved_changes import describe_layer_changes, describe_settings_changes
 from gui_sections.direction_deadzone import DirectionDeadzonePreview
+from gui_sections.language_rows import apply_language_sized_rows
 from gui_sections.extensions import open_extensions_window as _open_extensions_window
 from gui_sections.extensions import open_extension_tool as _open_extension_tool
 from gui_sections.extensions import tray_items as _extension_tray_items
@@ -2118,6 +2141,7 @@ class ConfigGUI:
         self._layer_folder_watch_job = self.root.after(
             400, self.poll_mapping_layer_directory
         )
+        self._work_area_watch_job = self.root.after(1000, self.poll_work_area)
         # 主動啟動連接程序，使 ESP32/Windows BLE 模式在尚未連上
         # 手把時也能刷新到狀態列，而不是顯示上次留下的狀態。
         self.root.after(250, self.start_connection_on_launch)
@@ -2162,15 +2186,14 @@ class ConfigGUI:
         self._focus_save_prompt_open = True
         try:
             protected = is_protected_profile(self.active_profile)
-            prompt = (
-                "目前使用唯讀的系統預設。要將尚未儲存的變更另存為新方案並套用嗎？"
-                if protected else "目前方案有尚未儲存的變更。要儲存並套用目前方案嗎？"
+            choice = self.prompt_unsaved_changes(
+                "目前使用唯讀的系統預設，有尚未儲存的變更。"
+                if protected else "目前方案有尚未儲存的變更。"
             )
-            if messagebox.askyesno(self.tr("尚未儲存設定"), self.tr(prompt), default="no", parent=self.root):
-                if protected:
-                    self.save_profile_as()
-                else:
-                    self.save_current_profile(show_message=False)
+            if choice == "save":
+                self._save_after_unsaved_prompt()
+            elif choice == "revert":
+                self.revert_unsaved_changes()
         finally:
             self._focus_save_prompt_open = False
             self._arm_focus_save_prompt()
@@ -3236,6 +3259,21 @@ class ConfigGUI:
                 "audio_haptics", "voice_suppression", fallback="0.00"
             )
         )
+        self.audio_haptics_hf_rhythm_var = tk.StringVar(
+            value=self.config.get(
+                "audio_haptics", "hf_rhythm", fallback="0.00"
+            )
+        )
+        self.audio_haptics_low_cut_var = tk.StringVar(
+            value=self.config.get(
+                "audio_haptics", "low_cut_hz", fallback="50"
+            )
+        )
+        self.audio_haptics_excluded_sources_var = tk.StringVar(
+            value=format_source_list(self.config.get(
+                "audio_haptics", "excluded_sources", fallback=""
+            ))
+        )
         try:
             legacy_audio_low_gain = self.config.getfloat(
                 "audio_haptics", "low_gain", fallback=1.00
@@ -4152,6 +4190,33 @@ class ConfigGUI:
             f"{window_width}x{window_height}+{x}+{y}"
         )
         self._main_window_positioned = True
+        self._adaptive_work_area = (work_x, work_y, work_width, work_height)
+
+    def poll_work_area(self):
+        """Lay the window out again when its screen's usable area changes.
+
+        A full-screen game can lower the desktop resolution for a while. A
+        layout that ran then turned on the scrollbar and kept it after the
+        resolution came back, until something else asked for a new layout.
+        """
+        try:
+            if (
+                getattr(self, "_adaptive_work_area", None) is not None
+                and self.root.state() == "normal"
+                and self.root.winfo_ismapped()
+                and self.get_work_area() != self._adaptive_work_area
+                and getattr(self, "_adaptive_layout_job", None) is None
+            ):
+                self.request_adaptive_window_update()
+        except tk.TclError:
+            pass
+        try:
+            if self.root.winfo_exists():
+                self._work_area_watch_job = self.root.after(
+                    1000, self.poll_work_area
+                )
+        except tk.TclError:
+            self._work_area_watch_job = None
 
     def show_initial_window(self):
         """Position the completed UI before its first visible desktop frame."""
@@ -7461,36 +7526,20 @@ class ConfigGUI:
     def _confirm_profile_transition(self):
         if not self.has_unsaved_changes():
             return True
-        if is_protected_profile(self.active_profile):
-            choice = messagebox.askyesnocancel(
-                self.tr("系統預設不可修改"),
-                self.tr(
-                    "系統預設有尚未儲存的調整。\n\n"
-                    "是否另存為新方案？\n\n"
-                    "是：另存後繼續\n"
-                    "否：放棄調整並繼續\n"
-                    "取消：返回設定畫面"
-                ),
-            )
-            if choice is None:
-                return False
-            if choice:
-                return self.save_profile_as()
-            return True
-        choice = messagebox.askyesnocancel(
-            self.tr("尚未儲存設定"),
-            self.tr(
-                "目前方案有尚未儲存的變更。\n\n"
-                "是否先儲存至目前方案？\n\n"
-                "是：儲存後繼續\n"
-                "否：放棄變更並繼續\n"
-                "取消：返回設定畫面"
-            ),
+        choice = self.prompt_unsaved_changes(
+            "系統預設有尚未儲存的調整，切換方案前要怎麼處理？"
+            if is_protected_profile(self.active_profile)
+            else "目前方案有尚未儲存的變更，切換方案前要怎麼處理？"
         )
-        if choice is None:
+        if choice == "cancel":
             return False
-        if choice:
-            return self.save_current_profile(show_message=False)
+        if choice == "save":
+            return self._save_after_unsaved_prompt()
+        # Revert: the next profile replaces every setting, but the layer list
+        # is carried over, so drop unsaved layer edits before continuing.
+        self.mapping_layers = json.loads(
+            json.dumps(getattr(self, "_layer_disk_baseline", []))
+        )
         return True
 
     def on_profile_selected(self, event=None):
@@ -7635,9 +7684,16 @@ class ConfigGUI:
                             self.tr("方案檔案在儲存期間再次變更，已取消儲存。")
                         )
                     changes.check_unchanged(CONFIG_PATH)
-                    _path, saved_fingerprint = save_profile(
-                        self.config, self.active_profile, PROFILE_DIR, return_fingerprint=True,
+                    kept_version = self._keep_profile_version_before_save(
+                        self.active_profile
                     )
+                    try:
+                        _path, saved_fingerprint = save_profile(
+                            self.config, self.active_profile, PROFILE_DIR, return_fingerprint=True,
+                        )
+                    except BaseException:
+                        discard_version(kept_version)
+                        raise
                 except (OSError, configparser.Error, ValueError):
                     self._restore_failed_settings_save(changes, previous_config)
                     raise
@@ -7665,6 +7721,159 @@ class ConfigGUI:
                 self.tr("無法儲存目前方案：") + f"\n{exc}",
             )
             return False
+
+    @staticmethod
+    def profile_history_dir():
+        """Folder beside the profiles folder that keeps earlier saves."""
+        return history_dir_for(PROFILE_DIR)
+
+    def _keep_profile_version_before_save(self, name, profile=None):
+        """Keep the file a save is about to replace; never block the save."""
+        try:
+            new_data = profile_bytes(self.config if profile is None else profile)
+            return archive_before_save(
+                name, new_data, PROFILE_DIR, self.profile_history_dir()
+            )
+        except (OSError, ValueError, configparser.Error) as exc:
+            LOGGER.warning("Could not keep the previous profile version: %s", exc)
+            return None
+
+    @staticmethod
+    def format_profile_version_time(saved_at):
+        return saved_at.strftime("%Y-%m-%d %H:%M:%S")
+
+    def restore_menu_entries(self):
+        """Rows of the footer Restore menu: ``(label, command)`` or ``None``.
+
+        A row whose command is ``None`` is shown disabled, as a heading or a
+        note.  ``None`` stands for a separator.
+        """
+        entries = [(self.tr("還原預設值"), self.reset_to_defaults), None]
+        name = self.active_profile
+        if is_protected_profile(name):
+            entries.append((self.tr("系統預設是唯讀方案，沒有儲存紀錄。"), None))
+            return entries
+        versions = list_versions(name, self.profile_history_dir())
+        if not versions:
+            entries.append((
+                self.tr("「{profile}」還沒有之前儲存的版本。").format(profile=name),
+                None,
+            ))
+            return entries
+        entries.append((
+            self.tr("「{profile}」之前儲存的版本：").format(profile=name),
+            None,
+        ))
+        try:
+            current_saved_at = datetime.fromtimestamp(
+                profile_path(name, PROFILE_DIR).stat().st_mtime
+            )
+        except (OSError, ValueError):
+            current_saved_at = None
+        for version in versions:
+            label = self.tr("還原到 {time} 儲存的版本").format(
+                time=self.format_profile_version_time(version.saved_at)
+            )
+            if current_saved_at is not None and is_newer(
+                version.saved_at, current_saved_at
+            ):
+                label += self.tr("（較新）")
+            entries.append(
+                (label, lambda version=version: self.restore_profile_version(version))
+            )
+        return entries
+
+    def fill_restore_menu(self, menu):
+        menu.delete(0, "end")
+        for entry in self.restore_menu_entries():
+            if entry is None:
+                menu.add_separator()
+                continue
+            label, command = entry
+            if command is None:
+                menu.add_command(label=label, state="disabled")
+            else:
+                menu.add_command(label=label, command=command)
+
+    def restore_profile_version(self, version):
+        """Make an earlier saved version the active profile again."""
+        name = self.active_profile
+        if is_protected_profile(name):
+            messagebox.showwarning(
+                self.tr("系統預設不可修改"),
+                self.tr("系統預設是唯讀方案，沒有儲存紀錄。"),
+            )
+            return False
+        time_text = self.format_profile_version_time(version.saved_at)
+        message = self.tr(
+            "要把方案「{profile}」還原到 {time} 儲存的版本並套用嗎？\n\n"
+            "目前的版本會留在還原選單中，之後仍可還原回來。"
+        ).format(profile=name, time=time_text)
+        if self.has_unsaved_changes():
+            message += "\n\n" + self.tr("畫面上尚未儲存的變更會被捨棄。")
+        if not messagebox.askyesno(
+            self.tr("還原之前儲存的版本"), message, parent=self.root
+        ):
+            return False
+
+        history_dir = self.profile_history_dir()
+        try:
+            with config_file_lock():
+                undo = write_restored_version(
+                    name, version, PROFILE_DIR, history_dir
+                )
+                try:
+                    profile, fingerprint = read_profile(
+                        name, PROFILE_DIR, return_fingerprint=True
+                    )
+                    validate_profile_mapping_targets(profile, SWITCH_BUTTONS)
+                    latest = load_config(CONFIG_PATH, persist=False)
+                    apply_profile(latest, profile)
+                    if not latest.has_section("gui"):
+                        latest.add_section("gui")
+                    latest.set("gui", "active_profile", name)
+                    normalize_config_in_place(latest)
+                    atomic_write_config(latest, CONFIG_PATH)
+                except BaseException:
+                    undo_restored_version(name, PROFILE_DIR, undo)
+                    raise
+                finish_restored_version(name, history_dir, undo)
+        except (OSError, configparser.Error, ValueError) as exc:
+            messagebox.showerror(
+                self.tr("無法還原方案"),
+                self.tr("無法還原到之前儲存的版本：")
+                + "\n" + self._settings_error_text(exc),
+            )
+            return False
+
+        # Like Revert, drop unsaved layer edits; layers are not part of a
+        # profile, so the saved layer files stay as they are.
+        pending_external_layers = getattr(
+            self, "_external_layers_pending_apply", False
+        )
+        self.mapping_layers = json.loads(
+            json.dumps(getattr(self, "_layer_disk_baseline", []))
+        )
+        self.config = latest
+        self.reload_profile_variables()
+        self._external_layers_pending_apply = pending_external_layers
+        self._active_profile_content_baseline = fingerprint
+        self._active_profile_settings_baseline = profile
+        self._external_active_profile_changed = (
+            self.profile_file_fingerprint(name) != fingerprint
+        )
+        self.refresh_profile_list(name)
+        self.request_adaptive_window_update()
+        reload_request = self.request_live_settings_reload()
+        messagebox.showinfo(
+            self.tr("方案已還原"),
+            self.tr(
+                "已還原到 {time} 儲存的版本，正在套用至連線："
+                if reload_request else
+                "已還原到 {time} 儲存的版本，將於下次連線時生效："
+            ).format(time=time_text) + name,
+        )
+        return True
 
     def _merge_saved_profile_compensation(self, expected_fingerprint):
         """Accept a matching disk update if only untouched compensation axes changed."""
@@ -7834,9 +8043,14 @@ class ConfigGUI:
                             self.tr("方案檔案在儲存期間再次變更，已取消儲存。")
                         )
                     changes.check_unchanged(CONFIG_PATH)
-                    _path, saved_fingerprint = save_profile(
-                        self.config, name, PROFILE_DIR, return_fingerprint=True,
-                    )
+                    kept_version = self._keep_profile_version_before_save(name)
+                    try:
+                        _path, saved_fingerprint = save_profile(
+                            self.config, name, PROFILE_DIR, return_fingerprint=True,
+                        )
+                    except BaseException:
+                        discard_version(kept_version)
+                        raise
                 except (OSError, configparser.Error, ValueError):
                     self._restore_failed_settings_save(changes, previous_config)
                     raise
@@ -7991,10 +8205,17 @@ class ConfigGUI:
 
         try:
             PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-            atomic_write_config(
-                imported_profile,
-                profile_path(name, PROFILE_DIR),
+            kept_version = self._keep_profile_version_before_save(
+                name, imported_profile
             )
+            try:
+                atomic_write_config(
+                    imported_profile,
+                    profile_path(name, PROFILE_DIR),
+                )
+            except BaseException:
+                discard_version(kept_version)
+                raise
             self.refresh_profile_list(self.active_profile)
             messagebox.showinfo(
                 self.tr("方案匯入成功"),
@@ -8036,6 +8257,7 @@ class ConfigGUI:
             return
         try:
             profile_path(selected, PROFILE_DIR).unlink()
+            delete_history(selected, self.profile_history_dir())
             self.refresh_profile_list(self.active_profile)
         except (OSError, ValueError) as exc:
             messagebox.showerror(
@@ -8271,6 +8493,10 @@ class ConfigGUI:
                 self.rename_active_profile_transaction(selected, name)
             else:
                 rename_profile(selected, name, PROFILE_DIR)
+            try:
+                rename_history(selected, name, self.profile_history_dir())
+            except OSError as exc:
+                LOGGER.warning("Profile renamed, but its saved versions were not moved: %s", exc)
             self.refresh_profile_list(self.active_profile)
         except (OSError, ValueError) as exc:
             messagebox.showerror(
@@ -8490,6 +8716,7 @@ class ConfigGUI:
         for button in (
             getattr(self, "import_button", None),
             getattr(self, "calibration_button", None),
+            getattr(self, "restore_button", None),
         ):
             # A running sensor calibration owns the button text for progress.
             if button is None or button.instate(["disabled"]):
@@ -8510,6 +8737,10 @@ class ConfigGUI:
                 self.stick_mode_label(self.stick_direction_mode_vars[side].get())
             )
         self._refresh_gyro_button_summaries()
+        apply_language_sized_rows(self)
+        refresh_sources = getattr(self, "_refresh_audio_source_button", None)
+        if refresh_sources is not None:
+            refresh_sources()
         self.curve_zoom_button.configure(text=self.tr("放大"))
         if self.stick_zoom_window is not None:
             try:
@@ -11417,6 +11648,15 @@ class ConfigGUI:
             "voice_suppression": defaults.get(
                 "audio_haptics", "voice_suppression"
             ),
+            "hf_rhythm": defaults.get(
+                "audio_haptics", "hf_rhythm", fallback="0.00"
+            ),
+            "low_cut_hz": defaults.get(
+                "audio_haptics", "low_cut_hz", fallback="50"
+            ),
+            "excluded_sources": defaults.get(
+                "audio_haptics", "excluded_sources", fallback=""
+            ),
             "lf_hf_balance": defaults.get(
                 "audio_haptics", "lf_hf_balance"
             ),
@@ -11455,6 +11695,11 @@ class ConfigGUI:
             self.audio_haptics_freq_follow_var.set(defaults["freq_follow"])
             self.audio_haptics_voice_suppression_var.set(
                 defaults["voice_suppression"]
+            )
+            self.audio_haptics_hf_rhythm_var.set(defaults["hf_rhythm"])
+            self.audio_haptics_low_cut_var.set(defaults["low_cut_hz"])
+            self.audio_haptics_excluded_sources_var.set(
+                format_source_list(defaults["excluded_sources"])
             )
             self.audio_haptics_lf_hf_balance_var.set(
                 defaults["lf_hf_balance"]
@@ -11499,6 +11744,14 @@ class ConfigGUI:
             str(self.audio_haptics_voice_suppression_var): (
                 self.audio_haptics_voice_suppression_var,
                 defaults["voice_suppression"],
+            ),
+            str(self.audio_haptics_hf_rhythm_var): (
+                self.audio_haptics_hf_rhythm_var,
+                defaults["hf_rhythm"],
+            ),
+            str(self.audio_haptics_low_cut_var): (
+                self.audio_haptics_low_cut_var,
+                defaults["low_cut_hz"],
             ),
             str(self.audio_haptics_lf_hf_balance_var): (
                 self.audio_haptics_lf_hf_balance_var,
@@ -12085,6 +12338,180 @@ class ConfigGUI:
         saved_layers = getattr(self, "_layer_disk_baseline", [])
         return current_layers != saved_layers
 
+    def describe_unsaved_changes(self):
+        """Return one display line per difference from the saved profile."""
+        lines = []
+        if getattr(self, "_mapping_layer_load_error", None):
+            lines.append(self.tr("映射層檔案有錯誤，修正後才能儲存。"))
+        if getattr(self, "_external_layers_pending_apply", False):
+            lines.append(self.tr("映射層資料夾已在外部變更，尚未套用。"))
+
+        snapshot_errors = (
+            SettingValidationError,
+            ValueError,
+            TypeError,
+            configparser.Error,
+            tk.TclError,
+        )
+        try:
+            current = self._current_gui_settings_snapshot(strict=True)
+        except snapshot_errors:
+            lines.append(self.tr("有欄位的數值無效或尚未輸入完成。"))
+            try:
+                current = self._current_gui_settings_snapshot(strict=False)
+            except snapshot_errors:
+                current = None
+        if current is not None:
+            try:
+                saved = self._loaded_config_settings_snapshot()
+            except snapshot_errors:
+                saved = None
+            if saved is not None:
+                lines.extend(
+                    change.text()
+                    for change in describe_settings_changes(
+                        saved,
+                        current,
+                        language=self.language,
+                        value_label=self.stick_mode_label,
+                        target_label=self.mapping_target_label,
+                    )
+                )
+
+        lines.extend(
+            change.text()
+            for change in describe_layer_changes(
+                getattr(self, "_layer_disk_baseline", []),
+                json.loads(json.dumps(self.mapping_layers)),
+                language=self.language,
+            )
+        )
+        return lines
+
+    def revert_unsaved_changes(self):
+        """Put every setting and mapping layer back to the saved profile."""
+        pending_external_layers = getattr(
+            self, "_external_layers_pending_apply", False
+        )
+        self.mapping_layers = json.loads(
+            json.dumps(getattr(self, "_layer_disk_baseline", []))
+        )
+        self.reload_profile_variables()
+        # Layers reloaded from the folder are already the saved state on disk;
+        # the running connector still has to receive them on Save/Apply.
+        self._external_layers_pending_apply = pending_external_layers
+        self.request_adaptive_window_update()
+
+    def prompt_unsaved_changes(self, message, *, title="尚未儲存設定"):
+        """Show what changed and return "save", "revert" or "cancel".
+
+        Save stores and applies the current profile (System Default asks for a
+        new name instead), Revert discards the edits, and Cancel neither saves
+        nor applies anything.
+        """
+        protected = is_protected_profile(self.active_profile)
+        changes = self.describe_unsaved_changes()
+        window = tk.Toplevel(self.root)
+        window.withdraw()
+        window.title(self.tr(title))
+        window.resizable(False, False)
+        window.transient(self.root)
+        result = {"choice": "cancel"}
+
+        content = ttk.Frame(window, padding=(12, 12))
+        content.pack(fill="both", expand=True)
+        ttk.Label(
+            content,
+            text=self.tr(message),
+            justify="left",
+            wraplength=420,
+        ).pack(fill="x", pady=(0, 8))
+        ttk.Label(content, text=self.tr("變更內容：")).pack(anchor="w")
+
+        list_frame = ttk.Frame(content)
+        list_frame.pack(fill="both", expand=True, pady=(2, 12))
+        visible_lines = max(1, min(len(changes), 12))
+        change_text = tk.Text(
+            list_frame,
+            height=visible_lines,
+            width=58,
+            wrap="word",
+            font="TkDefaultFont",
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground="#A0A0A0",
+            background="#FFFFFF",
+            padx=6,
+            pady=4,
+            cursor="arrow",
+        )
+        change_text.insert(
+            "1.0",
+            "\n".join(f"• {line}" for line in changes)
+            if changes else self.tr("無法列出變更內容。"),
+        )
+        change_text.configure(state="disabled")
+        change_text.pack(side="left", fill="both", expand=True)
+        if len(changes) > visible_lines:
+            scrollbar = ttk.Scrollbar(
+                list_frame, orient="vertical", command=change_text.yview
+            )
+            change_text.configure(yscrollcommand=scrollbar.set)
+            scrollbar.pack(side="right", fill="y")
+
+        save_text = "另存新方案" if protected else "儲存並套用"
+
+        actions = ttk.Frame(content)
+        actions.pack(fill="x")
+
+        def choose(choice):
+            result["choice"] = choice
+            window.destroy()
+
+        cancel_button = ttk.Button(
+            actions,
+            text=self.tr("取消"),
+            command=lambda: choose("cancel"),
+        )
+        cancel_button.pack(side="right")
+        save_button = ttk.Button(
+            actions,
+            text=self.tr(save_text),
+            command=lambda: choose("save"),
+        )
+        save_button.pack(side="right", padx=(0, 8))
+        revert_button = ttk.Button(
+            actions,
+            text=self.tr("還原|unsaved"),
+            command=lambda: choose("revert"),
+        )
+        revert_button.pack(side="right", padx=(0, 8))
+
+        def invoke_focused(_event=None):
+            focused = window.focus_get()
+            if focused in (cancel_button, save_button, revert_button):
+                focused.invoke()
+            return "break"
+
+        window.bind("<Return>", invoke_focused)
+        window.bind("<Escape>", lambda _event: choose("cancel"))
+        window.protocol("WM_DELETE_WINDOW", lambda: choose("cancel"))
+        window.update_idletasks()
+        self._center_child_window(window)
+        self._bring_child_to_front(window, cancel_button)
+        try:
+            self.root.wait_window(window)
+        except tk.TclError:
+            pass
+        return result["choice"]
+
+    def _save_after_unsaved_prompt(self):
+        """Run the save the unsaved-changes prompt's Save button stands for."""
+        if is_protected_profile(self.active_profile):
+            return self.save_profile_as()
+        return self.save_current_profile(show_message=False)
+
     def _confirm_saved_profile_before_esp32_action(self):
         """Ensure ESP32 actions never combine saved and unsaved UI state."""
         if not self.has_unsaved_changes():
@@ -12527,23 +12954,18 @@ class ConfigGUI:
 
         # 檢查是否有尚未儲存的設定變更
         if self.has_unsaved_changes():
-            choice = messagebox.askyesnocancel(
-                "尚未儲存設定",
-                "偵測到尚未儲存的設定變更。\n\n"
-                "是否先儲存設定，再重新啟動連接程式？\n\n"
-                "是：儲存後重新啟動\n"
-                "否：不儲存，直接重新啟動\n"
-                "取消：返回設定畫面"
+            choice = self.prompt_unsaved_changes(
+                "系統預設有尚未儲存的調整，重新啟動連接程式前要怎麼處理？"
+                if is_protected_profile(self.active_profile)
+                else "目前方案有尚未儲存的變更，重新啟動連接程式前要怎麼處理？"
             )
-
-            # 取消
-            if choice is None:
+            if choice == "cancel":
                 return
-
-            # 是：先儲存
-            if choice:
-                if not self.save_current_profile(show_message=False):
+            if choice == "save":
+                if not self._save_after_unsaved_prompt():
                     return
+            else:
+                self.revert_unsaved_changes()
 
 
         # 每次手動重新啟動前都重新檢查，並提供安裝入口。
@@ -12723,16 +13145,17 @@ class ConfigGUI:
 
         # 先檢查是否有尚未儲存的設定
         if self.has_unsaved_changes():
-            confirmed = messagebox.askyesno(
-                "尚未儲存",
-                "目前有尚未儲存的設定。\n\n"
-                "確定要放棄變更並關閉嗎？",
-                parent=self.root,
+            choice = self.prompt_unsaved_changes(
+                "系統預設有尚未儲存的調整，關閉前要怎麼處理？"
+                if is_protected_profile(self.active_profile)
+                else "目前方案有尚未儲存的變更，關閉前要怎麼處理？"
             )
-
-            if not confirmed:
+            if choice == "cancel" or (
+                choice == "save" and not self._save_after_unsaved_prompt()
+            ):
                 self._close_in_progress = False
                 return
+            # Revert: closing discards the edits without writing anything.
 
         # 關閉獨立的搖桿曲線放大視窗。
         suppress_warning = False
@@ -13009,7 +13432,7 @@ def main(instance=None, *, open_gyro=False):
             _STARTUP_LOG_STREAM, "PHASE", "creating_tk_root"
         )
     try:
-        root = tk.Tk()
+        root = keep_tk_root_until_exit(tk.Tk())
         # Tk starts a new root at its small default geometry. Keep it hidden
         # until every widget has been created and final geometry is ready.
         root.withdraw()

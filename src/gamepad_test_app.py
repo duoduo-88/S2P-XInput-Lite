@@ -19,7 +19,13 @@ from dialog_layout import (
 )
 from gamepad_test_window import GamepadTestWindow, TEST_ICON_PATH, load_tester_icons
 from localization import translate_text
-from single_instance import GYRO_SETTINGS_ACTION, SETTINGS_INSTANCE_NAME, SingleInstance, activate_tk_window
+from single_instance import (
+    GYRO_SETTINGS_ACTION,
+    SETTINGS_INSTANCE_NAME,
+    SingleInstance,
+    activate_tk_window,
+    keep_tk_root_until_exit,
+)
 from version import VERSION
 
 
@@ -273,7 +279,7 @@ def main(instance=None):
     # AppUserModelID must be set before the first top-level window is created.
     try:
         configure_windows_taskbar_identity()
-        root = tk.Tk()
+        root = keep_tk_root_until_exit(tk.Tk())
         root_icon = apply_root_icon(root)
         # Keep the PhotoImage alive for the complete Tk interpreter lifetime.
         root._gamepad_test_icon = root_icon

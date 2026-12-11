@@ -1,4 +1,4 @@
 APP_NAME = "S2P-XInput-Lite"
-VERSION = "0.8.5"
+VERSION = "0.8.6"
 
 APP_TITLE = f"{APP_NAME} v{VERSION}"
