@@ -1623,6 +1623,10 @@ EN_TEXT = {
         "The System Default has unsaved changes. What should happen to them before switching profiles?",
     "目前方案有尚未儲存的變更，關閉前要怎麼處理？":
         "The current profile has unsaved changes. What should happen to them before closing?",
+    "系統預設有尚未儲存的調整，關閉前要怎麼處理？":
+        "The System Default has unsaved changes. What should happen to them before closing?",
+    "系統預設有尚未儲存的調整，重新啟動連接程式前要怎麼處理？":
+        "The System Default has unsaved changes. What should happen to them before restarting the connection?",
     "目前方案有尚未儲存的變更，重新啟動連接程式前要怎麼處理？":
         "The current profile has unsaved changes. What should happen to them before restarting the connection?",
     "變更內容：": "Changes:",

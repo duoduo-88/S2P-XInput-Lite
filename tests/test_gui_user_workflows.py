@@ -21,6 +21,7 @@ import config_utils
 import mapping_layers
 import profile_history
 import console_i18n
+import localization
 from direction_deadzones import CUSTOM_DEADZONE_KEY
 
 # Saved before setUp patches the class, for the tests that open the real prompt.
@@ -1554,6 +1555,20 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertFalse(self.root.tk.call("info", "commands", str(self.root)))
         self.assertEqual((self.profiles / "General.ini").read_bytes(), before)
         self.close_gui()
+
+    def test_close_and_restart_prompts_name_the_system_default(self):
+        self.gui.apply_selected_profile("System Default")
+        self.gui.lf_strength_var.set("0.39")
+        with patch.object(self.gui, "prompt_unsaved_changes", return_value="cancel") as prompt:
+            self.gui.restart_main()
+            self.gui.on_close()
+        messages = [call.args[0] for call in prompt.call_args_list]
+        self.assertEqual(len(messages), 2)
+        for message in messages:
+            self.assertTrue(message.startswith("系統預設"), message)
+            self.assertIsNotNone(localization.EN_TEXT.get(message), message)
+        self.assertTrue(self.root.winfo_exists())
+        self.pump()
 
     def test_cancel_close_then_save_close_and_reopen(self):
         self.gui.lf_strength_var.set("0.44")

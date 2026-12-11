@@ -19,7 +19,7 @@ have no history.  Mapping layers are global, not part of a profile, and are not 
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
@@ -38,7 +38,12 @@ from config_utils import (
 HISTORY_LIMIT = 10
 HISTORY_DIR_NAME = "profile_history"
 _STAMP_FORMAT = "%Y%m%d-%H%M%S-%f"
-_VERSION_NAME = re.compile(r"^(\d{8}-\d{6}-\d{6})(?:-(\d+))?\.ini$")
+# New versions are named in UTC and marked "Z".  Older ones were named in
+# local time, which repeats an hour when daylight saving ends, so the two
+# saves in that hour could be listed, and pruned, in the wrong order.
+_VERSION_NAME = re.compile(
+    r"^(\d{8}-\d{6}-\d{6})(Z)?(?:-(\d+))?\.ini$"
+)
 
 
 @dataclass(frozen=True)
@@ -81,12 +86,22 @@ def list_versions(name, history_dir):
         if match is None or not path.is_file():
             continue
         try:
-            saved_at = datetime.strptime(match.group(1), _STAMP_FORMAT)
-        except ValueError:
+            stamp = datetime.strptime(match.group(1), _STAMP_FORMAT)
+            if match.group(2):
+                epoch = stamp.replace(tzinfo=timezone.utc).timestamp()
+                # Local time, with ``fold`` set for a repeated hour.
+                saved_at = datetime.fromtimestamp(epoch)
+            else:
+                saved_at = stamp
+                epoch = stamp.timestamp()
+        except (ValueError, OverflowError, OSError):
             continue
-        versions.append((saved_at, int(match.group(2) or 1), path))
+        versions.append((epoch, int(match.group(3) or 1), saved_at, path))
     versions.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    return [ProfileVersion(path, saved_at) for saved_at, _index, path in versions]
+    return [
+        ProfileVersion(path, saved_at)
+        for _epoch, _index, saved_at, path in versions
+    ]
 
 
 def _set_saved_time(path, saved_at):
@@ -94,9 +109,24 @@ def _set_saved_time(path, saved_at):
     os.utime(path, (timestamp, timestamp))
 
 
+def _version_stamp(saved_at):
+    """Name a version by its UTC save time, which never repeats."""
+    utc = datetime.fromtimestamp(saved_at.timestamp(), timezone.utc)
+    return utc.strftime(_STAMP_FORMAT) + "Z"
+
+
+def is_newer(first, second):
+    """Whether local time ``first`` is later than ``second``.
+
+    Compares the instants: plain ``>`` ignores ``fold`` and so gets the
+    repeated hour at the end of daylight saving wrong.
+    """
+    return first.timestamp() > second.timestamp()
+
+
 def _free_version_path(name, saved_at, history_dir):
     folder = _profile_history_folder(name, history_dir)
-    stamp = saved_at.strftime(_STAMP_FORMAT)
+    stamp = _version_stamp(saved_at)
     target = folder / f"{stamp}.ini"
     index = 2
     while target.exists():
@@ -126,7 +156,7 @@ def store_version(name, data, saved_at, history_dir, *, limit=HISTORY_LIMIT):
     for version in existing:
         try:
             if version.read_bytes() == data:
-                if version.saved_at < saved_at:
+                if is_newer(saved_at, version.saved_at):
                     try:
                         _move_to_saved_time(version, saved_at, history_dir, name)
                     except OSError:
@@ -188,13 +218,23 @@ def archive_before_save(
 
 
 def discard_version(version):
-    """Remove one kept version, ignoring a version that is already gone."""
+    """Remove one kept version, if it can be removed.
+
+    Best effort: callers use it to tidy up after a save or restore that has
+    already succeeded, or while rolling back a failed one.  A file that is
+    locked (an antivirus scan, a preview pane) only leaves an extra entry in
+    the list, so it must not fail the save or hide the error being rolled
+    back.  Returns whether the version is gone.
+    """
     if version is None:
-        return
+        return True
     try:
         version.path.unlink()
     except FileNotFoundError:
-        pass
+        return True
+    except OSError:
+        return False
+    return True
 
 
 def write_restored_version(

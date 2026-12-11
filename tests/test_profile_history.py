@@ -2,7 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -193,6 +193,83 @@ class ProfileHistoryTests(unittest.TestCase):
             [version.read_bytes() for version in list_versions("Mine", self.history)],
             [b"one"],
         )
+
+    def test_a_locked_restored_version_does_not_fail_the_finished_restore(self):
+        self.save("Mine", b"one")
+        self.save("Mine", b"two")
+        one = list_versions("Mine", self.history)[0]
+        undo = write_restored_version("Mine", one, self.profiles, self.history)
+        real_unlink = Path.unlink
+
+        def locked_unlink(path, *args, **kwargs):
+            if path == one.path:
+                raise PermissionError("locked by a scanner")
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", locked_unlink):
+            finish_restored_version("Mine", self.history, undo)
+        self.assertEqual((self.profiles / "Mine.ini").read_bytes(), b"one")
+        # The locked copy only stays listed; the replaced file is kept too.
+        self.assertEqual(
+            sorted(version.read_bytes() for version in list_versions("Mine", self.history)),
+            [b"one", b"two"],
+        )
+
+    def test_discarding_a_locked_version_reports_it_instead_of_raising(self):
+        self.save("Mine", b"one")
+        kept = self.save_kept("Mine", b"two")
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError("locked")):
+            self.assertFalse(profile_history.discard_version(kept))
+        self.assertTrue(kept.path.is_file())
+        self.assertTrue(profile_history.discard_version(kept))
+        self.assertTrue(profile_history.discard_version(kept))
+        self.assertTrue(profile_history.discard_version(None))
+
+    def save_kept(self, name, data):
+        kept = archive_before_save(name, data, self.profiles, self.history)
+        self.write_profile(name, data)
+        return kept
+
+    def test_new_versions_are_named_by_their_utc_save_time(self):
+        self.save("Mine", b"one")
+        kept = self.save_kept("Mine", b"two")
+        utc = datetime.fromtimestamp(kept.saved_at.timestamp(), timezone.utc)
+        self.assertEqual(kept.path.name, utc.strftime("%Y%m%d-%H%M%S-%f") + "Z.ini")
+        listed = list_versions("Mine", self.history)[0]
+        self.assertEqual(listed.path, kept.path)
+        self.assertEqual(listed.saved_at, kept.saved_at)
+
+    def test_versions_named_in_local_time_by_older_builds_still_list_in_order(self):
+        folder = self.history / "Mine"
+        folder.mkdir(parents=True)
+        oldest = datetime(2026, 12, 1, 9, 0, 0)
+        (folder / (oldest.strftime("%Y%m%d-%H%M%S-%f") + ".ini")).write_bytes(b"legacy")
+        newer = datetime(2026, 12, 1, 10, 0, 0)
+        (folder / (newer.strftime("%Y%m%d-%H%M%S-%f") + "-2.ini")).write_bytes(b"legacy 2")
+        self.save("Mine", b"one")
+        self.save("Mine", b"two")
+        self.assertEqual(
+            [version.read_bytes() for version in list_versions("Mine", self.history)],
+            [b"one", b"legacy 2", b"legacy"],
+        )
+        self.assertEqual(list_versions("Mine", self.history)[-1].saved_at, oldest)
+
+    def test_same_second_saves_get_numbered_utc_names(self):
+        saved_at = datetime(2026, 12, 6, 12, 0, 0)
+        first = store_version("Mine", b"one", saved_at, self.history)
+        second = store_version("Mine", b"two", saved_at, self.history)
+        self.assertTrue(second.path.name.endswith("Z-2.ini"))
+        self.assertEqual(
+            [version.path for version in list_versions("Mine", self.history)],
+            [second.path, first.path],
+        )
+
+    def test_newer_compares_instants_not_wall_clock_fields(self):
+        earlier = datetime(2026, 12, 6, 12, 0, 0)
+        later = earlier + timedelta(seconds=1)
+        self.assertTrue(profile_history.is_newer(later, earlier))
+        self.assertFalse(profile_history.is_newer(earlier, later))
+        self.assertFalse(profile_history.is_newer(earlier, earlier))
 
     def test_protected_profile_keeps_no_history(self):
         self.write_profile("System Default", b"defaults")

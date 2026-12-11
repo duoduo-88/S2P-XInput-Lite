@@ -121,6 +121,23 @@ class SingleInstance:
             kernel32.CloseHandle(action_handle)
 
 
+# The one Tk root of this process, held until the interpreter exits.
+_TK_ROOT_KEEPALIVE = None
+
+
+def keep_tk_root_until_exit(root):
+    """Keep ``root`` alive until interpreter exit, so it dies on the main thread.
+
+    A worker thread that still holds the GUI (a closure over ``self``, a bound
+    method) when the window closes would otherwise drop the last reference
+    on its own thread.  Tcl then panics with "Tcl_AsyncDelete: async handler
+    deleted by the wrong thread" and the process ends with 0x80000003.
+    """
+    global _TK_ROOT_KEEPALIVE
+    _TK_ROOT_KEEPALIVE = root
+    return root
+
+
 def activate_tk_window(window):
     """Restore and foreground an existing Tk top-level window."""
     try:

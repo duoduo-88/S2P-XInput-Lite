@@ -110,6 +110,7 @@ from profile_history import (
     discard_version,
     finish_restored_version,
     history_dir_for,
+    is_newer,
     list_versions,
     profile_bytes,
     rename_history,
@@ -161,7 +162,13 @@ from parameter_controls import (
     show_restore_menu,
     widget_is_disabled,
 )
-from single_instance import GYRO_SETTINGS_ACTION, SETTINGS_INSTANCE_NAME, SingleInstance, activate_tk_window
+from single_instance import (
+    GYRO_SETTINGS_ACTION,
+    SETTINGS_INSTANCE_NAME,
+    SingleInstance,
+    activate_tk_window,
+    keep_tk_root_until_exit,
+)
 from system_tray import SystemTrayIcon
 from gui_settings import (
     apply_gui_settings_to_config,
@@ -7761,7 +7768,9 @@ class ConfigGUI:
             label = self.tr("還原到 {time} 儲存的版本").format(
                 time=self.format_profile_version_time(version.saved_at)
             )
-            if current_saved_at is not None and version.saved_at > current_saved_at:
+            if current_saved_at is not None and is_newer(
+                version.saved_at, current_saved_at
+            ):
                 label += self.tr("（較新）")
             entries.append(
                 (label, lambda version=version: self.restore_profile_version(version))
@@ -12931,7 +12940,9 @@ class ConfigGUI:
         # 檢查是否有尚未儲存的設定變更
         if self.has_unsaved_changes():
             choice = self.prompt_unsaved_changes(
-                "目前方案有尚未儲存的變更，重新啟動連接程式前要怎麼處理？"
+                "系統預設有尚未儲存的調整，重新啟動連接程式前要怎麼處理？"
+                if is_protected_profile(self.active_profile)
+                else "目前方案有尚未儲存的變更，重新啟動連接程式前要怎麼處理？"
             )
             if choice == "cancel":
                 return
@@ -13120,7 +13131,9 @@ class ConfigGUI:
         # 先檢查是否有尚未儲存的設定
         if self.has_unsaved_changes():
             choice = self.prompt_unsaved_changes(
-                "目前方案有尚未儲存的變更，關閉前要怎麼處理？"
+                "系統預設有尚未儲存的調整，關閉前要怎麼處理？"
+                if is_protected_profile(self.active_profile)
+                else "目前方案有尚未儲存的變更，關閉前要怎麼處理？"
             )
             if choice == "cancel" or (
                 choice == "save" and not self._save_after_unsaved_prompt()
@@ -13404,7 +13417,7 @@ def main(instance=None, *, open_gyro=False):
             _STARTUP_LOG_STREAM, "PHASE", "creating_tk_root"
         )
     try:
-        root = tk.Tk()
+        root = keep_tk_root_until_exit(tk.Tk())
         # Tk starts a new root at its small default geometry. Keep it hidden
         # until every widget has been created and final geometry is ready.
         root.withdraw()
