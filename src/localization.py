@@ -2014,8 +2014,18 @@ EN_TEXT = {
     "分頻 Hz 必須介於 40 ～ 1000。": "Crossover must be 40–1000 Hz.",
     "啟動 ms 必須介於 1 ～ 500。": "Attack must be 1–500 ms.",
     "釋放 ms 必須介於 5 ～ 2000。": "Release must be 5–2000 ms.",
-    "遊戲：只輸出遊戲原生震動。\n\n音訊：只將 Windows 預設輸出裝置的聲音轉成震動。\n\n混合：以柔和飽和方式合併遊戲與音訊震動，避免直接相加造成削波。":
-        "Game: use only native game rumble.\n\nAudio: convert the Windows default output into rumble.\n\nMix: softly combine game and audio rumble without hard clipping.",
+    "遊戲：只輸出遊戲原生震動。\n\n音訊：只將 Windows 預設輸出裝置的聲音轉成震動。\n\n混合：以柔和飽和方式合併遊戲與音訊震動，避免直接相加造成削波。\n\n來源：選擇哪些程式的聲音會產生音訊震動，預設全部。取消勾選的程式照常播放聲音，只是不會震動。依程式選擇需要 Windows 11，較舊的 Windows 會使用全部聲音。":
+        "Game: use only native game rumble.\n\nAudio: convert the Windows default output into rumble.\n\nMix: softly combine game and audio rumble without hard clipping.\n\nApps: choose which applications' sound makes audio rumble; all by default. An application you turn off still plays its sound, it just does not rumble. Picking applications needs Windows 11; older versions of Windows use all sound.",
+    "來源：全部 ▼": "Apps: All ▼",
+    "來源：排除 {count} ▼": "Apps: {count} off ▼",
+    "聲音來源": "Sound Sources",
+    "勾選的程式會產生音訊震動。取消勾選的程式照常播放聲音，只是不會震動。之後才開始播放的程式預設會一起震動。":
+        "Checked applications make audio rumble. An unchecked application still plays its sound, it just does not rumble. Applications that start playing later rumble by default.",
+    "這個 Windows 版本不支援依程式選擇聲音來源（需要 Windows 11），目前會聽全部聲音。":
+        "This version of Windows cannot pick sound sources by application (Windows 11 is needed), so all sound is used.",
+    "全部": "All",
+    "（播放中）": " (playing)",
+    "目前沒有程式在播放聲音。": "No application is playing sound right now.",
     "遊戲 ←→ 音訊的混合比例。0.00 = 全部遊戲，1.00 = 全部音訊。":
         "Game-to-audio mix ratio. 0.00 = game only; 1.00 = audio only.",
     "只在「混合」模式生效。\n\n0.00 = 只保留遊戲原生震動\n數值越高，音訊震動所占比例越多\n1.00 = 只保留音訊震動\n\n這個項目控制兩種來源的比例；音訊本身的靈敏度請用「音訊強度」調整。":

@@ -1,6 +1,12 @@
 import tkinter as tk
 from tkinter import ttk
 
+from audio_sources import (
+    format_source_list,
+    list_audio_sessions,
+    parse_source_list,
+    process_loopback_supported,
+)
 from gui_sections.language_rows import register_language_sized_row
 
 
@@ -42,8 +48,10 @@ def build_audio_haptics_section(gui, mapping_notebook):
     mapping_notebook.add(audio_haptics_frame, text=" 進階震動 ")
     audio_haptics_frame.columnconfigure(0, weight=1)
 
+    # The source button is 4 px taller than the radio buttons; take that
+    # from the group's padding so this tab does not outgrow the others.
     mode_frame = ttk.LabelFrame(
-        audio_haptics_frame, text="輸出來源", padding=GROUP_PADDING
+        audio_haptics_frame, text="輸出來源", padding=(10, 3)
     )
     mode_frame.grid(row=0, column=0, sticky="ew", pady=(0, 6))
     mode_frame.columnconfigure(0, weight=1)
@@ -58,13 +66,47 @@ def build_audio_haptics_section(gui, mapping_notebook):
             text=label_text,
             value=value,
             variable=gui.audio_haptics_mode_var,
-        ).grid(row=0, column=column, padx=12, sticky="w")
+        # Tighter than a lone row of buttons so the source button fits
+        # without widening the right column.
+        ).grid(row=0, column=column, padx=8, sticky="w")
+    # The sound sources sit on the same row as the mode buttons, so the tab
+    # gains no height; the list itself opens in a dialog.
+    gui.audio_source_button = ttk.Button(
+        mode_content,
+        text="來源：全部 ▼",
+        command=lambda: open_audio_source_dialog(gui),
+    )
+    gui.audio_source_button.grid(row=0, column=3, padx=(4, 0), sticky="w")
+
+    def refresh_audio_source_button(*_args):
+        excluded = parse_source_list(
+            gui.audio_haptics_excluded_sources_var.get()
+        )
+        if excluded:
+            text = gui.tr("來源：排除 {count} ▼").format(count=len(excluded))
+        else:
+            text = gui.tr("來源：全部 ▼")
+        try:
+            gui.audio_source_button.configure(text=text)
+            # apply_language re-translates from this key; keep it current.
+            gui.audio_source_button._s2p_zh_text = text
+        except tk.TclError:
+            pass
+
+    gui._refresh_audio_source_button = refresh_audio_source_button
+    gui.audio_haptics_excluded_sources_var.trace_add(
+        "write", refresh_audio_source_button
+    )
+    refresh_audio_source_button()
     gui.create_help(
         mode_content,
         "遊戲：只輸出遊戲原生震動。\n\n"
         "音訊：只將 Windows 預設輸出裝置的聲音轉成震動。\n\n"
-        "混合：以柔和飽和方式合併遊戲與音訊震動，避免直接相加造成削波。"
-    ).grid(row=0, column=3, padx=(8, 0))
+        "混合：以柔和飽和方式合併遊戲與音訊震動，避免直接相加造成削波。\n\n"
+        "來源：選擇哪些程式的聲音會產生音訊震動，預設全部。"
+        "取消勾選的程式照常播放聲音，只是不會震動。"
+        "依程式選擇需要 Windows 11，較舊的 Windows 會使用全部聲音。"
+    ).grid(row=0, column=4, padx=(8, 0))
 
     def add_audio_scale_row(
         parent, row_index, label_text, variable,
@@ -552,6 +594,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
         label_chars=ROUTING_LABEL_CHARS,
     )
     gui.audio_haptics_response_widgets.extend(low_cut_widgets)
+    gui.audio_haptics_response_widgets.append(gui.audio_source_button)
     draw_audio_eq()
 
     final_frame = ttk.LabelFrame(
@@ -696,3 +739,186 @@ def build_audio_haptics_section(gui, mapping_notebook):
         "write", update_audio_response_state
     )
     update_audio_response_state()
+
+
+# The source list shows this many rows and scrolls past them.
+AUDIO_SOURCE_VISIBLE_ROWS = 8
+
+
+def audio_source_choices(sessions, excluded):
+    """Rows for the source list: ``(exe, playing, checked)``.
+
+    Every application with a session is listed once, and an excluded one
+    that is not playing now is listed too so it can be turned back on.
+    Applications playing now come first, then the rest, each by name.
+    """
+    excluded = set(parse_source_list(excluded))
+    playing = {}
+    for session in sessions:
+        playing[session.exe] = playing.get(session.exe, False) or session.active
+    names = set(playing) | excluded
+    return [
+        (name, playing.get(name, False), name not in excluded)
+        for name in sorted(
+            names, key=lambda name: (not playing.get(name, False), name)
+        )
+    ]
+
+
+def open_audio_source_dialog(gui):
+    """Let the user pick which applications audio rumble hears."""
+    supported = process_loopback_supported()
+    window = tk.Toplevel(gui.root)
+    window.withdraw()
+    window.title(gui.tr("聲音來源"))
+    window.resizable(False, False)
+    window.transient(gui.root)
+
+    content = ttk.Frame(window, padding=(12, 12))
+    content.pack(fill="both", expand=True)
+    ttk.Label(
+        content,
+        text=gui.tr(
+            "勾選的程式會產生音訊震動。取消勾選的程式照常播放聲音，只是不會震動。"
+            "之後才開始播放的程式預設會一起震動。"
+        ),
+        justify="left",
+        wraplength=360,
+    ).pack(fill="x", pady=(0, 8))
+    if not supported:
+        ttk.Label(
+            content,
+            text=gui.tr(
+                "這個 Windows 版本不支援依程式選擇聲音來源（需要 Windows 11），"
+                "目前會聽全部聲音。"
+            ),
+            justify="left",
+            wraplength=360,
+            foreground="#B00020",
+        ).pack(fill="x", pady=(0, 8))
+
+    all_var = tk.BooleanVar(master=window, value=True)
+    all_check = ttk.Checkbutton(content, text=gui.tr("全部"), variable=all_var)
+    all_check.pack(anchor="w")
+    ttk.Separator(content).pack(fill="x", pady=4)
+    # A long list scrolls inside a fixed height instead of growing the
+    # dialog past the screen.
+    list_area = ttk.Frame(content)
+    list_area.pack(fill="both", expand=True)
+    list_canvas = tk.Canvas(
+        list_area, borderwidth=0, highlightthickness=0, height=1, width=1
+    )
+    list_canvas.configure(background=ttk.Style().lookup("TFrame", "background"))
+    list_scrollbar = ttk.Scrollbar(
+        list_area, orient="vertical", command=list_canvas.yview
+    )
+    list_canvas.configure(yscrollcommand=list_scrollbar.set)
+    list_canvas.pack(side="left", fill="both", expand=True)
+    list_frame = ttk.Frame(list_canvas)
+    list_canvas.create_window((0, 0), window=list_frame, anchor="nw")
+    rows = {}
+    scroll_state = {"enabled": False}
+
+    def on_wheel(event):
+        if scroll_state["enabled"]:
+            list_canvas.yview_scroll(int(-event.delta / 120) or (
+                -1 if event.delta > 0 else 1
+            ), "units")
+        return "break"
+
+    window.bind("<MouseWheel>", on_wheel)
+
+    def fit_list():
+        list_frame.update_idletasks()
+        children = list_frame.winfo_children()
+        visible = children[:AUDIO_SOURCE_VISIBLE_ROWS]
+        height = sum(child.winfo_reqheight() for child in visible) or 1
+        scroll_state["enabled"] = len(children) > AUDIO_SOURCE_VISIBLE_ROWS
+        list_canvas.configure(
+            width=max(240, list_frame.winfo_reqwidth()),
+            height=height,
+            scrollregion=(
+                0, 0, list_frame.winfo_reqwidth(), list_frame.winfo_reqheight()
+            ),
+            yscrollincrement=max(1, visible[0].winfo_reqheight())
+            if visible else 1,
+        )
+        list_canvas.yview_moveto(0)
+        if scroll_state["enabled"]:
+            list_scrollbar.pack(side="right", fill="y")
+        else:
+            list_scrollbar.pack_forget()
+
+    def sync_all(*_args):
+        all_var.set(bool(rows) and all(var.get() for var in rows.values()))
+
+    def set_all():
+        checked = all_var.get()
+        for var in rows.values():
+            var.set(checked)
+
+    all_check.configure(command=set_all)
+
+    def fill(excluded):
+        for child in list_frame.winfo_children():
+            child.destroy()
+        rows.clear()
+        choices = audio_source_choices(list_audio_sessions(), excluded)
+        if not choices:
+            ttk.Label(
+                list_frame, text=gui.tr("目前沒有程式在播放聲音。")
+            ).pack(anchor="w")
+        for name, playing, checked in choices:
+            var = tk.BooleanVar(master=window, value=checked)
+            label = name if not playing else (
+                name + gui.tr("（播放中）")
+            )
+            check = ttk.Checkbutton(
+                list_frame, text=label, variable=var, command=sync_all
+            )
+            check._s2p_zh_text = label
+            check.pack(anchor="w")
+            if not supported:
+                check.state(["disabled"])
+            rows[name] = var
+        if not supported:
+            all_check.state(["disabled"])
+        sync_all()
+        fit_list()
+        window.update_idletasks()
+
+    def current_excluded():
+        return format_source_list(
+            name for name, var in rows.items() if not var.get()
+        )
+
+    fill(gui.audio_haptics_excluded_sources_var.get())
+
+    actions = ttk.Frame(content)
+    actions.pack(fill="x", pady=(12, 0))
+
+    def accept():
+        gui.audio_haptics_excluded_sources_var.set(current_excluded())
+        window.destroy()
+
+    cancel_button = ttk.Button(
+        actions, text=gui.tr("取消"), command=window.destroy
+    )
+    cancel_button.pack(side="right")
+    ok_button = ttk.Button(actions, text=gui.tr("確定"), command=accept)
+    ok_button.pack(side="right", padx=(0, 8))
+    ttk.Button(
+        actions,
+        text=gui.tr("重新整理"),
+        command=lambda: fill(current_excluded()),
+    ).pack(side="left")
+
+    window.bind("<Escape>", lambda _event: window.destroy())
+    window.protocol("WM_DELETE_WINDOW", window.destroy)
+    window.update_idletasks()
+    gui._center_child_window(window)
+    gui._bring_child_to_front(window, ok_button)
+    try:
+        gui.root.wait_window(window)
+    except tk.TclError:
+        pass

@@ -73,6 +73,13 @@ def _identity(value: str) -> str:
     return value
 
 
+def _source_list_text(value, language):
+    names = list(value or ())
+    if not names:
+        return _pick(("無", "none"), language)
+    return ", ".join(str(name) for name in names)
+
+
 def describe_settings_changes(
     saved: Mapping[str, Any],
     current: Mapping[str, Any],
@@ -123,6 +130,12 @@ def describe_settings_changes(
             elif spec.kind == "enum":
                 changes.append(SettingChange(
                     label, value_label(str(before)), value_label(str(after)),
+                ))
+            elif spec.kind == "source_list":
+                changes.append(SettingChange(
+                    label,
+                    _source_list_text(before, language),
+                    _source_list_text(after, language),
                 ))
             else:
                 changes.append(SettingChange(label, str(before), str(after)))

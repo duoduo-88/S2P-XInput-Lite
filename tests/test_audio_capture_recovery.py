@@ -90,6 +90,55 @@ class AudioCaptureRecoveryTests(unittest.TestCase):
         # The stale capture ends and a fresh one starts on the new device.
         restart.assert_called_once_with()
 
+    def test_a_stopped_stream_waits_before_reopening_and_reports_once(self):
+        audio = self._audio()
+        pyaudio = _fake_pyaudio()
+        stream_type = type(pyaudio.PyAudio().open())
+        waits = []
+        original_wait = threading.Event.wait
+
+        def recorded_wait(event, timeout=None):
+            waits.append(timeout)
+            return original_wait(event, 0)
+
+        with patch.object(
+            audio_haptics, "_default_render_endpoint_id", return_value="speakers"
+        ), patch.object(stream_type, "is_active", lambda _self: False), patch.object(
+            AudioHaptics, "DEVICE_CHECK_SECONDS", 0.0
+        ), patch.object(threading.Event, "wait", recorded_wait), patch(
+            "builtins.print"
+        ) as printed:
+            first = self._run_capture_once(audio, pyaudio)
+            second = self._run_capture_once(audio, pyaudio)
+        first.assert_called_once_with()
+        second.assert_called_once_with()
+        # Each reopen waits like a failed open, instead of cycling PortAudio
+        # as fast as the stream stops.
+        self.assertEqual(waits.count(AudioHaptics.CAPTURE_RETRY_SECONDS), 2)
+        lines = [" ".join(map(str, call.args)) for call in printed.call_args_list]
+        self.assertFalse(any("播放裝置已變更" in line for line in lines), lines)
+        self.assertEqual(sum("擷取中斷" in line for line in lines), 1, lines)
+
+    def test_a_new_default_device_reopens_without_waiting(self):
+        audio = self._audio()
+        endpoints = iter(("speakers", "speakers", "virtual-cable"))
+        waits = []
+        original_wait = threading.Event.wait
+
+        def recorded_wait(event, timeout=None):
+            waits.append(timeout)
+            return original_wait(event, 0)
+
+        with patch.object(
+            audio_haptics, "_default_render_endpoint_id",
+            side_effect=lambda: next(endpoints),
+        ), patch.object(AudioHaptics, "DEVICE_CHECK_SECONDS", 0.0), patch.object(
+            threading.Event, "wait", recorded_wait
+        ), patch("builtins.print"):
+            restart = self._run_capture_once(audio, _fake_pyaudio())
+        restart.assert_called_once_with()
+        self.assertNotIn(AudioHaptics.CAPTURE_RETRY_SECONDS, waits)
+
     def test_capture_keeps_running_while_the_device_is_unchanged(self):
         audio = self._audio()
         checks = []

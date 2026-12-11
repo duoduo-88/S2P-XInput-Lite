@@ -154,6 +154,7 @@ from mapping_targets import (
     validate_profile_mapping_targets,
 )
 from settings_schema import SECTION_SCHEMAS, SettingValidationError, normalize_config_in_place, validate_config_sections
+from audio_sources import format_source_list
 from gyro_compensation import COMPENSATION_FIELDS, profile_compensation
 from gyro_compensation_window import GyroCompensationSettings
 from runtime_status import settings_reload_result
@@ -3267,6 +3268,11 @@ class ConfigGUI:
             value=self.config.get(
                 "audio_haptics", "low_cut_hz", fallback="50"
             )
+        )
+        self.audio_haptics_excluded_sources_var = tk.StringVar(
+            value=format_source_list(self.config.get(
+                "audio_haptics", "excluded_sources", fallback=""
+            ))
         )
         try:
             legacy_audio_low_gain = self.config.getfloat(
@@ -8732,6 +8738,9 @@ class ConfigGUI:
             )
         self._refresh_gyro_button_summaries()
         apply_language_sized_rows(self)
+        refresh_sources = getattr(self, "_refresh_audio_source_button", None)
+        if refresh_sources is not None:
+            refresh_sources()
         self.curve_zoom_button.configure(text=self.tr("放大"))
         if self.stick_zoom_window is not None:
             try:
@@ -11645,6 +11654,9 @@ class ConfigGUI:
             "low_cut_hz": defaults.get(
                 "audio_haptics", "low_cut_hz", fallback="50"
             ),
+            "excluded_sources": defaults.get(
+                "audio_haptics", "excluded_sources", fallback=""
+            ),
             "lf_hf_balance": defaults.get(
                 "audio_haptics", "lf_hf_balance"
             ),
@@ -11686,6 +11698,9 @@ class ConfigGUI:
             )
             self.audio_haptics_hf_rhythm_var.set(defaults["hf_rhythm"])
             self.audio_haptics_low_cut_var.set(defaults["low_cut_hz"])
+            self.audio_haptics_excluded_sources_var.set(
+                format_source_list(defaults["excluded_sources"])
+            )
             self.audio_haptics_lf_hf_balance_var.set(
                 defaults["lf_hf_balance"]
             )

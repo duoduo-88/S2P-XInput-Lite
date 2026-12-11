@@ -9,6 +9,11 @@ from collections import deque, namedtuple
 from functools import lru_cache
 
 import numpy as np
+from audio_sources import (
+    ProcessLoopbackMixer,
+    parse_source_list,
+    process_loopback_supported,
+)
 from console_i18n import current_language
 from console_i18n import localized_print as print
 
@@ -796,12 +801,20 @@ def _suppress_voice(levels, gains, profile, free_levels=None):
     )
 
 
+# Channels after front left/right that carry no side, by channel count, in
+# the Windows speaker order.  3.0/2.1 and 4.1/5.0 have one centre or LFE
+# channel; quad (FL FR BL BR) has none, so its rear pair keeps its sides;
+# 6.1 adds a back centre to 5.1's centre and LFE.
+_SHARED_CHANNELS = {3: (2,), 4: (), 5: (2,), 6: (2, 3), 7: (2, 3, 4), 8: (2, 3)}
+
+
 def _stereo_pair(samples):
     """Return ``(frames, 2)`` left/right for any channel layout.
 
-    Mono is copied to both sides.  On 5.1/7.1 the centre and LFE channels go
-    to both sides and the surrounds to their side, so dialogue on the centre
-    channel reads as centre.
+    Mono is copied to both sides.  Centre, LFE and back-centre channels go
+    to both sides and the side and rear pairs to their side, so dialogue on
+    the centre channel reads as centre and a sound panned to the rear left
+    still reads as left.
     """
     data = np.asarray(samples, dtype=np.float32)
     if data.ndim == 1:
@@ -813,11 +826,17 @@ def _stereo_pair(samples):
         return data
     left = data[:, 0].copy()
     right = data[:, 1].copy()
-    shared = np.sum(data[:, 2:min(4, channel_count)], axis=1) * 0.7
-    left += shared
-    right += shared
-    for index in range(4, channel_count):
-        if index % 2 == 0:
+    shared_channels = _SHARED_CHANNELS.get(channel_count, (2, 3))
+    if shared_channels:
+        shared = np.sum(data[:, list(shared_channels)], axis=1) * 0.7
+        left += shared
+        right += shared
+    sided = [
+        index for index in range(2, channel_count)
+        if index not in shared_channels
+    ]
+    for position, index in enumerate(sided):
+        if position % 2 == 0:
             left += data[:, index]
         else:
             right += data[:, index]
@@ -1199,6 +1218,9 @@ class AudioHaptics:
     # device, and how long it waits before retrying after a failure.
     DEVICE_CHECK_SECONDS = 1.0
     CAPTURE_RETRY_SECONDS = 2.0
+    # A stream that ran this long before stopping starts a new run of stops,
+    # which is reported again.
+    CAPTURE_STALL_RESET_SECONDS = 30.0
     # Below this envelope level every amplitude rounds to zero.
     IDLE_LEVEL = 1e-3
     # Detail Boost reaches its full lift at this routed level.
@@ -1260,6 +1282,10 @@ class AudioHaptics:
         )
         self.hf_rhythm = _bounded_float(
             config, section, "hf_rhythm", 0.0, 0.0, 1.0
+        )
+        # Applications turned off under Source; empty hears everything.
+        self.excluded_sources = parse_source_list(
+            config.get(section, "excluded_sources", fallback="")
         )
         self.attack_ms = _bounded_float(config, section, "attack_ms", 6, 1, 500)
         self.release_ms = _bounded_float(
@@ -1342,47 +1368,108 @@ class AudioHaptics:
             self._level_callback(lf, hf, lf_tilt, hf_tilt)
             return True
 
+    def _wants_source_filter(self):
+        """Whether capture should hear only the applications left on."""
+        return bool(self.excluded_sources) and (
+            process_loopback_supported()
+            and not getattr(self, "_process_loopback_failed", False)
+        )
+
+    def _open_source_mixer(self):
+        """Open per-application capture, or None to hear everything."""
+        if not self._wants_source_filter():
+            if self.excluded_sources and not process_loopback_supported():
+                if not getattr(self, "_source_filter_reported", False):
+                    print(_tr(
+                        "這個 Windows 版本不支援依程式選擇聲音來源"
+                        "（需要 Windows 11），改為聽全部聲音",
+                        "This version of Windows cannot pick sound sources "
+                        "by application (Windows 11 is needed); hearing all "
+                        "sound instead",
+                    ))
+                    self._source_filter_reported = True
+            return None
+        try:
+            return ProcessLoopbackMixer.open(self.excluded_sources)
+        except OSError as exc:
+            self._process_loopback_failed = True
+            print(_tr(
+                f"無法依程式擷取聲音，改為聽全部聲音：{exc}",
+                f"Could not capture sound by application; hearing all "
+                f"sound instead: {exc}",
+            ))
+            return None
+
     def _capture_loop(self, generation, stop_event):
         audio = None
         stream = None
         retry = False
         try:
-            import pyaudiowpatch as pyaudio
+            mixer = self._open_source_mixer()
+            if mixer is not None:
+                stream = mixer
+                sample_rate = mixer.sample_rate
+                channels = mixer.channels
+                source_name = _tr(
+                    "已排除 " + "、".join(self.excluded_sources),
+                    "excluding " + ", ".join(self.excluded_sources),
+                )
+            else:
+                import pyaudiowpatch as pyaudio
 
-            audio = pyaudio.PyAudio()
-            device = self._default_loopback_device(pyaudio, audio)
-            sample_rate = int(device["defaultSampleRate"])
-            channels = max(1, int(device["maxInputChannels"]))
+                audio = pyaudio.PyAudio()
+                device = self._default_loopback_device(pyaudio, audio)
+                sample_rate = int(device["defaultSampleRate"])
+                channels = max(1, int(device["maxInputChannels"]))
+                source_name = device["name"]
             # Read a small hop for low latency, while retaining a 20 ms
             # rolling window so the lowest EQ bands keep useful resolution.
             hop_frames = max(128, min(512, sample_rate // 200))
             analysis_frames = max(512, min(2048, sample_rate // 50))
-            stream = audio.open(
-                format=pyaudio.paFloat32,
-                channels=channels,
-                rate=sample_rate,
-                input=True,
-                input_device_index=int(device["index"]),
-                frames_per_buffer=hop_frames,
-            )
+            if mixer is None:
+                stream = audio.open(
+                    format=pyaudio.paFloat32,
+                    channels=channels,
+                    rate=sample_rate,
+                    input=True,
+                    input_device_index=int(device["index"]),
+                    frames_per_buffer=hop_frames,
+                )
             with self._lifecycle_lock:
                 if generation == self._generation:
                     self._audio = audio
                     self._stream = stream
-            print(f"音訊震動已啟動：{device['name']}")
+            if not getattr(self, "_capture_stall_reported", False):
+                print(f"音訊震動已啟動：{source_name}")
             self._capture_failure_reported = False
             endpoint = _default_render_endpoint_id()
+            started_at = time.monotonic()
+            stale_reason = {"value": None}
 
             def capture_is_stale():
+                if (mixer is not None) != self._wants_source_filter():
+                    # Source turned all applications on, or some off.
+                    stale_reason["value"] = "sources"
+                    return True
+                if mixer is not None:
+                    # Follow applications that start or stop playing, and
+                    # a profile that turns different ones off.
+                    mixer.set_excluded(self.excluded_sources)
+                    mixer.refresh()
+                    return False
                 is_active = getattr(stream, "is_active", None)
                 if is_active is not None and not is_active():
+                    stale_reason["value"] = "stalled"
                     return True
                 current = _default_render_endpoint_id()
-                return (
+                if (
                     endpoint is not None
                     and current is not None
                     and current != endpoint
-                )
+                ):
+                    stale_reason["value"] = "device"
+                    return True
+                return False
 
             result = self._process_stream(
                 sample_rate,
@@ -1394,12 +1481,35 @@ class AudioHaptics:
                 device_check=capture_is_stale,
             )
             if result == "restart" and not stop_event.is_set():
-                print(_tr(
-                    "Windows 播放裝置已變更，重新開始音訊震動擷取",
-                    "The Windows playback device changed; restarting "
-                    "audio rumble capture",
-                ))
-                retry = True
+                if stale_reason["value"] == "sources":
+                    retry = True
+                elif stale_reason["value"] == "device":
+                    self._capture_stall_reported = False
+                    print(_tr(
+                        "Windows 播放裝置已變更，重新開始音訊震動擷取",
+                        "The Windows playback device changed; restarting "
+                        "audio rumble capture",
+                    ))
+                    retry = True
+                else:
+                    # The stream stopped on the same device (another app
+                    # took it exclusively, a driver reset).  Reopening at
+                    # once would cycle PortAudio every second, which can
+                    # crash in ntdll on some systems, so wait like a failed
+                    # open does and report a run of stops only once.
+                    if (
+                        time.monotonic() - started_at
+                        >= self.CAPTURE_STALL_RESET_SECONDS
+                    ):
+                        self._capture_stall_reported = False
+                    if not getattr(self, "_capture_stall_reported", False):
+                        print(_tr(
+                            "音訊震動擷取中斷，稍後自動重新開始",
+                            "Audio rumble capture stopped; restarting it "
+                            "shortly",
+                        ))
+                        self._capture_stall_reported = True
+                    retry = not stop_event.wait(self.CAPTURE_RETRY_SECONDS)
         except ImportError:
             print("音訊震動無法啟動：缺少 PyAudioWPatch；遊戲震動仍可正常使用。")
         except Exception as exc:

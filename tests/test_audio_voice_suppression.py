@@ -187,6 +187,37 @@ class CentreCutTests(unittest.TestCase):
         np.testing.assert_allclose(pair[:, 0], pair[:, 1])
         self.assertGreater(float(pair[0, 0]), 0.0)
 
+    def test_quad_rear_channels_keep_their_side(self):
+        # Quad is FL FR BL BR: there is no centre channel to share.
+        frames = np.zeros((4, 4), np.float32)
+        frames[:, 2] = 1.0
+        pair = _stereo_pair(frames)
+        np.testing.assert_allclose(pair[:, 0], 1.0)
+        np.testing.assert_allclose(pair[:, 1], 0.0)
+        frames[:, 2] = 0.0
+        frames[:, 3] = 1.0
+        pair = _stereo_pair(frames)
+        np.testing.assert_allclose(pair[:, 0], 0.0)
+        np.testing.assert_allclose(pair[:, 1], 1.0)
+
+    def test_surround_side_channels_keep_their_side(self):
+        for channel_count, side_left in ((5, 3), (6, 4), (7, 5), (8, 4), (8, 6)):
+            with self.subTest(channels=channel_count, channel=side_left):
+                frames = np.zeros((4, channel_count), np.float32)
+                frames[:, side_left] = 1.0
+                pair = _stereo_pair(frames)
+                np.testing.assert_allclose(pair[:, 0], 1.0)
+                np.testing.assert_allclose(pair[:, 1], 0.0)
+
+    def test_surround_centre_lfe_and_back_centre_read_as_centre(self):
+        for channel_count, shared in ((3, 2), (5, 2), (6, 3), (7, 4), (8, 3)):
+            with self.subTest(channels=channel_count, channel=shared):
+                frames = np.zeros((4, channel_count), np.float32)
+                frames[:, shared] = 1.0
+                pair = _stereo_pair(frames)
+                np.testing.assert_allclose(pair[:, 0], pair[:, 1])
+                self.assertGreater(float(pair[0, 0]), 0.0)
+
 
 class VoiceSuppressionPipelineTests(unittest.TestCase):
     def _run(self, signal, suppression=None, profile="System Default"):
