@@ -48,19 +48,19 @@ def make_config(marker, calibration="calibration", language="zh"):
 
 
 class ProfileTests(unittest.TestCase):
-    def test_only_the_movie_and_audio_profiles_suppress_voice(self):
+    def test_only_the_movie_profile_suppresses_voice(self):
         profile_dir = ROOT / "src" / "profiles"
         for name in ("System Default", *BUNDLED_PROFILE_NAMES):
             profile = read_profile(name, profile_dir)
             suppression = profile.getfloat(
                 "audio_haptics", "voice_suppression"
             )
-            if name in ("Movie", "Audio"):
-                # Voice Cut cuts only the stereo centre, so the bass and the
-                # panned instruments of a song keep their rumble.
+            if name == "Movie":
                 self.assertGreaterEqual(suppression, 0.80, name)
             else:
-                # Game presets keep the original feel.
+                # Voice Cut delays rumble by about 15 ms and cuts centred
+                # sound effects while a character speaks, so game and
+                # general audio presets keep it off.
                 self.assertEqual(suppression, 0.0, name)
 
     def test_release_profile_designs_are_distinct_and_safe(self):
