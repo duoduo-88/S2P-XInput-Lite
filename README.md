@@ -1,6 +1,6 @@
 # S2P-XInput-Lite
 
-[繁體中文](README_zh-TW.md) · [User Guide](manual/USER_GUIDE.md) · [繁體中文使用手冊](manual/USER_GUIDE_zh-TW.md) · [v0.8.5 release notes](RELEASE_NOTES_v0.8.5.md)
+[繁體中文](README_zh-TW.md) · [User Guide](manual/USER_GUIDE.md) · [繁體中文使用手冊](manual/USER_GUIDE_zh-TW.md) · [v0.8.6 release notes](RELEASE_NOTES_v0.8.6.md)
 
 **[Download the latest Windows release](https://github.com/duoduo-88/S2P-XInput-Lite/releases/latest)** · **[Support the project on Ko-fi](https://ko-fi.com/duoduo88)**
 
@@ -12,10 +12,11 @@ bundled Gamepad Tester checks input, rumble, and report rate, and includes a
 2D/3D Aim Test.
 
 > [!IMPORTANT]
-> **v0.8.5 bundles ESP32-S3 firmware S2P-FW 1.0.10, the same as v0.8.4.** It
-> adds a USB keyboard and mouse to Bridge mode. If you use the ESP32-S3 bridge
-> and have not flashed 1.0.10 yet, open **Flash FW ▼ > Flash bundled firmware**
-> in the main window to check and update your firmware. [Flashing instructions](manual/USER_GUIDE.md#flash-esp32-s3)
+> **v0.8.6 bundles new ESP32-S3 firmware, S2P-FW 1.0.11.** It rejects
+> overlong or malformed commands instead of running them cut short. If you use
+> the ESP32-S3 bridge, open **Flash FW ▼ > Flash bundled firmware** in the main
+> window to check and update your firmware; 1.0.10 keeps working until you do.
+> [Flashing instructions](manual/USER_GUIDE.md#flash-esp32-s3)
 
 ![S2P-XInput-Lite banner](image/S2P-XInput-Lite-banner.jpg)
 
@@ -97,6 +98,7 @@ use **Import Settings** to bring over your profiles, layers, and calibration.
   singing from rumbling while impacts, the bass and instruments panned to the
   sides still come through, and **HF Rhythm** adds a
   short HF pulse on each strum, pluck or hit that is quieter than the bass.
+  **Apps ▼** picks which applications' sound rumbles (Windows 11).
 - **Motor Emulation** makes game rumble behave like a classic motor: light rumble
   feels grainier and strong rumble stays smooth, with the motor's spin inertia.
   **Freq Range** sets how far the frequencies may move, always within the
@@ -108,6 +110,8 @@ use **Import Settings** to bring over your profiles, layers, and calibration.
   together, and apply to a running connection without reconnecting.
 - **Import Settings** migrates profiles, mapping layers, and calibration from
   an older installation with a preview, conflict choices, and rollback.
+- **Restore ▼** keeps each profile's earlier saved versions, and the
+  unsaved-changes prompt lists what changed before you save, revert, or cancel.
 - Traditional Chinese and English interface.
 
 **ESP32-S3**
@@ -233,7 +237,7 @@ switching, gyro mouse, or BLE HID.
 - Connection and **Pin** feedback use two short pulses (LF `225`, HF `481`,
   amplitude `800`) on every transport. HF `481` is only for this cue.
 - Before flashing, the application compares the ESP32 firmware with the bundled
-  `S2P-FW 1.0.10` and checks for a real 16 MB flash chip. Smaller or unknown
+  `S2P-FW 1.0.11` and checks for a real 16 MB flash chip. Smaller or unknown
   sizes are rejected.
 - In Bridge mode, the ESP32 releases BLE after 3 seconds without CDC or 8
   seconds without a host heartbeat. See the

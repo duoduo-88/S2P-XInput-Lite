@@ -9,7 +9,7 @@ rumble. The bundled Gamepad Tester checks input, rumble, and report rate, and
 includes an Aim Test.
 
 This guide covers desktop **v0.8** and the bundled ESP32-S3 firmware
-**S2P-FW 1.0.10**. Screenshots show the English interface. Select **中／En** at
+**S2P-FW 1.0.11**. Screenshots show the English interface. Select **中／En** at
 the lower left of the main window to switch languages. Profiles and values in
 the screenshots are examples.
 
@@ -432,7 +432,7 @@ separately from S2P-XInput-Lite, and the notes below apply to it as well.
 |---|---|---|
 | **Allow input** | On | Hand button, trigger, and stick states to S2P. |
 | **Allow reading controller state** | Off | See your controller's buttons, sticks, and S2P's output. |
-| **Allow hardware keyboard/mouse output** | Off | Switch S2P's keyboard and mouse mappings to the ESP32's USB keyboard and mouse (ESP32 Bridge with S2P-FW 1.0.10 only). See [9.1](#91-two-operating-modes). |
+| **Allow hardware keyboard/mouse output** | Off | Switch S2P's keyboard and mouse mappings to the ESP32's USB keyboard and mouse (ESP32 Bridge with S2P-FW 1.0.10 or later only). See [9.1](#91-two-operating-modes). |
 | **Allow keyboard/mouse input** | Off | Press keyboard keys and mouse buttons through S2P. They follow S2P's keyboard and mouse output, so they also leave the ESP32 while hardware output is on. Keys are released when the tool stops, closes, or goes silent. |
 
 A tool connects with the permissions you allowed. Anything it asks for that is
@@ -907,6 +907,25 @@ feedback while reducing the chance of noise.
   rumble fades out until 1.00 leaves audio only. While game rumble is strong,
   audio adds up to half as much, so an explosion the game already rumbles for
   is not felt twice.
+
+<a name="audio-sources"></a>
+
+**Apps: All ▼**, beside the three source buttons, chooses which
+applications' sound makes audio rumble in **Audio** and **Mix**. It opens a
+list of the applications that have sound on the default output device,
+playing ones first; after eight rows the list scrolls. All are checked by
+default. An unchecked application still plays its sound, it just does not
+rumble, and the button then reads **Apps: 2 off ▼**. Use it to keep voice
+chat, music or a video in the background from rumbling.
+
+- The choice is saved in the profile with **Save/Apply**, as the names of the
+  applications turned off. An application that starts playing later rumbles
+  unless it is turned off, and a turned-off application stays off after it
+  restarts. A running connection notices applications that start or stop
+  within about a second; select **Refresh** in the list to see new ones.
+- Picking applications needs Windows 11 (build 20348 or later). On an older
+  Windows the list cannot be changed and audio rumble uses all sound.
+- Windows system sounds are left out while some applications are turned off.
 
 Under **Final Output**, **Tail** and **Decay ms** control the rumble's tail
 and fade. **Motor Emulation** emulates classic Xbox motors: stronger game
@@ -1461,7 +1480,7 @@ data, choose the interface whose values change when you move the controller.
 
 In Bridge mode the test briefly uses the main program's serial connection. In
 standalone mode it opens the ESP32's diagnostic channel directly. The full
-diagnostic commands require the bundled S2P-FW 1.0.10.
+diagnostic commands require the bundled S2P-FW 1.0.11.
 
 ### 8.9 About
 
@@ -1540,7 +1559,7 @@ firmware version…" for a few seconds.
 
 ![Confirm the firmware version](assets/v0.8.2/flash-confirm.png)
 
-The confirmation lists the installed version and the bundled **S2P-FW 1.0.10**.
+The confirmation lists the installed version and the bundled **S2P-FW 1.0.11**.
 Choose **Yes** to continue or **No** to cancel. If the version check paused the
 connector, canceling resumes it. You can also reflash the same version.
 
@@ -1622,7 +1641,7 @@ for the completion message before closing the program or starting another operat
 
 1. Choose the profile to write, finish your changes, and select **Save/Apply**.
    Changes to `System Default` must first be saved with **Save New**.
-2. Check that the ESP32 is connected and has the bundled S2P-FW 1.0.10.
+2. Check that the ESP32 is connected and has the bundled S2P-FW 1.0.11.
 3. Select **ESP32 ▼ → Write and enable standalone**.
 4. Review the compatibility notice. If the profile uses Windows-only outputs,
    cancel to change them or confirm skipping the unsupported items.
@@ -1684,7 +1703,7 @@ are not supported. For hardware validation status, see
 
 ### 9.8 Build your own firmware
 
-The bundled S2P-FW 1.0.10 comes with its complete source. You can change it to
+The bundled S2P-FW 1.0.11 comes with its complete source. You can change it to
 suit your needs, rebuild it, and flash the result with **Flash custom
 firmware…**. The source is in:
 
