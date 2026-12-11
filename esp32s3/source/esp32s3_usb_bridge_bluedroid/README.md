@@ -1,6 +1,6 @@
 # S2P-XInput-Lite ESP32-S3 BLE Bridge
 
-This is `S2P-FW 1.0.10` for ESP32-S3 with 16 MB flash, using the independent
+This is `S2P-FW 1.0.11` for ESP32-S3 with 16 MB flash, using the independent
 `s2p_bridge 1.0.0` protocol and existing standalone profile schema.
 
 ## Bridge and Android USB HID
@@ -143,6 +143,13 @@ mode bridge
 bridge_hid on|off|status
 restart
 ```
+
+A command line is at most 255 characters before its newline. A longer line is
+dropped whole, never cut short and run, and answered with
+`{"cmd":"line_rejected","error":"too_long","length":N,"max":255}`. Hex payloads
+of `wr`, `wrpair`, `rs` and `profile chunk` must be complete: an odd length or
+any non-hex character rejects the command, and `wrpair` writes neither side
+unless both payloads are valid. Source: [`main/cdc_command_line.h`](main/cdc_command_line.h).
 
 `latency reset` clears the transport counters before a controlled run.
 `latency status` reports received BLE input, source timestamp gaps, intentional

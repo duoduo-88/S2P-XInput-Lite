@@ -101,9 +101,9 @@ class ReleaseBaselineTests(unittest.TestCase):
             'sys.executable, "-m", "esptool", "--chip", "esp32s3"',
             source,
         )
-        self.assertIn('for marker in (b"S2P-FW", b"1.0.10")', source)
+        self.assertIn('for marker in (b"S2P-FW", b"1.0.11")', source)
 
-    def test_bundled_firmware_is_s2p_1010(self):
+    def test_bundled_firmware_is_s2p_1011(self):
         main_source = (
             FIRMWARE_ROOT / "main" / "main.c"
         ).read_text(encoding="utf-8")
@@ -116,7 +116,7 @@ class ReleaseBaselineTests(unittest.TestCase):
         )
         self.assertRegex(
             main_source,
-            r'APP_FIRMWARE_VERSION\s+"1\.0\.10"',
+            r'APP_FIRMWARE_VERSION\s+"1\.0\.11"',
         )
         self.assertRegex(
             main_source,
@@ -126,10 +126,10 @@ class ReleaseBaselineTests(unittest.TestCase):
             main_source,
             r'APP_PROTOCOL_VERSION\s+"1\.0\.0"',
         )
-        self.assertNotIn("1.0.10-dev", main_source)
+        self.assertNotIn("1.0.11-dev", main_source)
         self.assertRegex(
             cmake_source,
-            r'set\(PROJECT_VER\s+"1\.0\.10"\)',
+            r'set\(PROJECT_VER\s+"1\.0\.11"\)',
         )
 
     def test_bundled_firmware_hashes_match_current_release(self):
@@ -141,7 +141,7 @@ class ReleaseBaselineTests(unittest.TestCase):
                 "7f00b6c042a89b15b0cac534f82ed988caf29278ff5700b0c511eb1b5bb7c820"
             ),
             "esp32s3_bluedroid_bridge.bin": (
-                "e76107705051069914fe939cee2930c3c389029def956c5d467d46216ca794e5"
+                "62b660546cbf436c6759fb5eedd87b912c2abdb0fadc5334cf7daf7bc32de990"
             ),
         }
         firmware_dir = ROOT / "esp32s3" / "firmware"

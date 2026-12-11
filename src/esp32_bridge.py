@@ -385,18 +385,47 @@ class ESP32Bridge:
         """
         if argument not in ("on", "off", "status"):
             raise ValueError(argument)
+        expected = {"on": 1, "off": 0}.get(argument)
         with self._bridge_hid_lock:
-            self._bridge_hid_event.clear()
-            self._bridge_hid_response = None
+            with self._bridge_hid_orphan_lock:
+                # Reset with the reader's lock held, so a reply it is handing
+                # over right now is not half kept.
+                self._bridge_hid_event.clear()
+                self._bridge_hid_response = None
             if not self.send(f"bridge_hid {argument}"):
                 return None
-            if not self._bridge_hid_event.wait(timeout):
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = max(0.0, deadline - time.monotonic())
+                if not self._bridge_hid_event.wait(remaining):
+                    with self._bridge_hid_orphan_lock:
+                        # The reply may have landed after the wait gave up:
+                        # take it, or it would mark the next query's answer
+                        # as late.
+                        if not self._bridge_hid_event.is_set():
+                            self._bridge_hid_orphans.append(time.monotonic())
+                            return None
                 with self._bridge_hid_orphan_lock:
-                    self._bridge_hid_orphans.append(time.monotonic())
-                return None
-            response = self._bridge_hid_response
-            self._bridge_hid_response = None
-            return response
+                    response = self._bridge_hid_response
+                    self._bridge_hid_response = None
+                    self._bridge_hid_event.clear()
+                if not self._is_stale_bridge_hid_reply(response, expected):
+                    return response
+                # A reply that outlived its orphan record: "on" and "off"
+                # answer with the setting they stored, so one that does not
+                # match belongs to an earlier query.  Keep waiting for ours.
+
+    @staticmethod
+    def _is_stale_bridge_hid_reply(response, expected):
+        if expected is None or not isinstance(response, dict):
+            return False
+        if not response.get("ok"):
+            return False
+        try:
+            enabled = int(response.get("bridge_hid_enabled"))
+        except (TypeError, ValueError):
+            return False
+        return enabled != expected
 
     BRIDGE_HID_ORPHAN_SECONDS = 3.0
 
@@ -410,8 +439,9 @@ class ESP32Bridge:
             if orphans:
                 orphans.popleft()
                 return False
-        self._bridge_hid_response = reply
-        self._bridge_hid_event.set()
+            # Under the lock, so a query that times out right now sees it.
+            self._bridge_hid_response = reply
+            self._bridge_hid_event.set()
         return True
 
     @staticmethod

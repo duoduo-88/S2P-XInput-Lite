@@ -134,7 +134,7 @@ static void test_bridge_hid_protocol(void);
 static void test_protocol(void) {
     assert(!strcmp(standalone_usb_serial(),"S2P-102A3B4C5DEF"));
     send_status_response();
-    assert(strstr(response,"\"version\":\"1.0.10\""));
+    assert(strstr(response,"\"version\":\"1.0.11\""));
     assert(strstr(response,"\"mode_migration\":"));
     assert(strstr(response,"\"usb_serial\":\"S2P-"));
     FILE *out=fopen("build/bridge-host-tests/usb_status.json","wb");

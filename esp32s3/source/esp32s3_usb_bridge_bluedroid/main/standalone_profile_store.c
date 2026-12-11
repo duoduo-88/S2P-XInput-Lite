@@ -1,4 +1,5 @@
 #include "standalone_profile_store.h"
+#include "cdc_command_line.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,21 +51,6 @@ static void reset_staging(void) {
 
 static bool inject_fault(standalone_profile_fault_stage_t stage) {
     return s_fault_hook && s_fault_hook(stage);
-}
-
-static size_t parse_hex(
-    const char *text, uint8_t *output, size_t capacity
-) {
-    size_t count = 0;
-    while (text && text[0] && text[1] && count < capacity) {
-        char pair[3] = {text[0], text[1], '\0'};
-        char *end = NULL;
-        unsigned long value = strtoul(pair, &end, 16);
-        if (!end || *end != '\0') break;
-        output[count++] = (uint8_t)value;
-        text += 2;
-    }
-    return count;
 }
 
 static bool read_slot(
@@ -262,10 +248,10 @@ void standalone_profile_chunk(
         return;
     }
     size_t remaining = s_expected - s_received;
-    size_t received = parse_hex(
+    size_t received = cdc_parse_hex_exact(
         hex_text, s_staging + s_received, remaining
     );
-    if (received == 0 || strlen(hex_text) != received * 2) {
+    if (received == 0) {
         snprintf(
             output, size,
             "{\"cmd\":\"profile_chunk\",\"ok\":0,\"error\":\"data\"}\n"
