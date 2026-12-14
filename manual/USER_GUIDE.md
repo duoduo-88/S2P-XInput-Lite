@@ -293,8 +293,9 @@ strum, pluck or hi-hat that the lowered upper bands would miss; see
 
 **Audio**: audio rumble only, with a higher **Lvl**, all six bands raised, and
 **Detail** plus more **Freq**, so different sounds produce differently textured
-rumble. A lower **Gate** lets quiet details through; raise **Gate** first if it
-feels busy. **HF Rhythm** at `0.40` lets strums and plucks under the bass come
+rumble. A lower **Gate** lets quiet details through and lets the rumble grow
+with the music when the bass comes in, instead of jumping straight to full;
+raise **Gate** first if it feels busy. **HF Rhythm** at `0.40` lets strums and plucks under the bass come
 through lightly on HF. **Voice Cut** at `0.50` keeps sung vocals from
 rumbling constantly; `1.00` removes only a little more of the voice but also
 more of the snare and bass mixed to the centre. For games without native
