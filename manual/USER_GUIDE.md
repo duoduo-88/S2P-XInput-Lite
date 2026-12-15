@@ -929,6 +929,8 @@ chat, music or a video in the background from rumbling.
 - Picking applications needs Windows 11 (build 20348 or later). On an older
   Windows the list cannot be changed and audio rumble uses all sound.
 - Windows system sounds are left out while some applications are turned off.
+- An application that started a turned-off one, such as Steam and a game you
+  turned off, does not rumble either while that one is running.
 
 Under **Final Output**, **Tail** and **Decay ms** control the rumble's tail
 and fade. **Motor Emulation** emulates classic Xbox motors: stronger game

@@ -15,7 +15,9 @@ application is heard by default and an empty list means "all sounds".
 Process loopback always includes the target's child processes.  A process
 whose ancestor is already captured is therefore not captured again, and an
 application that started an excluded one (Steam and the games it launches)
-is left out so the exclusion holds.
+is left out while the excluded one runs, whichever device it plays to.  When
+a launcher starts or stops using sound, the old capture runs until the one
+that takes over is open.
 """
 
 from __future__ import annotations
@@ -47,16 +49,20 @@ REFUSED_RETRY_SECONDS = 15.0
 ACTIVATION_TIMEOUT_SECONDS = 2.0
 
 _SEPARATORS = re.compile(r"[,;|\r\n]+")
-# '%' is left out too: the settings files use configparser interpolation.
-_NAME_CHARS = re.compile(r"^[^\\/:*?\"<>%]+$")
+_NAME_CHARS = re.compile(r"^[^\\/:*?\"<>]+$")
+# File names may hold the list's own separators, and '%', which configparser
+# interpolation cannot store.  They are written as '?' and two hex digits:
+# '?' itself is never part of a file name.
+_ESCAPED_CHARS = re.compile(r"[%,;]")
+_ESCAPES = re.compile(r"\?(25|2c|3b)")
 
 
 def parse_source_list(text):
     """Return the excluded executable names in ``text``, lowercased and sorted.
 
     Names are compared case-insensitively, so ``Discord.exe`` and
-    ``discord.exe`` are one entry.  Anything that cannot be a file name, or
-    that the settings file could not store, is dropped.
+    ``discord.exe`` are one entry.  Anything that cannot be a file name is
+    dropped.
     """
     if text is None:
         return ()
@@ -66,14 +72,21 @@ def parse_source_list(text):
         items = _SEPARATORS.split(str(text))
     names = set()
     for item in items:
-        name = str(item).strip().lower()
+        name = _ESCAPES.sub(
+            lambda match: chr(int(match.group(1), 16)),
+            str(item).strip().lower(),
+        )
         if name and _NAME_CHARS.match(name):
             names.add(name)
     return tuple(sorted(names))
 
 
 def format_source_list(names):
-    return ", ".join(parse_source_list(names))
+    """Text for the settings file that :func:`parse_source_list` reads back."""
+    return ", ".join(
+        _ESCAPED_CHARS.sub(lambda match: f"?{ord(match.group()):02x}", name)
+        for name in parse_source_list(names)
+    )
 
 
 @dataclass(frozen=True)
@@ -357,28 +370,39 @@ def _creation_time(kernel32, pid):
         kernel32.CloseHandle(handle)
 
 
-def _process_parents(pids):
-    """Parent of each process on the ancestor chains of ``pids``.
+def _process_tree(pids, names=()):
+    """Return ``(parents, named)`` from one look at the running processes.
+
+    ``named`` holds the processes whose executable is in ``names``, whether
+    or not they play sound.  ``parents`` has the parent of each process on
+    the ancestor chains of ``pids`` and ``named``.
 
     A parent id can belong to a newer, unrelated process once the real parent
     has exited, so a link is kept only when the parent started first.
+
+    Raises ``OSError`` when Windows does not give the list.
     """
-    if sys.platform != "win32" or not pids:
-        return {}
+    if sys.platform != "win32" or not (pids or names):
+        return {}, set()
     kernel32 = _kernel32()
     snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if not snapshot or snapshot == INVALID_HANDLE_VALUE:
-        return {}
+        raise ctypes.WinError(ctypes.get_last_error())
     all_parents = {}
+    named = set()
     try:
         entry = _ProcessEntry32()
         entry.dwSize = ctypes.sizeof(entry)
         more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
         while more:
             all_parents[entry.th32ProcessID] = entry.th32ParentProcessID
+            if names and entry.szExeFile.lower() in names:
+                named.add(entry.th32ProcessID)
             more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(snapshot)
+    if not all_parents:
+        raise OSError("the process list is empty")
     created = {}
 
     def started(pid):
@@ -387,7 +411,7 @@ def _process_parents(pids):
         return created[pid]
 
     parents = {}
-    for pid in pids:
+    for pid in named.union(pids):
         child = pid
         for _ in range(64):
             parent = all_parents.get(child)
@@ -402,7 +426,7 @@ def _process_parents(pids):
                 break
             parents[child] = parent
             child = parent
-    return parents
+    return parents, named
 
 
 def list_audio_sessions(timeout=2.0):
@@ -780,6 +804,13 @@ class _ProcessCapture:
                 self.pending[0] = chunk[used:]
         self.pending_frames -= filled
 
+    def discard(self, max_frames):
+        """Drop what was delivered so far; return how many frames it was."""
+        self.poll(max_frames)
+        dropped, self.pending_frames = self.pending_frames, 0
+        self.pending.clear()
+        return dropped
+
     def close(self):
         if self.client:
             try:
@@ -813,14 +844,14 @@ class ProcessLoopbackMixer:
         *,
         session_lister=None,
         capture_factory=None,
-        process_parents=None,
+        process_tree=None,
         background_open=False,
         clock=time.monotonic,
     ):
         self.excluded = parse_source_list(excluded)
         self._session_lister = session_lister or _default_render_sessions
         self._capture_factory = capture_factory or _ProcessCapture
-        self._process_parents = process_parents or _process_parents
+        self._process_tree = process_tree or _process_tree
         # Opening a capture can wait for Windows; off the reading thread it
         # cannot stall the rumble.
         self._background_open = background_open
@@ -829,12 +860,19 @@ class ProcessLoopbackMixer:
         # pid -> time it may be tried again
         self._refused = {}
         self._targets = {}
+        # Processes whose capture is being opened or waits to join.
         self._opening = set()
+        # Results of the opens, handed over by the helper threads.
         self._opened = {}
+        # Opened captures that have not joined the sum yet.
+        self._ready = {}
+        # Captures kept until the ones that replace them can join:
+        # pid -> pids of the replacements.
+        self._held = {}
         self._open_lock = threading.Lock()
         self._closed = False
-        # Set when Windows cannot do process loopback at all.
-        self.unsupported = False
+        # The error that says Windows cannot do process loopback at all.
+        self.unsupported = None
         self._max_frames = int(SAMPLE_RATE * MAX_BUFFER_SECONDS)
         self._lag_frames = int(SAMPLE_RATE * LAG_SECONDS)
         self._apartment = None
@@ -857,12 +895,17 @@ class ProcessLoopbackMixer:
     def sources(self):
         return tuple(sorted({capture.exe for capture in self._captures.values()}))
 
-    def capture_targets(self, sessions):
-        """The processes to capture, as ``{pid: exe}``.
+    def _plan(self, sessions):
+        """What to capture, as ``(targets, held)``.
 
-        A process inside a captured process's tree is already heard through
-        it, and a process that started an excluded one is left out, since
-        capturing it would hear the excluded application too.
+        ``targets`` is ``{pid: exe}``.  A process inside a captured process's
+        tree is already heard through it, unless capturing that ancestor was
+        refused; and a process that started an excluded one is left out,
+        since capturing it would hear the excluded application too.
+
+        ``held`` names the current captures that are no longer targets but
+        still carry the sound of targets that are not captured yet, with
+        those targets.
         """
         excluded_pids = set()
         wanted = {}
@@ -872,11 +915,16 @@ class ProcessLoopbackMixer:
             else:
                 wanted.setdefault(session.pid, session.exe)
         if not wanted:
-            return {}
-        try:
-            parents = self._process_parents(set(wanted) | excluded_pids) or {}
-        except OSError:
-            parents = {}
+            return {}, {}
+        # An excluded process may play to another device, or not play yet;
+        # capturing its parent would hear it all the same.  Without the
+        # process list nothing can be decided, so that error ends the refresh
+        # and the current captures stay.
+        parents, running = self._process_tree(
+            set(wanted) | excluded_pids | set(self._captures),
+            self.excluded,
+        )
+        excluded_pids |= running
 
         def ancestors(pid):
             seen = set()
@@ -886,87 +934,154 @@ class ProcessLoopbackMixer:
                 yield parent
                 parent = parents.get(parent)
 
-        blocked = {
-            ancestor
-            for pid in excluded_pids
-            for ancestor in ancestors(pid)
-            if ancestor in wanted
-        }
+        blocked = set(excluded_pids)
+        for pid in excluded_pids:
+            blocked.update(ancestors(pid))
         candidates = {
             pid: exe for pid, exe in wanted.items() if pid not in blocked
         }
-        return {
+        # A refused process stays a target, to be tried again, but does not
+        # stand in for its children.
+        covering = set(candidates) - set(self._refused)
+        targets = {
             pid: exe for pid, exe in candidates.items()
-            if not any(ancestor in candidates for ancestor in ancestors(pid))
+            if covering.isdisjoint(ancestors(pid))
         }
+        held = {}
+        for pid, capture in self._captures.items():
+            if (
+                pid in targets
+                or pid in blocked
+                or capture.exe in self.excluded
+            ):
+                continue
+            above = set(ancestors(pid))
+            replacements = {
+                target for target in targets
+                if target not in self._captures
+                and target not in self._refused
+                and (target in above or pid in ancestors(target))
+            }
+            if replacements:
+                held[pid] = replacements
+        return targets, held
 
     def refresh(self):
         """Capture each current session whose application is not excluded."""
         self._collect_opened()
-        targets = self.capture_targets(self._session_lister())
-        self._targets = targets
-        for pid in list(self._captures):
-            capture = self._captures[pid]
-            if pid not in targets or capture.failed:
-                capture.close()
-                del self._captures[pid]
+        sessions = self._session_lister()
         # A process that refused is tried again after a while, or at once
         # once it has left and come back.
+        now = self._clock()
+        self._refused = {
+            pid: retry_at for pid, retry_at in self._refused.items()
+            if now < retry_at
+        }
+        targets, held = self._plan(sessions)
+        self._targets = targets
+        self._held = held
         self._refused = {
             pid: retry_at for pid, retry_at in self._refused.items()
             if pid in targets
         }
-        now = self._clock()
+        for pid in list(self._captures):
+            if (
+                self._captures[pid].failed
+                or (pid not in targets and pid not in held)
+            ):
+                self._close_capture(pid)
         for pid, exe in targets.items():
-            if pid in self._captures or pid in self._opening:
-                continue
-            if now < self._refused.get(pid, now):
-                continue
-            self._refused.pop(pid, None)
-            self._start_open(pid, exe)
+            if (
+                pid not in self._captures
+                and pid not in self._opening
+                and pid not in self._refused
+            ):
+                self._start_open(pid, exe)
+        self._collect_opened()
+
+    def _close_capture(self, pid):
+        self._held.pop(pid, None)
+        self._captures.pop(pid).close()
 
     def _refuse(self, pid, exc):
         if isinstance(exc, ProcessLoopbackUnsupported):
-            self.unsupported = True
+            self.unsupported = exc
         self._refused[pid] = self._clock() + REFUSED_RETRY_SECONDS
 
     def _start_open(self, pid, exe):
+        self._opening.add(pid)
         if not self._background_open:
             try:
-                self._captures[pid] = self._capture_factory(pid, exe)
-            except OSError as exc:
-                self._refuse(pid, exc)
+                self._opened[pid] = self._capture_factory(pid, exe)
+            except Exception as exc:
+                self._opened[pid] = exc
             return
-        self._opening.add(pid)
+
+        def deliver(result):
+            with self._open_lock:
+                if not self._closed:
+                    self._opened[pid] = result
+                    return
+            if not isinstance(result, BaseException):
+                result.close()
 
         def run():
             try:
                 with _ComApartment():
-                    result = self._capture_factory(pid, exe)
+                    try:
+                        result = self._capture_factory(pid, exe)
+                    except Exception as exc:
+                        # Whatever it was, report it: the process would
+                        # otherwise count as opening for ever.
+                        result = exc
+                    # Inside the apartment: a mixer that closed meanwhile has
+                    # left its own, and the capture may only be released
+                    # while this thread still holds COM open.
+                    deliver(result)
             except OSError as exc:
-                result = exc
-            with self._open_lock:
-                keep = not self._closed
-                if keep:
-                    self._opened[pid] = result
-            if not keep and not isinstance(result, BaseException):
-                result.close()
+                # No COM apartment, so nothing was opened.
+                deliver(exc)
 
         threading.Thread(
             target=run, name=f"AudioSourceOpen-{pid}", daemon=True
         ).start()
 
     def _collect_opened(self):
+        """Let captures that finished opening join the sum."""
         with self._open_lock:
             opened, self._opened = self._opened, {}
         for pid, result in opened.items():
-            self._opening.discard(pid)
             if isinstance(result, BaseException):
+                self._opening.discard(pid)
                 self._refuse(pid, result)
-            elif pid in self._targets and pid not in self._captures:
-                self._captures[pid] = result
             else:
-                result.close()
+                self._ready[pid] = result
+        for pid in list(self._ready):
+            if pid not in self._targets:
+                self._opening.discard(pid)
+                self._ready.pop(pid).close()
+        # Swap a held capture for its replacements in one step, so their
+        # sound is neither missing nor counted twice.  If one of them is
+        # refused, the next refresh decides again.
+        for pid, replacements in list(self._held.items()):
+            if all(
+                new in self._ready or new in self._captures
+                for new in replacements
+            ):
+                self._close_capture(pid)
+        waiting = set().union(*self._held.values())
+        joining = [pid for pid in self._ready if pid not in waiting]
+        for pid in joining:
+            self._opening.discard(pid)
+            self._captures[pid] = self._ready.pop(pid)
+        # A difference in backlog would stay for good and delay the captures
+        # that are ahead, so all start again together: a pass that finds
+        # nothing new means no packet arrived between two of them.
+        while joining and sum([
+            capture.discard(self._max_frames)
+            for capture in self._captures.values()
+        ]):
+            pass
 
     def get_read_available(self):
         """Frames every client has delivered, so the sum stays in step.
@@ -975,7 +1090,12 @@ class ProcessLoopbackMixer:
         clients advance together.  One that falls more than ``LAG_SECONDS``
         behind (a process that is ending) no longer holds the others back;
         its missing audio reads as silence.
+
+        Also lets captures join as soon as they are open, instead of at the
+        next :meth:`refresh`.
         """
+        if self._opened:
+            self._collect_opened()
         if not self._captures:
             return 0
         for capture in self._captures.values():
@@ -1004,9 +1124,11 @@ class ProcessLoopbackMixer:
         with self._open_lock:
             self._closed = True
             opened, self._opened = self._opened, {}
-        for result in opened.values():
+        for result in (*opened.values(), *self._ready.values()):
             if not isinstance(result, BaseException):
                 result.close()
+        self._ready.clear()
+        self._held.clear()
         for capture in self._captures.values():
             capture.close()
         self._captures.clear()

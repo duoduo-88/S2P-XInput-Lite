@@ -90,6 +90,30 @@ class AudioCaptureRecoveryTests(unittest.TestCase):
         # The stale capture ends and a fresh one starts on the new device.
         restart.assert_called_once_with()
 
+    def test_unsupported_process_loopback_restarts_with_all_sound(self):
+        audio = self._audio()
+        audio.excluded_sources = ("spotify.exe",)
+        mixer = Mock(sample_rate=48000, channels=2)
+        mixer.get_read_available.return_value = 0
+        mixer.unsupported = audio_haptics.ProcessLoopbackUnsupported("E_NOTIMPL")
+        # A refresh without a default device does not hide the reason.
+        mixer.refresh.side_effect = OSError("no default device")
+        with patch.object(
+            audio_haptics.ProcessLoopbackMixer, "open", return_value=mixer
+        ), patch.object(
+            audio_haptics, "process_loopback_supported", return_value=True
+        ), patch.object(
+            audio_haptics, "_default_render_endpoint_id", return_value="speakers"
+        ), patch.object(AudioHaptics, "DEVICE_CHECK_SECONDS", 0.0), patch(
+            "builtins.print"
+        ) as printed:
+            restart = self._run_capture_once(audio, _fake_pyaudio())
+            self.assertFalse(audio._wants_source_filter())
+        restart.assert_called_once_with()
+        mixer.close.assert_called_once_with()
+        lines = [" ".join(map(str, call.args)) for call in printed.call_args_list]
+        self.assertTrue(any("E_NOTIMPL" in line for line in lines), lines)
+
     def test_a_stopped_stream_waits_before_reopening_and_reports_once(self):
         audio = self._audio()
         pyaudio = _fake_pyaudio()

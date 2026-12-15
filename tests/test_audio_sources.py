@@ -1,9 +1,12 @@
 import configparser
+import os
+import subprocess
 import sys
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -48,6 +51,7 @@ class FakeCapture:
             self.pending_frames -= len(self.pending.pop(0))
 
     take = audio_sources._ProcessCapture.take
+    discard = audio_sources._ProcessCapture.discard
 
     def close(self):
         self.closed = True
@@ -70,26 +74,17 @@ class SourceListTests(unittest.TestCase):
             parse_source_list(r"c:\games\x.exe, ok.exe, a*b"), ("ok.exe",)
         )
 
-    def test_names_the_settings_file_cannot_store_are_dropped(self):
-        # configparser interpolation would fail to write or read a '%'.
-        self.assertEqual(parse_source_list("50%off.exe, ok.exe"), ("ok.exe",))
+    def test_names_with_special_characters_survive_the_settings_file(self):
+        # configparser interpolation fails on '%', and ',' and ';' separate.
+        names = ("50%off.exe", "a,b.exe", "c;d.exe", "ok.exe")
         config = configparser.ConfigParser()
         config["audio_haptics"] = {}
         config.set(
-            "audio_haptics", "excluded_sources",
-            format_source_list("50%off.exe, ok.exe"),
+            "audio_haptics", "excluded_sources", format_source_list(names)
         )
-        self.assertEqual(config.get("audio_haptics", "excluded_sources"), "ok.exe")
-
-
-class SessionPidTests(unittest.TestCase):
-    def test_a_session_of_several_processes_names_its_first_process(self):
-        self.assertTrue(audio_sources._usable_session_pid(0, 1200))
-        self.assertTrue(audio_sources._usable_session_pid(
-            AUDCLNT_S_NO_SINGLE_PROCESS, 1200
-        ))
-        self.assertFalse(audio_sources._usable_session_pid(0, 0))
-        self.assertFalse(audio_sources._usable_session_pid(-2147024809, 1200))
+        stored = config.get("audio_haptics", "excluded_sources")
+        self.assertEqual(parse_source_list(stored), names)
+        self.assertEqual(format_source_list(stored), stored)
 
     def test_schema_reads_and_writes_the_list(self):
         values = normalize_section_values(
@@ -111,6 +106,16 @@ class SessionPidTests(unittest.TestCase):
             snapshot(()), snapshot(("spotify.exe",)), language="en"
         )
         self.assertIn("none → spotify.exe", changes[0].text())
+
+
+class SessionPidTests(unittest.TestCase):
+    def test_a_session_of_several_processes_names_its_first_process(self):
+        self.assertTrue(audio_sources._usable_session_pid(0, 1200))
+        self.assertTrue(audio_sources._usable_session_pid(
+            AUDCLNT_S_NO_SINGLE_PROCESS, 1200
+        ))
+        self.assertFalse(audio_sources._usable_session_pid(0, 0))
+        self.assertFalse(audio_sources._usable_session_pid(-2147024809, 1200))
 
 
 class SourceChoiceTests(unittest.TestCase):
@@ -145,7 +150,7 @@ class MixerTests(unittest.TestCase):
             excluded,
             session_lister=lambda: list(sessions),
             capture_factory=factory,
-            process_parents=lambda _pids: dict(parents or {}),
+            process_tree=lambda _pids, _names: (dict(parents or {}), set()),
         )
         mixer.refresh()
         return mixer, captures
@@ -207,7 +212,7 @@ class MixerTests(unittest.TestCase):
             (),
             session_lister=lambda: [AudioSession(7, "x.exe", True)],
             capture_factory=refusing,
-            process_parents=lambda _pids: {},
+            process_tree=lambda _pids, _names: ({}, set()),
             clock=lambda: now[0],
         )
         mixer.refresh()
@@ -227,10 +232,10 @@ class MixerTests(unittest.TestCase):
             (),
             session_lister=lambda: [AudioSession(7, "x.exe", True)],
             capture_factory=unsupported,
-            process_parents=lambda _pids: {},
+            process_tree=lambda _pids, _names: ({}, set()),
         )
         mixer.refresh()
-        self.assertTrue(mixer.unsupported)
+        self.assertIn("no process loopback", str(mixer.unsupported))
 
     def test_a_child_of_a_captured_process_is_not_captured_twice(self):
         # steam.exe started game.exe; capturing Steam's tree hears the game.
@@ -268,21 +273,6 @@ class MixerTests(unittest.TestCase):
         )
         self.assertEqual(set(captures), set())
 
-    def test_parent_lookup_failure_captures_each_session(self):
-        def failing(_pids):
-            raise OSError("snapshot failed")
-
-        mixer = ProcessLoopbackMixer(
-            (),
-            session_lister=lambda: [
-                AudioSession(1, "a.exe", True), AudioSession(2, "b.exe", True),
-            ],
-            capture_factory=FakeCapture,
-            process_parents=failing,
-        )
-        mixer.refresh()
-        self.assertEqual(mixer.sources, ("a.exe", "b.exe"))
-
     def test_background_open_does_not_block_and_is_collected(self):
         release = threading.Event()
 
@@ -294,7 +284,7 @@ class MixerTests(unittest.TestCase):
             (),
             session_lister=lambda: [AudioSession(7, "x.exe", True)],
             capture_factory=slow,
-            process_parents=lambda _pids: {},
+            process_tree=lambda _pids, _names: ({}, set()),
             background_open=True,
         )
         started = time.monotonic()
@@ -323,17 +313,298 @@ class MixerTests(unittest.TestCase):
             (),
             session_lister=lambda: [AudioSession(7, "x.exe", True)],
             capture_factory=slow,
-            process_parents=lambda _pids: {},
+            process_tree=lambda _pids, _names: ({}, set()),
             background_open=True,
         )
         mixer.refresh()
         mixer.close()
         release.set()
         deadline = time.monotonic() + 5
-        while not made and time.monotonic() < deadline:
+        while not (made and made[0].closed) and time.monotonic() < deadline:
             time.sleep(0.01)
-        time.sleep(0.05)
         self.assertTrue(made and made[0].closed)
+
+
+class HandoverTests(unittest.TestCase):
+    """Opening, joining and swapping captures, one open at a time."""
+
+    GAME = AudioSession(20, "game.exe", True)
+    STEAM = AudioSession(10, "steam.exe", True)
+    OVERLAY = AudioSession(21, "overlay.exe", True)
+
+    def setUp(self):
+        self.sessions = []
+        self.now = 100.0
+        self.parents = {20: 10, 21: 10}
+        # Running processes by name, with or without an audio session.
+        self.running = {}
+        self.made = []
+        self.refusing = set()
+        self.mixer = ProcessLoopbackMixer(
+            (),
+            session_lister=lambda: list(self.sessions),
+            capture_factory=self.make,
+            process_tree=self.process_tree,
+            clock=lambda: self.now,
+        )
+        # Opens finish when the test says so, as on the helper threads.
+        self.started = []
+        self.mixer._start_open = self.start_open
+
+    def process_tree(self, _pids, names):
+        named = {pid for pid, exe in self.running.items() if exe in names}
+        return dict(self.parents), named
+
+    def make(self, pid, exe):
+        if pid in self.refusing:
+            raise OSError("refused")
+        capture = FakeCapture(pid, exe)
+        self.made.append(capture)
+        return capture
+
+    def start_open(self, pid, exe):
+        self.mixer._opening.add(pid)
+        self.started.append((pid, exe))
+
+    def finish(self, *pids):
+        for pid, exe in [item for item in self.started if item[0] in pids]:
+            self.started.remove((pid, exe))
+            try:
+                self.mixer._opened[pid] = self.make(pid, exe)
+            except OSError as exc:
+                self.mixer._opened[pid] = exc
+        self.mixer.get_read_available()
+
+    def capture(self, *sessions):
+        self.sessions[:] = sessions
+        self.mixer.refresh()
+        self.finish(*[session.pid for session in sessions])
+
+    def test_an_opened_capture_joins_without_waiting_for_a_refresh(self):
+        self.sessions[:] = [self.GAME]
+        self.mixer.refresh()
+        self.assertEqual(self.mixer.sources, ())
+        self.finish(20)
+        self.assertEqual(self.mixer.sources, ("game.exe",))
+
+    def test_sound_recorded_before_joining_is_dropped(self):
+        self.capture(AudioSession(30, "spotify.exe", True))
+        self.sessions.append(self.GAME)
+        self.mixer.refresh()
+        self.started.clear()
+        late = FakeCapture(20, "game.exe")
+        for _ in range(3):
+            late.deliver(0.5)
+        self.mixer._opened[20] = late
+        self.assertEqual(self.mixer.get_read_available(), 0)
+        self.made[0].deliver(0.25)
+        late.deliver(0.125)
+        self.assertEqual(self.mixer.get_read_available(), 480)
+        out = np.frombuffer(self.mixer.read(480), dtype=np.float32)
+        np.testing.assert_allclose(out, 0.375)
+        self.assertEqual(late.pending_frames, 0)
+
+    def test_joining_does_not_leave_the_others_behind(self):
+        self.capture(AudioSession(30, "spotify.exe", True))
+        early = self.made[0]
+        self.sessions.append(self.GAME)
+        self.mixer.refresh()
+        # Both deliver the same packet just before the game joins.
+        early.deliver(0.25)
+        self.started.clear()
+        late = FakeCapture(20, "game.exe")
+        late.deliver(0.5)
+        self.mixer._opened[20] = late
+        self.mixer.get_read_available()
+        self.assertEqual(early.pending_frames, late.pending_frames)
+
+    def test_a_failed_process_list_keeps_the_exclusion(self):
+        self.running = {20: "game.exe"}
+        self.mixer.set_excluded("game.exe")
+        self.capture(self.STEAM, self.OVERLAY)
+        self.assertEqual(self.mixer.sources, ("overlay.exe",))
+
+        def failing(_pids, _names):
+            raise OSError("snapshot failed")
+
+        with mock.patch.object(self.mixer, "_process_tree", failing):
+            with self.assertRaises(OSError):
+                self.mixer.refresh()
+        self.assertEqual(self.started, [])
+        self.assertEqual(self.mixer.sources, ("overlay.exe",))
+
+    def test_a_refused_parent_leaves_its_child_captured(self):
+        self.refusing.add(10)
+        self.capture(self.STEAM, self.GAME)
+        self.assertEqual(self.mixer.sources, ())
+        self.mixer.refresh()
+        self.finish(20)
+        self.assertEqual(self.mixer.sources, ("game.exe",))
+        # Trying the parent again must not interrupt the child.
+        self.now += audio_sources.REFUSED_RETRY_SECONDS
+        self.mixer.refresh()
+        self.assertEqual([pid for pid, _exe in self.started], [10])
+        self.finish(10)
+        self.mixer.refresh()
+        self.assertEqual(self.mixer.sources, ("game.exe",))
+        self.assertFalse(self.made[0].closed)
+        # Once it does open, it takes over.
+        self.refusing.clear()
+        self.now += audio_sources.REFUSED_RETRY_SECONDS
+        self.mixer.refresh()
+        self.finish(10)
+        self.assertEqual(self.mixer.sources, ("steam.exe",))
+        self.assertTrue(self.made[0].closed)
+
+    def test_a_child_is_heard_until_its_parent_takes_over(self):
+        self.capture(self.GAME)
+        self.sessions.append(self.STEAM)
+        self.mixer.refresh()
+        self.mixer.refresh()
+        self.assertEqual(self.mixer.sources, ("game.exe",))
+        self.finish(10)
+        self.assertEqual(self.mixer.sources, ("steam.exe",))
+        self.assertTrue(self.made[0].closed)
+
+    def test_a_parent_is_heard_until_all_its_children_take_over(self):
+        self.capture(self.STEAM)
+        self.sessions[:] = [self.GAME, self.OVERLAY]
+        self.mixer.refresh()
+        self.finish(20)
+        # Joining now would count the game twice.
+        self.assertEqual(self.mixer.sources, ("steam.exe",))
+        self.finish(21)
+        self.assertEqual(self.mixer.sources, ("game.exe", "overlay.exe"))
+        self.assertTrue(self.made[0].closed)
+
+    def test_a_refused_child_does_not_hold_the_handover(self):
+        self.capture(self.STEAM)
+        self.refusing.add(21)
+        self.sessions[:] = [self.GAME, self.OVERLAY]
+        self.mixer.refresh()
+        self.finish(20, 21)
+        self.mixer.refresh()
+        self.assertEqual(self.mixer.sources, ("game.exe",))
+
+    def test_an_exclusion_closes_the_parent_at_once(self):
+        self.capture(self.STEAM)
+        self.sessions[:] = [self.GAME, self.OVERLAY]
+        self.mixer.set_excluded("game.exe")
+        self.mixer.refresh()
+        self.assertTrue(self.made[0].closed)
+        self.finish(21)
+        self.assertEqual(self.mixer.sources, ("overlay.exe",))
+
+    def test_an_excluded_child_without_a_session_keeps_its_parent_out(self):
+        # The game plays to another device, so the default one has no session
+        # of it, but capturing Steam's tree would still hear it.
+        self.running = {20: "game.exe"}
+        self.mixer.set_excluded("game.exe")
+        self.capture(self.STEAM, self.OVERLAY)
+        self.mixer.refresh()
+        self.finish(21)
+        self.assertEqual(self.mixer.sources, ("overlay.exe",))
+        # With the game gone, Steam's tree is safe to hear again.
+        self.running.clear()
+        self.mixer.refresh()
+        self.finish(10)
+        self.assertEqual(self.mixer.sources, ("steam.exe",))
+
+    def test_an_excluded_child_that_starts_closes_the_parent(self):
+        self.mixer.set_excluded("game.exe")
+        self.capture(self.STEAM)
+        self.assertEqual(self.mixer.sources, ("steam.exe",))
+        self.running = {20: "game.exe"}
+        self.mixer.refresh()
+        self.assertTrue(self.made[0].closed)
+        self.assertEqual(self.mixer.sources, ())
+
+    def test_close_also_closes_captures_waiting_to_join(self):
+        self.capture(self.STEAM)
+        self.sessions[:] = [self.GAME, self.OVERLAY]
+        self.mixer.refresh()
+        self.finish(20)
+        self.mixer.close()
+        self.assertEqual([c.closed for c in self.made], [True, True])
+
+
+class BackgroundOpenTests(unittest.TestCase):
+    def open_in_background(self, factory):
+        mixer = ProcessLoopbackMixer(
+            (),
+            session_lister=lambda: [AudioSession(7, "x.exe", True)],
+            capture_factory=factory,
+            process_tree=lambda _pids, _names: ({}, set()),
+            background_open=True,
+        )
+        mixer.refresh()
+        return mixer
+
+    def test_a_late_capture_is_released_before_com_is_left(self):
+        events = []
+        left = threading.Event()
+
+        class Apartment:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                events.append("left COM")
+                left.set()
+                return False
+
+        release = threading.Event()
+
+        def slow(pid, exe):
+            release.wait(5)
+            capture = FakeCapture(pid, exe)
+            capture.close = lambda: events.append("closed")
+            return capture
+
+        with mock.patch.object(audio_sources, "_ComApartment", Apartment):
+            mixer = self.open_in_background(slow)
+            mixer.close()
+            release.set()
+            self.assertTrue(left.wait(5))
+        self.assertEqual(events, ["closed", "left COM"])
+
+    def test_an_unexpected_error_counts_as_a_refusal(self):
+        def broken(_pid, _exe):
+            raise ValueError("NULL pointer access")
+
+        mixer = self.open_in_background(broken)
+        deadline = time.monotonic() + 5
+        while not mixer._refused and time.monotonic() < deadline:
+            time.sleep(0.01)
+            mixer.get_read_available()
+        self.assertIn(7, mixer._refused)
+        self.assertNotIn(7, mixer._opening)
+        mixer.close()
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows process list")
+class ProcessTreeTests(unittest.TestCase):
+    def test_a_running_process_is_found_by_name_with_its_parents(self):
+        # A silent child of this process, as an excluded game would be.
+        child = subprocess.Popen(
+            [sys.executable, "-c", "input()"], stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            name = Path(sys.executable).name.lower()
+            parents, named = audio_sources._process_tree((), (name,))
+            self.assertIn(child.pid, named)
+            self.assertIn(os.getpid(), named)
+            ancestors = []
+            pid = child.pid
+            while pid in parents and len(ancestors) < 64:
+                pid = parents[pid]
+                ancestors.append(pid)
+            self.assertIn(os.getpid(), ancestors)
+            _parents, named = audio_sources._process_tree((child.pid,))
+            self.assertEqual(named, set())
+        finally:
+            child.communicate(b"\n", timeout=10)
 
 
 class ActivationLifetimeTests(unittest.TestCase):

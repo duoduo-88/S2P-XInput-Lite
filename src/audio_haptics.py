@@ -1466,13 +1466,11 @@ class AudioHaptics:
                     try:
                         mixer.refresh()
                     except OSError:
-                        # No default device for a moment: keep what is
-                        # captured and look again next time.
+                        # No default device or process list for a moment:
+                        # keep what is captured and look again next time.
                         pass
                     if mixer.unsupported:
-                        self._give_up_source_filter(
-                            "process loopback is not supported"
-                        )
+                        self._give_up_source_filter(mixer.unsupported)
                         stale_reason["value"] = "sources"
                         return True
                     return False

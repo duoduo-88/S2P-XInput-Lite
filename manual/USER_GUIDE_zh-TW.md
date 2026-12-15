@@ -722,6 +722,7 @@ Activation、Target、Control Mode、Gyro Response 與 Stability 五區，欄位
   被排除的程式重新開啟後仍然排除。連線中的程式開開關關，約 1 秒內就會跟上；清單開著時，按 **Refresh**（重新整理）可以看到新開的程式。
 - 依程式選擇需要 Windows 11（組建 20348 以上）。較舊的 Windows 無法變更清單，音訊震動使用全部聲音。
 - 有程式被排除時，不包含 Windows 系統音效。
+- 被排除的程式執行期間，開啟它的程式也不會震動，例如排除某款遊戲時，開啟它的 Steam 也不震動。
 
 **Final Output**（最終輸出）的 **Tail**（餘震強度）與 **Decay ms**（衰減）控制震動尾端與衰減；
 **Motor Emulation**（馬達模擬）模擬 Xbox 傳統馬達，遊戲震動越強頻率越高，中等強度維持原本頻率。
