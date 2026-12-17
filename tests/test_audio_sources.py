@@ -86,6 +86,20 @@ class SourceListTests(unittest.TestCase):
         self.assertEqual(parse_source_list(stored), names)
         self.assertEqual(format_source_list(stored), stored)
 
+    def test_any_iterable_of_names_is_a_list(self):
+        # The source dialog passes the unchecked rows as a generator.
+        unchecked = {"Spotify.exe": False, "game.exe": True, "a,b.exe": False}
+        self.assertEqual(
+            format_source_list(
+                name for name, checked in unchecked.items() if not checked
+            ),
+            "a?2cb.exe, spotify.exe",
+        )
+        self.assertEqual(
+            parse_source_list(iter(["X.exe"])), ("x.exe",)
+        )
+        self.assertEqual(parse_source_list({"y.exe": 1}.keys()), ("y.exe",))
+
     def test_schema_reads_and_writes_the_list(self):
         values = normalize_section_values(
             "audio_haptics",
@@ -116,6 +130,43 @@ class SessionPidTests(unittest.TestCase):
         ))
         self.assertFalse(audio_sources._usable_session_pid(0, 0))
         self.assertFalse(audio_sources._usable_session_pid(-2147024809, 1200))
+
+    def test_the_instance_identifier_names_the_starting_program(self):
+        # A shared session's process id may have gone to another program;
+        # its identifier still names the one that started it.
+        self.assertEqual(
+            audio_sources._instance_exe(
+                "{0.0.0.00000000}.{5176d64a-3f29-40b6-a367-58c8941573d9}"
+                "|\\Device\\HarddiskVolume4\\Games\\Launcher.EXE"
+                "%b{00000000-0000-0000-0000-000000000000}|1%b18052"
+            ),
+            "launcher.exe",
+        )
+        # System sounds and anything unexpected name nothing.
+        self.assertIsNone(audio_sources._instance_exe(
+            "{0.0.0.00000000}.{5176d64a}|#%b{A9EF3FD9}|1%b#"
+        ))
+        self.assertIsNone(audio_sources._instance_exe("garbage"))
+
+
+class CompletionHandlerTests(unittest.TestCase):
+    def test_the_grace_starts_at_the_last_release(self):
+        handler = audio_sources._CompletionHandler()
+        with mock.patch.object(audio_sources.time, "monotonic", return_value=10.0):
+            handler.release()
+        self.assertEqual(handler.released_at, 10.0)
+        # Windows takes a reference again, then lets go much later.
+        handler._vtbl.AddRef(handler.pointer)
+        self.assertIsNone(handler.released_at)
+        self.assertFalse(handler.finished(20.0, 5.0))
+        with mock.patch.object(audio_sources.time, "monotonic", return_value=30.0):
+            handler.release()
+        self.assertFalse(handler.finished(32.0, 5.0))
+        self.assertTrue(handler.finished(35.0, 5.0))
+        # A stray Release never takes the count below zero.
+        handler.release()
+        self.assertEqual(handler.refs, 0)
+        self.assertEqual(handler.released_at, 30.0)
 
 
 class SourceChoiceTests(unittest.TestCase):
@@ -323,6 +374,88 @@ class MixerTests(unittest.TestCase):
         while not (made and made[0].closed) and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertTrue(made and made[0].closed)
+
+    def test_later_looks_at_the_sessions_do_not_hold_up_reading(self):
+        sessions = [AudioSession(7, "x.exe", True)]
+        listed_on = []
+        slow = threading.Event()
+        slow.set()
+
+        def lister():
+            listed_on.append(threading.current_thread())
+            slow.wait(5)
+            return list(sessions)
+
+        trees = []
+
+        def tree(pids, names):
+            trees.append(threading.current_thread())
+            return {}, set()
+
+        mixer = ProcessLoopbackMixer(
+            ("muted.exe",),
+            session_lister=lister,
+            capture_factory=FakeCapture,
+            process_tree=tree,
+            background_open=True,
+        )
+        # The first look is made at once, so capture can start.
+        mixer.refresh()
+        self.assertEqual(listed_on, [threading.current_thread()])
+        deadline = time.monotonic() + 5
+        while not mixer.sources and time.monotonic() < deadline:
+            time.sleep(0.01)
+            mixer.get_read_available()
+        self.assertEqual(mixer.sources, ("x.exe",))
+
+        # Later looks, process snapshot included, run on a helper thread.
+        slow.clear()
+        sessions.append(AudioSession(8, "y.exe", True))
+        started = time.monotonic()
+        mixer.refresh()
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertEqual(mixer.sources, ("x.exe",))
+        slow.set()
+        deadline = time.monotonic() + 5
+        while len(mixer.sources) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+            mixer.get_read_available()
+        self.assertEqual(mixer.sources, ("x.exe", "y.exe"))
+        self.assertNotIn(threading.current_thread(), listed_on[1:])
+        self.assertNotIn(threading.current_thread(), trees[1:])
+        mixer.close()
+
+    def test_an_error_of_a_later_look_reaches_the_next_refresh(self):
+        failing = []
+
+        def lister():
+            if failing:
+                raise OSError("no default device")
+            return [AudioSession(7, "x.exe", True)]
+
+        mixer = ProcessLoopbackMixer(
+            (),
+            session_lister=lister,
+            capture_factory=FakeCapture,
+            process_tree=lambda _pids, _names: ({}, set()),
+            background_open=True,
+        )
+        mixer.refresh()
+        failing.append(True)
+        mixer.refresh()
+        deadline = time.monotonic() + 5
+        while mixer._surveyed is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        mixer.get_read_available()
+        with self.assertRaisesRegex(OSError, "no default device"):
+            mixer.refresh()
+        # What was captured stays.
+        deadline = time.monotonic() + 5
+        while not mixer.sources and time.monotonic() < deadline:
+            time.sleep(0.01)
+            mixer.get_read_available()
+        self.assertEqual(mixer.sources, ("x.exe",))
+        mixer.close()
 
 
 class HandoverTests(unittest.TestCase):

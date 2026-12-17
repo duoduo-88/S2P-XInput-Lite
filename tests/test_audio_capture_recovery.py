@@ -114,6 +114,34 @@ class AudioCaptureRecoveryTests(unittest.TestCase):
         lines = [" ".join(map(str, call.args)) for call in printed.call_args_list]
         self.assertTrue(any("E_NOTIMPL" in line for line in lines), lines)
 
+    def test_sources_that_cannot_be_updated_are_reported_then_restart(self):
+        audio = self._audio()
+        audio.excluded_sources = ("spotify.exe",)
+        mixer = Mock(sample_rate=48000, channels=2)
+        mixer.get_read_available.return_value = 0
+        mixer.unsupported = None
+        mixer.refresh.side_effect = OSError("process list unavailable")
+        with patch.object(
+            audio_haptics.ProcessLoopbackMixer, "open", return_value=mixer
+        ), patch.object(
+            audio_haptics, "process_loopback_supported", return_value=True
+        ), patch.object(
+            audio_haptics, "_default_render_endpoint_id", return_value="speakers"
+        ), patch.object(AudioHaptics, "DEVICE_CHECK_SECONDS", 0.0), patch.object(
+            AudioHaptics, "SOURCE_REFRESH_GIVE_UP_SECONDS", 0.05
+        ), patch.object(AudioHaptics, "CAPTURE_RETRY_SECONDS", 0.0), patch(
+            "builtins.print"
+        ) as printed:
+            restart = self._run_capture_once(audio, _fake_pyaudio())
+        self.assertGreater(mixer.refresh.call_count, 1)
+        lines = [" ".join(map(str, call.args)) for call in printed.call_args_list]
+        reports = [line for line in lines if "process list unavailable" in line]
+        self.assertEqual(len(reports), 1, lines)
+        # Capture starts over, still hearing only the applications left on.
+        restart.assert_called_once_with()
+        mixer.close.assert_called_once_with()
+        self.assertTrue(audio._wants_source_filter())
+
     def test_a_stopped_stream_waits_before_reopening_and_reports_once(self):
         audio = self._audio()
         pyaudio = _fake_pyaudio()

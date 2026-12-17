@@ -890,7 +890,7 @@ def open_audio_source_dialog(gui):
 
     def current_excluded():
         return format_source_list(
-            name for name, var in rows.items() if not var.get()
+            [name for name, var in rows.items() if not var.get()]
         )
 
     fill(gui.audio_haptics_excluded_sources_var.get())

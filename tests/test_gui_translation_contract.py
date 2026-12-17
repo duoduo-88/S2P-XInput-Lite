@@ -166,7 +166,10 @@ class GUITranslationContractTests(unittest.TestCase):
             "映射層「A」左搖桿 UP_LEFT 無效：手把組合須包含 2 到 4 個按鍵":
                 'Mapping layer "A", left stick UP_LEFT: A gamepad combo needs 2 to 4 buttons',
             "瞄準：HOME+A 是 ESP32 的 USB 模式救援組合鍵。":
-                "瞄準: HOME+A is the ESP32's USB-mode recovery chord.",
+                'Mapping layer "瞄準": HOME+A is the ESP32\'s USB-mode recovery chord.',
+            "HOME+A 是 ESP32 的 USB 模式救援組合鍵。":
+                "HOME+A is the ESP32's USB-mode recovery chord.",
+            "關閉: LEFT 使用 MOUSE。": 'Mapping layer "關閉": LEFT uses MOUSE.',
             "LEFT 使用 映射為滑鼠。": "LEFT uses Mouse.",
             "ESP32 提交後無法重新確認設定：ESP32 回應逾時。":
                 "The settings on the ESP32 could not be confirmed after writing: "
@@ -181,6 +184,26 @@ class GUITranslationContractTests(unittest.TestCase):
                 self.assertEqual(translate_text(source, "zh"), source)
         self.assertEqual(len(TEMPLATES), len({source for source, _ in TEMPLATES}))
         self.assertNotIn("許可協議", EN_TEXT)
+
+    def test_translating_an_english_message_again_keeps_quoted_names(self):
+        # Message boxes translate the text they are given, which is often
+        # already English with the user's layer name kept in quotes.
+        from localization import translate_text
+
+        for source in (
+            "映射層「關閉」按鍵 ZL 無效：不支援的鍵盤按鍵：FOO",
+            "關閉：HOME+A 是 ESP32 的 USB 模式救援組合鍵。",
+            "關閉：ESP32 不支援 TOUCHPAD。",
+        ):
+            with self.subTest(source=source):
+                english = translate_text(source, "en")
+                self.assertIn('"關閉"', english)
+                self.assertEqual(
+                    translate_text("Error\n\n" + english, "en"),
+                    "Error\n\n" + english,
+                )
+        # Outside quotes the phrases still apply.
+        self.assertEqual(translate_text("<空白>", "en"), "<blank>")
 
     def test_gamepad_test_shows_english_mapping_targets(self):
         import re

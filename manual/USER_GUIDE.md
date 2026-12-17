@@ -258,7 +258,7 @@ feel. Rumble uses **Mix**, adding audio to the game's rumble so gunfire and
 explosions carry more weight. Gyro sensitivity is `1.25`, with a little
 **Anti-DZ** to offset the game's own stick deadzone so small turns still register.
 
-**Action**: both stick curves are raised for quicker response, with more Stab.
+**Action**: both stick curves are raised for quicker response, with more Stab
 to keep fast inputs steady. Rumble is stronger overall, the LF curve makes small
 rumble easier to feel, **Tail** leaves a short after-shake on hits, and **Motor
 Emulation** at `0.75` imitates a classic motor, which spins faster as the

@@ -62,14 +62,15 @@ def parse_source_list(text):
 
     Names are compared case-insensitively, so ``Discord.exe`` and
     ``discord.exe`` are one entry.  Anything that cannot be a file name is
-    dropped.
+    dropped.  ``text`` is the settings text, or any iterable of names, a
+    generator included.
     """
     if text is None:
         return ()
-    if isinstance(text, (list, tuple, set, frozenset)):
-        items = text
-    else:
+    if isinstance(text, (str, bytes)) or not hasattr(text, "__iter__"):
         items = _SEPARATORS.split(str(text))
+    else:
+        items = text
     names = set()
     for item in items:
         name = _ESCAPES.sub(
@@ -245,6 +246,38 @@ def _usable_session_pid(result, pid):
     return result in (0, AUDCLNT_S_NO_SINGLE_PROCESS) and pid != 0
 
 
+def _instance_exe(identifier):
+    """The executable named in a session instance identifier, or None.
+
+    The identifier looks like ``{device}.{guid}|\\Device\\...\\app.exe%b{guid}
+    |1%b1234``; the system sounds session has ``#`` instead of a path.
+    """
+    try:
+        path = str(identifier).split("|")[1].split("%b")[0]
+    except IndexError:
+        return None
+    name = path.replace("/", "\\").rsplit("\\", 1)[-1].strip().lower()
+    return name if "\\" in path and name else None
+
+
+def _session_instance_exe(control2):
+    """:func:`_instance_exe` of an IAudioSessionControl2, or None."""
+    text = ctypes.c_void_p()
+    try:
+        # IAudioSessionControl2::GetSessionInstanceIdentifier
+        _vcall(
+            control2, 13, (ctypes.POINTER(ctypes.c_void_p),),
+            ctypes.byref(text),
+        )
+    except OSError:
+        return None
+    try:
+        return _instance_exe(ctypes.wstring_at(text.value)) if text.value else None
+    finally:
+        if text.value:
+            ctypes.windll.ole32.CoTaskMemFree(text)
+
+
 def _default_render_sessions():
     """Sessions of the default playback device, for a thread in COM."""
     enumerator = ctypes.c_void_p()
@@ -303,6 +336,12 @@ def _default_render_sessions():
                 if not _usable_session_pid(result, pid.value):
                     continue
                 exe = _process_exe(pid.value)
+                if result == AUDCLNT_S_NO_SINGLE_PROCESS:
+                    # The process that started a shared session may have
+                    # ended and its id gone to an unrelated program.
+                    started_by = _session_instance_exe(control2)
+                    if started_by and started_by != exe:
+                        continue
                 if exe:
                     sessions.append(
                         AudioSession(pid.value, exe, state.value == 1)
@@ -538,6 +577,8 @@ class _CompletionHandler:
         def add_ref(_this):
             with self._refs_lock:
                 self.refs += 1
+                # In use again: the grace starts over at the next zero.
+                self.released_at = None
                 return self.refs
 
         def activate_completed(_this, _operation):
@@ -554,9 +595,10 @@ class _CompletionHandler:
 
     def release(self, _this=None):
         with self._refs_lock:
-            self.refs = max(0, self.refs - 1)
-            if self.refs == 0 and self.released_at is None:
-                self.released_at = time.monotonic()
+            if self.refs > 0:
+                self.refs -= 1
+                if self.refs == 0:
+                    self.released_at = time.monotonic()
             return self.refs
 
     def finished(self, now, grace):
@@ -832,7 +874,7 @@ class ProcessLoopbackMixer:
     Call :meth:`refresh` about once a second, from the thread that reads, to
     follow applications that start or stop playing.  All COM calls happen on
     that thread, which must be in a COM apartment (see :meth:`open`), or on
-    the helper threads that open new captures.
+    the helper threads that list the sessions and open new captures.
     """
 
     sample_rate = SAMPLE_RATE
@@ -871,6 +913,11 @@ class ProcessLoopbackMixer:
         self._held = {}
         self._open_lock = threading.Lock()
         self._closed = False
+        # The look at sessions and processes behind each refresh: whether
+        # one has been applied, one runs, and the result handed over.
+        self._surveyed_once = False
+        self._surveying = False
+        self._surveyed = None
         # The error that says Windows cannot do process loopback at all.
         self.unsupported = None
         self._max_frames = int(SAMPLE_RATE * MAX_BUFFER_SECONDS)
@@ -895,7 +942,26 @@ class ProcessLoopbackMixer:
     def sources(self):
         return tuple(sorted({capture.exe for capture in self._captures.values()}))
 
-    def _plan(self, sessions):
+    def _survey(self, captured, excluded):
+        """The sessions and process tree a plan needs: ``(sessions, parents,
+        running)``.
+
+        This is the slow part of a refresh (a process snapshot takes several
+        milliseconds), so after the first refresh it runs on a helper thread.
+        Without the process list nothing can be decided, so its error ends
+        the refresh and the current captures stay.
+        """
+        sessions = self._session_lister()
+        if all(session.exe in excluded for session in sessions):
+            return sessions, {}, set()
+        # An excluded process may play to another device, or not play yet;
+        # capturing its parent would hear it all the same.
+        parents, running = self._process_tree(
+            {session.pid for session in sessions} | set(captured), excluded,
+        )
+        return sessions, parents, running
+
+    def _plan(self, sessions, parents, running):
         """What to capture, as ``(targets, held)``.
 
         ``targets`` is ``{pid: exe}``.  A process inside a captured process's
@@ -916,14 +982,6 @@ class ProcessLoopbackMixer:
                 wanted.setdefault(session.pid, session.exe)
         if not wanted:
             return {}, {}
-        # An excluded process may play to another device, or not play yet;
-        # capturing its parent would hear it all the same.  Without the
-        # process list nothing can be decided, so that error ends the refresh
-        # and the current captures stay.
-        parents, running = self._process_tree(
-            set(wanted) | excluded_pids | set(self._captures),
-            self.excluded,
-        )
         excluded_pids |= running
 
         def ancestors(pid):
@@ -967,9 +1025,62 @@ class ProcessLoopbackMixer:
         return targets, held
 
     def refresh(self):
-        """Capture each current session whose application is not excluded."""
+        """Capture each current session whose application is not excluded.
+
+        The first refresh looks at the sessions at once.  With background
+        opening, later ones start that look on a helper thread and apply the
+        result as soon as it is in (see :meth:`get_read_available`); an error
+        it ran into is raised here, at the next refresh.
+        """
         self._collect_opened()
-        sessions = self._session_lister()
+        if not (self._background_open and self._surveyed_once):
+            self._apply_survey(self._survey(set(self._captures), self.excluded))
+            self._surveyed_once = True
+            return
+        result = self._take_survey()
+        self._start_survey()
+        if isinstance(result, BaseException):
+            raise result
+        if result is not None:
+            self._apply_survey(result)
+
+    def _start_survey(self):
+        if self._surveying or self._closed:
+            return
+        self._surveying = True
+        captured, excluded = set(self._captures), self.excluded
+
+        def run():
+            try:
+                with _ComApartment():
+                    try:
+                        result = self._survey(captured, excluded)
+                    except Exception as exc:
+                        result = exc
+            except OSError as exc:
+                result = exc
+            with self._open_lock:
+                self._surveyed = result
+
+        threading.Thread(
+            target=run, name="AudioSourceSurvey", daemon=True
+        ).start()
+
+    def _take_survey(self, errors=True):
+        """The finished survey, if any; errors stay for the next refresh
+        unless ``errors``."""
+        with self._open_lock:
+            result = self._surveyed
+            if result is None or (
+                not errors and isinstance(result, BaseException)
+            ):
+                return None
+            self._surveyed = None
+        self._surveying = False
+        return result
+
+    def _apply_survey(self, survey):
+        sessions, parents, running = survey
         # A process that refused is tried again after a while, or at once
         # once it has left and come back.
         now = self._clock()
@@ -977,7 +1088,7 @@ class ProcessLoopbackMixer:
             pid: retry_at for pid, retry_at in self._refused.items()
             if now < retry_at
         }
-        targets, held = self._plan(sessions)
+        targets, held = self._plan(sessions, parents, running)
         self._targets = targets
         self._held = held
         self._refused = {
@@ -1091,9 +1202,13 @@ class ProcessLoopbackMixer:
         behind (a process that is ending) no longer holds the others back;
         its missing audio reads as silence.
 
-        Also lets captures join as soon as they are open, instead of at the
-        next :meth:`refresh`.
+        Also applies a finished look at the sessions, and lets captures join
+        as soon as they are open, instead of at the next :meth:`refresh`.
         """
+        if self._surveyed is not None:
+            survey = self._take_survey(errors=False)
+            if survey is not None:
+                self._apply_survey(survey)
         if self._opened:
             self._collect_opened()
         if not self._captures:

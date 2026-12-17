@@ -2370,7 +2370,8 @@ CONTEXT_TEXT = {
 # Messages built around a value, such as a file name or a button.  "{x}" keeps
 # the value as it is, "{x:tr}" translates it, and "{x:id}" matches only an
 # upper-case code.  The first match wins, so a longer form precedes the shorter
-# form it contains.
+# form it contains.  A kept name is quoted in English, so that translating the
+# English message again (message boxes do) leaves the name alone.
 TEMPLATES = (
     ("無法啟動校正程序：\n{error}", "Could not start calibration:\n{error}"),
     ("無法啟動連接程式：\n{error}", "Could not start the connector:\n{error}"),
@@ -2432,16 +2433,22 @@ TEMPLATES = (
         "ESP32 standalone mode supports up to 8 enabled layers; {count} are enabled.",
     ),
     (
+        "{layer}：{chord:id} 是 ESP32 的 USB 模式救援組合鍵。",
+        "Mapping layer \"{layer}\": {chord} is the ESP32's USB-mode recovery chord.",
+    ),
+    (
         "{chord:id} 是 ESP32 的 USB 模式救援組合鍵。",
         "{chord} is the ESP32's USB-mode recovery chord.",
     ),
     (
-        "{layer}：{chord:id} 是 ESP32 的 USB 模式救援組合鍵。",
-        "{layer}: {chord} is the ESP32's USB-mode recovery chord.",
+        "{layer}：ESP32 不支援 {names}。",
+        "Mapping layer \"{layer}\": the ESP32 does not support {names}.",
     ),
-    ("{layer}：ESP32 不支援 {names}。", "{layer}: the ESP32 does not support {names}."),
+    (
+        "{layer}: {side:id} 使用 {mode:tr}。",
+        "Mapping layer \"{layer}\": {side} uses {mode}.",
+    ),
     ("{side:id} 使用 {mode:tr}。", "{side} uses {mode}."),
-    ("{layer}: {side:id} 使用 {mode:tr}。", "{layer}: {side} uses {mode}."),
     (
         "ESP32 設定資料為 {size} bytes，超過上限 {limit} bytes。",
         "The ESP32 settings are {size} bytes, over the {limit}-byte limit.",
@@ -2456,6 +2463,7 @@ TEMPLATES = (
 )
 
 _PLACEHOLDER = re.compile(r"\{(\w+)(?::(\w+))?\}")
+_QUOTED = re.compile(r'("[^"\n]*")')
 
 
 def _compile_template(source, target):
@@ -2498,7 +2506,10 @@ def translate_text(text, language):
     translated = _translate_template(text)
     if translated is not None:
         return translated
-    translated = text
-    for source, target in PHRASES:
-        translated = translated.replace(source, target)
-    return translated
+    # A name quoted in an English message (see TEMPLATES) is the user's own
+    # text; only what lies outside the quotes is translated.
+    parts = _QUOTED.split(text)
+    for index in range(0, len(parts), 2):
+        for source, target in PHRASES:
+            parts[index] = parts[index].replace(source, target)
+    return "".join(parts)
