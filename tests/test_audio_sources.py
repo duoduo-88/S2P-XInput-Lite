@@ -457,6 +457,86 @@ class MixerTests(unittest.TestCase):
         self.assertEqual(mixer.sources, ("x.exe",))
         mixer.close()
 
+    def test_a_look_under_way_does_not_end_a_run_of_errors(self):
+        state = {"fail": False}
+        gate = threading.Event()
+        gate.set()
+
+        def lister():
+            gate.wait(5)
+            if state["fail"]:
+                raise OSError("no default device")
+            return [AudioSession(7, "x.exe", True)]
+
+        mixer = ProcessLoopbackMixer(
+            (),
+            session_lister=lister,
+            capture_factory=FakeCapture,
+            process_tree=lambda _pids, _names: ({}, set()),
+            background_open=True,
+        )
+        self.addCleanup(mixer.close)
+        self.addCleanup(gate.set)
+        mixer.refresh()
+        state["fail"] = True
+        mixer.refresh()
+        deadline = time.monotonic() + 5
+        while mixer._surveyed is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        # The next look waits; until one succeeds, every refresh fails.
+        gate.clear()
+        with self.assertRaisesRegex(OSError, "no default device"):
+            mixer.refresh()
+        with self.assertRaisesRegex(OSError, "no default device"):
+            mixer.refresh()
+        state["fail"] = False
+        gate.set()
+        deadline = time.monotonic() + 5
+        while mixer._survey_error is not None and time.monotonic() < deadline:
+            time.sleep(0.01)
+            mixer.get_read_available()
+        mixer.refresh()
+
+    def test_a_look_that_does_not_finish_counts_as_failing(self):
+        now = [100.0]
+        calls = []
+        stuck = threading.Event()
+
+        def lister():
+            calls.append(True)
+            if len(calls) > 1:
+                stuck.wait(5)
+            return [AudioSession(7, "x.exe", True)]
+
+        mixer = ProcessLoopbackMixer(
+            (),
+            session_lister=lister,
+            capture_factory=FakeCapture,
+            process_tree=lambda _pids, _names: ({}, set()),
+            background_open=True,
+            clock=lambda: now[0],
+        )
+        self.addCleanup(mixer.close)
+        self.addCleanup(stuck.set)
+        mixer.refresh()
+        mixer.refresh()
+        deadline = time.monotonic() + 5
+        while len(calls) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        now[0] += audio_sources.SURVEY_TIMEOUT_SECONDS - 1
+        mixer.refresh()
+        now[0] += 1
+        for _ in range(2):
+            with self.assertRaisesRegex(OSError, "did not finish"):
+                mixer.refresh()
+        # No second look is started beside the one that hangs.
+        self.assertEqual(len(calls), 2)
+        stuck.set()
+        deadline = time.monotonic() + 5
+        while mixer._surveyed is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        mixer.refresh()
+
 
 class HandoverTests(unittest.TestCase):
     """Opening, joining and swapping captures, one open at a time."""

@@ -171,6 +171,11 @@ class GUITranslationContractTests(unittest.TestCase):
                 "HOME+A is the ESP32's USB-mode recovery chord.",
             "關閉: LEFT 使用 MOUSE。": 'Mapping layer "關閉": LEFT uses MOUSE.',
             "LEFT 使用 映射為滑鼠。": "LEFT uses Mouse.",
+            "關閉: A → KEYBOARD:W": 'Mapping layer "關閉": A → KEYBOARD:W',
+            "預設: LEFT UP → MOUSE:LEFT":
+                'Mapping layer "預設": LEFT UP → MOUSE:LEFT',
+            "Standalone schema 1 尚未支援：關閉, Layer 2":
+                'Standalone schema 1 does not support: "關閉", "Layer 2"',
             "ESP32 提交後無法重新確認設定：ESP32 回應逾時。":
                 "The settings on the ESP32 could not be confirmed after writing: "
                 "The ESP32 did not respond in time.",
@@ -194,6 +199,9 @@ class GUITranslationContractTests(unittest.TestCase):
             "映射層「關閉」按鍵 ZL 無效：不支援的鍵盤按鍵：FOO",
             "關閉：HOME+A 是 ESP32 的 USB 模式救援組合鍵。",
             "關閉：ESP32 不支援 TOUCHPAD。",
+            "關閉: A → KEYBOARD:W",
+            "關閉: LEFT UP → MOUSE:LEFT",
+            "Standalone schema 1 尚未支援：關閉",
         ):
             with self.subTest(source=source):
                 english = translate_text(source, "en")
@@ -243,6 +251,29 @@ class GUITranslationContractTests(unittest.TestCase):
             gui._esp32_issue_text(issue),
             "• 陀螺儀滑鼠：ESP32 不支援 Windows 滑鼠輸出；請改為左或右搖桿。",
         )
+
+    def test_esp32_compatibility_lines_keep_layer_names(self):
+        from config_gui import ConfigGUI
+        from standalone_profile import analyze_standalone_v2_compatibility
+
+        gui = object.__new__(ConfigGUI)
+        gui.language = "en"
+        layer = {
+            "name": "關閉",
+            "enabled": True,
+            "activation_buttons": ["ZL"],
+            "buttons": {"A": "KEYBOARD:W"},
+            "stick_left": {"mode": "4WAY", "up": "MOUSE:LEFT"},
+        }
+        lines = [
+            gui._esp32_issue_text(issue)
+            for issue in analyze_standalone_v2_compatibility({}, [layer])
+            if issue.feature in ("映射層 Windows 輸出", "映射層方向輸出")
+        ]
+        self.assertTrue(lines)
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertIn('"關閉"', line)
 
 
 if __name__ == "__main__":

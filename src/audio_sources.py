@@ -47,6 +47,8 @@ PROCESS_LOOPBACK_MIN_BUILD = 20348
 REFUSED_RETRY_SECONDS = 15.0
 # How long an activation may take before capture goes on without it.
 ACTIVATION_TIMEOUT_SECONDS = 2.0
+# A look at the sessions taking this long counts as failing.
+SURVEY_TIMEOUT_SECONDS = 5.0
 
 _SEPARATORS = re.compile(r"[,;|\r\n]+")
 _NAME_CHARS = re.compile(r"^[^\\/:*?\"<>]+$")
@@ -917,7 +919,10 @@ class ProcessLoopbackMixer:
         # one has been applied, one runs, and the result handed over.
         self._surveyed_once = False
         self._surveying = False
+        self._survey_started = None
         self._surveyed = None
+        # The last look's error, raised by each refresh until one succeeds.
+        self._survey_error = None
         # The error that says Windows cannot do process loopback at all.
         self.unsupported = None
         self._max_frames = int(SAMPLE_RATE * MAX_BUFFER_SECONDS)
@@ -1031,6 +1036,11 @@ class ProcessLoopbackMixer:
         opening, later ones start that look on a helper thread and apply the
         result as soon as it is in (see :meth:`get_read_available`); an error
         it ran into is raised here, at the next refresh.
+
+        Until a look succeeds again, every refresh raises that error, so a
+        look still under way does not count as a success; and a look that
+        takes longer than ``SURVEY_TIMEOUT_SECONDS`` raises too, without
+        starting another beside it.
         """
         self._collect_opened()
         if not (self._background_open and self._surveyed_once):
@@ -1038,16 +1048,28 @@ class ProcessLoopbackMixer:
             self._surveyed_once = True
             return
         result = self._take_survey()
-        self._start_survey()
+        if (
+            result is None
+            and self._surveying
+            and self._clock() - self._survey_started >= SURVEY_TIMEOUT_SECONDS
+        ):
+            result = OSError("listing the sound sources did not finish")
+        else:
+            self._start_survey()
         if isinstance(result, BaseException):
-            raise result
-        if result is not None:
+            self._survey_error = result
+        elif result is not None:
             self._apply_survey(result)
+        if self._survey_error is not None:
+            # The same error again: a fresh traceback each time, not one that
+            # grows with every raise.
+            raise self._survey_error.with_traceback(None)
 
     def _start_survey(self):
         if self._surveying or self._closed:
             return
         self._surveying = True
+        self._survey_started = self._clock()
         captured, excluded = set(self._captures), self.excluded
 
         def run():
@@ -1077,6 +1099,8 @@ class ProcessLoopbackMixer:
                 return None
             self._surveyed = None
         self._surveying = False
+        if not isinstance(result, BaseException):
+            self._survey_error = None
         return result
 
     def _apply_survey(self, survey):

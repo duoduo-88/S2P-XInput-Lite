@@ -2368,10 +2368,13 @@ CONTEXT_TEXT = {
 
 
 # Messages built around a value, such as a file name or a button.  "{x}" keeps
-# the value as it is, "{x:tr}" translates it, and "{x:id}" matches only an
-# upper-case code.  The first match wins, so a longer form precedes the shorter
-# form it contains.  A kept name is quoted in English, so that translating the
-# English message again (message boxes do) leaves the name alone.
+# the value as it is, "{x:tr}" translates it, "{x:id}" matches only an
+# upper-case code, "{x:name}" matches one line without quotes (so the English
+# form, where the name is quoted, does not match again), and "{x:names}"
+# quotes each name of a ", " list.  The first
+# match wins, so a longer form precedes the shorter form it contains.  A kept
+# name is quoted in English, so that translating the English message again
+# (message boxes do) leaves the name alone.
 TEMPLATES = (
     ("無法啟動校正程序：\n{error}", "Could not start calibration:\n{error}"),
     ("無法啟動連接程式：\n{error}", "Could not start the connector:\n{error}"),
@@ -2427,13 +2430,16 @@ TEMPLATES = (
         "{mode:id} 需要 Windows 音訊來源；獨立模式將使用 GAME。",
         "{mode} needs a Windows audio source; standalone mode will use GAME.",
     ),
-    ("Standalone schema 1 尚未支援：{names}", "Standalone schema 1 does not support: {names}"),
+    (
+        "Standalone schema 1 尚未支援：{names:names}",
+        "Standalone schema 1 does not support: {names}",
+    ),
     (
         "ESP32 獨立模式目前最多支援 8 個啟用層；目前為 {count} 個。",
         "ESP32 standalone mode supports up to 8 enabled layers; {count} are enabled.",
     ),
     (
-        "{layer}：{chord:id} 是 ESP32 的 USB 模式救援組合鍵。",
+        "{layer:name}：{chord:id} 是 ESP32 的 USB 模式救援組合鍵。",
         "Mapping layer \"{layer}\": {chord} is the ESP32's USB-mode recovery chord.",
     ),
     (
@@ -2441,14 +2447,22 @@ TEMPLATES = (
         "{chord} is the ESP32's USB-mode recovery chord.",
     ),
     (
-        "{layer}：ESP32 不支援 {names}。",
+        "{layer:name}：ESP32 不支援 {names}。",
         "Mapping layer \"{layer}\": the ESP32 does not support {names}.",
     ),
     (
-        "{layer}: {side:id} 使用 {mode:tr}。",
+        "{layer:name}: {side:id} 使用 {mode:tr}。",
         "Mapping layer \"{layer}\": {side} uses {mode}.",
     ),
     ("{side:id} 使用 {mode:tr}。", "{side} uses {mode}."),
+    (
+        "{layer:name}: {side:id} {direction:id} → {target:tr}",
+        "Mapping layer \"{layer}\": {side} {direction} → {target}",
+    ),
+    (
+        "{layer:name}: {button:id} → {target:tr}",
+        "Mapping layer \"{layer}\": {button} → {target}",
+    ),
     (
         "ESP32 設定資料為 {size} bytes，超過上限 {limit} bytes。",
         "The ESP32 settings are {size} bytes, over the {limit}-byte limit.",
@@ -2467,16 +2481,23 @@ _QUOTED = re.compile(r'("[^"\n]*")')
 
 
 def _compile_template(source, target):
-    pattern, position, translated = "", 0, set()
+    pattern, position, kinds = "", 0, {}
     for match in _PLACEHOLDER.finditer(source):
         name, kind = match.groups()
-        if kind == "tr":
-            translated.add(name)
-        body = r"[A-Z0-9_+]+" if kind == "id" else ".+"
+        kinds[name] = kind
+        body = {"id": r"[A-Z0-9_+]+", "name": r'[^"\n]+'}.get(kind, ".+")
         pattern += re.escape(source[position:match.start()]) + f"(?P<{name}>{body})"
         position = match.end()
     pattern += re.escape(source[position:])
-    return re.compile(pattern, re.DOTALL), target, frozenset(translated)
+    return re.compile(pattern, re.DOTALL), target, kinds
+
+
+def _template_value(value, kind):
+    if kind == "tr":
+        return translate_text(value, "en")
+    if kind == "names":
+        return ", ".join(f'"{name}"' for name in value.split(", "))
+    return value
 
 
 _COMPILED_TEMPLATES = tuple(_compile_template(*item) for item in TEMPLATES)
@@ -2485,11 +2506,11 @@ _COMPILED_TEMPLATES = tuple(_compile_template(*item) for item in TEMPLATES)
 @lru_cache(maxsize=512)
 def _translate_template(text):
     """English for a message in TEMPLATES, or None when no template fits."""
-    for pattern, target, translated in _COMPILED_TEMPLATES:
+    for pattern, target, kinds in _COMPILED_TEMPLATES:
         match = pattern.fullmatch(text)
         if match is not None:
             return target.format(**{
-                name: translate_text(value, "en") if name in translated else value
+                name: _template_value(value, kinds[name])
                 for name, value in match.groupdict().items()
             })
     return None
