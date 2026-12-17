@@ -23,7 +23,7 @@ METRIC_LABELS = {
 }
 CHANGE_COLORS = {True: "#15803d", False: "#b91c1c"}
 _MODE_LABELS = {
-    "cursor-stick": ("2D", "模擬遊標"),
+    "cursor-stick": ("2D", "模擬游標"),
     "cursor-mouse": ("2D", "Windows 游標"),
     "cursor-tracking": ("2D", "跟槍"),
     "cursor-shooting": ("2D", "點靶"),
@@ -31,7 +31,7 @@ _MODE_LABELS = {
     "tracking": ("3D", "跟槍"),
     "shooting": ("3D", "點靶"),
     "timed-shooting": ("3D", "限時點靶"),
-    "timed-cursor-stick": ("2D", "限時 · 模擬遊標"),
+    "timed-cursor-stick": ("2D", "限時 · 模擬游標"),
     "timed-cursor-mouse": ("2D", "限時 · Windows 游標"),
 }
 _METRIC_UNITS = {"hits": "", "accuracy": "%", "seconds": " s", "tracking": "%"}

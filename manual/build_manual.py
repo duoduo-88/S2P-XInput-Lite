@@ -575,7 +575,7 @@ def build():
     add_heading(doc, "8.2　刷入 ESP32-S3 韌體", 2)
     add_steps(doc, [
         "按主視窗底部「刷入韌體 ▼」→「刷入內建韌體」。",
-        "將 ESP32-S3 的 OTG 接口接到電腦。",
+        "將 ESP32-S3 的 OTG 連接埠接到電腦。",
         "按住 BOOT，按一下 RESET／EN，先放開 RESET／EN，再放開 BOOT。",
         "程式會自動偵測新的 COM Port 並刷入韌體；過程中不要拔除裝置。",
         "完成後按 RESET／EN，或重新插拔 ESP32-S3，再重新啟動程式。",
@@ -612,7 +612,7 @@ def build():
         ("ViGEm 不是 Ready", "重新安裝 ViGEmBus，重新開機後再啟動程式。"),
         ("遊戲收到兩組輸入", "USB 模式請安裝並設定 HidHide；也要檢查 Steam Input 是否重複轉換。"),
         ("找不到控制器", "確認線材可傳輸資料、重新插拔，或清除 Windows 藍牙配對後重新配對。"),
-        ("ESP32 一直 Searching", "確認韌體版本、USB OTG 接口、COM 裝置與控制器配對狀態。"),
+        ("ESP32 一直 Searching", "確認韌體版本、USB OTG 連接埠、COM 裝置與控制器配對狀態。"),
         ("音訊震動無反應", "確認 WASAPI 為 Ready、Windows 預設輸出裝置正確，並選擇 Audio 或 Mix。"),
         ("安靜處仍有震動", "提高 Gate，降低 Lvl，並降低 High／Ultra 頻段。"),
         ("震動有撞擊聲", "降低 Max Amp、LF/HF Strength，或降低容易觸發異音的頻段增益。"),

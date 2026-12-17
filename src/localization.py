@@ -1,5 +1,8 @@
 """Traditional Chinese / English text used by the settings GUI."""
 
+from functools import lru_cache
+import re
+
 EN_TEXT = {
     "點擊放大方向死區雷達圖。": "Click to enlarge the direction deadzone radar.",
     "拖曳紅色死區以旋轉。外圈的 0–90% 是死區佔相鄰方向夾角的比例。":
@@ -20,7 +23,7 @@ EN_TEXT = {
     "3D 陀螺儀補償預覽": "3D Gyro Compensation Preview",
     "原始視角速度": "Original turn speeds",
     "調整後視角速度": "Adjusted turn speeds",
-    "按確定後，請在主視窗按儲存／套用。": "After clicking OK, click Save / Apply in the main window.",
+    "按確定後，請在主視窗按儲存/套用。": "After clicking OK, click Save/Apply in the main window.",
     "開啟 S2P 陀螺儀設定": "Open S2P Gyro Settings",
     "開啟 S2P 補償設定": "Open S2P Compensation Settings",
     "無法開啟 S2P 主視窗。": "Could not open S2P settings.",
@@ -39,7 +42,7 @@ EN_TEXT = {
         "A multiplier of 1.00 keeps the original gyro output.\n"
         "X at 0.50 halves horizontal output before anti-deadzone.\n"
         "The physical stick keeps its original output.",
-    "補償倍率已填入，請按主視窗的儲存／套用。":
+    "補償倍率已填入，請按主視窗的儲存/套用。":
         "Multipliers entered. Click Save/Apply in the main window.",
     "1. 選 X 或 Y，確認自動帶入的補償倍率。\n"
     "2. 改遊戲視角速度前後，用相同搖桿推幅\n"
@@ -110,7 +113,7 @@ EN_TEXT = {
         "Record the turn from A to B again.\n"
         "Review the clip and enter the new turn time.",
     "請確認兩次量測值，必要時重測。": "Check the two measurements and repeat if needed.",
-    "3. 套用建議倍率，或手動輸入並套用。\n再到主視窗按「儲存／套用」。":
+    "3. 套用建議倍率，或手動輸入並套用。\n再到主視窗按「儲存/套用」。":
         "3. Apply the suggested multiplier or enter one manually.\nThen click Save/Apply in the main window.",
     "3. 查看所選軸的建議補償倍率。": "3. Check the suggested compensation for the selected axis.",
     "取消量測": "Cancel measurement",
@@ -118,7 +121,7 @@ EN_TEXT = {
     "建議 {axis} 補償倍率 {value:.2f}": "Suggested {axis} compensation: {value:.2f}",
     "建議 {axis} 補償倍率 {value:.2f}，超出 {low:.2f}–{high:.2f} 的設定範圍。":
         "Suggested {axis} compensation {value:.2f} is outside the {low:.2f}–{high:.2f} range.",
-    "{axis} 補償倍率已填入，請按主視窗的儲存／套用。":
+    "{axis} 補償倍率已填入，請按主視窗的儲存/套用。":
         "{axis} compensation entered. Click Save/Apply in the main window.",
     "設定的額外按鍵按下或放開時觸發防晃。\n\n"
     "暫停輸出：在防晃時間內暫停陀螺儀輸出，視角可能短暫停住。\n\n"
@@ -294,11 +297,11 @@ EN_TEXT = {
     "跟槍": "Tracking",
     "點靶": "Targets",
     "限時點靶": "Timed Targets",
-    "限時 · 模擬遊標": "Timed · Simulated",
+    "限時 · 模擬游標": "Timed · Simulated",
     "限時 · Windows 游標": "Timed · Windows",
     "全螢幕 (F11)": "Fullscreen (F11)",
     "離開全螢幕 (Esc)": "Exit Fullscreen (Esc)",
-    "模擬遊標": "Simulated Cursor",
+    "模擬游標": "Simulated Cursor",
     "Windows 游標": "Windows Cursor",
     "開始跟槍": "Start Tracking",
     "開始點靶": "Start Targets",
@@ -389,7 +392,7 @@ EN_TEXT = {
     "關於": "About",
     "版本": "Version",
     "贊助開發（Ko-fi）": "Support Development (Ko-fi)",
-    "許可協議": "License",
+    "授權條款": "License",
     "第三方程式": "Third-Party Software",
     "找不到授權文件。": "The license document could not be found.",
     "\u5efa\u8b70\uff1a\u6aa2\u67e5\u624b\u628a\u96fb\u91cf\u8207\u540c\u983b\u5e72\u64fe\uff1b\u50c5\u5728 RSSI \u4f4e\u65bc -75 dBm \u6642\u624d\u9700\u9760\u8fd1\u6a4b\u63a5\u5668":
@@ -442,8 +445,8 @@ EN_TEXT = {
         "Source: standalone ESP32 diagnostic channel",
     "ESP32 \u8a3a\u65b7\u901a\u9053\uff1a\u672a\u5075\u6e2c\u5230\u53ef\u7528\u88dd\u7f6e":
         "ESP32 diagnostic channel: no usable device detected",
-    "\u63d0\u793a\uff1a\u82e5\u4f7f\u7528\u6a4b\u63a5\u6a21\u5f0f\uff0c\u8acb\u5148\u7531\u4e3b\u7a0b\u5f0f\u9023\u7dda\uff1b\u82e5\u662f\u820a\u97cc\u9ad4\uff0c\u8acb\u5237\u5165 S2P-FW 1.0.0\u3002":
-        "Tip: connect through the desktop application for bridge mode; flash S2P-FW 1.0.0 for older firmware.",
+    "\u63d0\u793a\uff1a\u82e5\u4f7f\u7528\u6a4b\u63a5\u6a21\u5f0f\uff0c\u8acb\u5148\u7531\u4e3b\u7a0b\u5f0f\u9023\u7dda\uff1b\u82e5\u662f\u820a\u97cc\u9ad4\uff0c\u8acb\u5148\u66f4\u65b0\u97cc\u9ad4\u3002":
+        "Tip: connect through the desktop application for bridge mode; update older firmware first.",
     "ESP32 \u8a3a\u65b7\u901a\u9053\u7121\u6cd5\u4f7f\u7528\uff1a{error}":
         "ESP32 diagnostic channel unavailable: {error}",
     "\u7b49\u5f85\u56de\u8986\u903e\u6642": "response timed out",
@@ -460,10 +463,10 @@ EN_TEXT = {
     "\u91cd\u8981\u4e8b\u4ef6\uff1a{event}": "Important event: {event}",
     "需要更新 ESP32-S3 韌體": "ESP32-S3 Firmware Update Required",
     "需要更新韌體才能使用診斷模式": "Firmware update required for Diagnostics",
-    "目前 ESP32 韌體不支援診斷模式。\n\n請回到設定頁按「刷入韌體」，刷入 S2P-FW 1.0.0 後，按 RESET / EN 或重新插拔 ESP32，再重新開啟手把測試。":
+    "目前 ESP32 韌體不支援診斷模式。\n\n請回到設定頁按「刷入韌體」更新韌體，完成後按 RESET / EN 或重新插拔 ESP32，再重新開啟手把測試。":
         "The current ESP32 firmware does not support Diagnostics.\n\n"
-        "Return to Settings and choose Flash Firmware. After flashing "
-        "S2P-FW 1.0.0, press RESET / EN or reconnect the ESP32, then open "
+        "Return to Settings and choose Flash FW to update it. Then press "
+        "RESET / EN or reconnect the ESP32, and open "
         "Gamepad Test again.",
     "診斷模式": "Diagnostics",
     "尚未開始診斷": "Diagnostics not started",
@@ -562,7 +565,7 @@ EN_TEXT = {
     "開始量測": "Start",
     "提前停止": "Stop Early",
     "回報率量測需要先在「測試手把」選擇 Raw HID collection。XInput、WinMM 與 S2P 橋接輸出本身不能直接量測原始 HID 回報率。":
-        "Select a Raw HID collection in Test Device before measuring report rate. XInput, WinMM, and the S2P bridge output cannot directly measure raw HID report timing.",
+        "Select a Raw HID collection in Device before measuring report rate. XInput, WinMM, and the S2P bridge output cannot directly measure raw HID report timing.",
     "目前到達率": "Current Delivery Rate",
     "累計 reports": "Reports Collected",
     "目前回報率": "Current Report Rate",
@@ -577,10 +580,10 @@ EN_TEXT = {
         "stability and effective state update rate.",
     "判讀：量測中，請持續以中等速度，大幅繞圈轉動一支搖桿。\n請避免長時間停在中心或壓住外圈不動。":
         "Reading: keep rotating one stick in wide circles at a moderate "
-        "speed.\nAvoid holding it at the centre or against the outer edge.",
+        "speed.\nAvoid holding it at the center or against the outer edge.",
     "判讀：量測失敗，無法分析回報穩定度與有效狀態更新率。":
         "Reading: measurement failed; delivery stability and effective state "
-        "update rate could not be analysed.",
+        "update rate could not be analyzed.",
     "回報間隔資料不足，無法判讀穩定度。":
         "There is not enough report-interval data to evaluate stability.",
     "主要回報間隔接近預期值，P95／P99 尾端也集中，回報穩定。":
@@ -688,7 +691,7 @@ EN_TEXT = {
     "正在開啟 Raw HID 介面...": "Opening Raw HID interface...",
     "準備量測...": "Preparing measurement...",
     "{seconds:.1f} 秒後開始": "Starts in {seconds:.1f} s",
-    "已取消量測": "Measurement cancelled",
+    "已取消量測": "Measurement canceled",
     "量測中": "Measuring",
     "量測完成": "Measurement complete",
     "已提前停止": "Stopped early",
@@ -921,8 +924,8 @@ EN_TEXT = {
     "其他相容設定仍可正常寫入。是否確認忽略並繼續？":
         "Other compatible settings can still be written. Ignore these items and continue?",
     "部分設定無法寫入 ESP32": "Some settings cannot be written to ESP32",
-    "找不到相容的 ESP32。請確認已連接 OTG 接口，而且沒有其他程式占用連接埠。":
-        "No compatible ESP32 was found. Check the OTG connection and make sure no other program owns the port.",
+    "找不到相容的 ESP32。請確認已接上 OTG 連接埠，而且沒有其他程式占用 COM 連接埠。":
+        "No compatible ESP32 was found. Check the OTG connection and make sure no other program is using the COM port.",
     "找不到相容的 ESP32。": "No compatible ESP32 was found.",
     "目前 ESP32 韌體不支援逐區方向死區，請先更新韌體。":
         "The current ESP32 firmware does not support per-direction deadzones. Update the firmware first.",
@@ -953,16 +956,16 @@ EN_TEXT = {
     "映射層載入失敗": "Mapping Layer Load Failed",
     "映射層資料夾包含無法驗證的 S2P JSON 檔案。":
         "The mapping-layer folder contains an S2P JSON file that could not be validated.",
-    "映射層檔案包含無法使用的設定。介面仍可開啟，但修正檔案前將禁止儲存／套用。":
+    "映射層檔案包含無法使用的設定。介面仍可開啟，但修正檔案前將禁止儲存/套用。":
         "A mapping-layer file contains an unusable setting. The UI will remain available, but Save/Apply is disabled until the file is corrected.",
     "映射層檔案包含無法使用的設定。介面會保留目前內容，修正檔案後將自動重新載入。":
         "A mapping-layer file contains an unusable setting. The current UI state was preserved and the file will reload automatically after it is corrected.",
-    "映射層檔案仍包含無法使用的設定，修正檔案前不能儲存／套用。":
+    "映射層檔案仍包含無法使用的設定，修正檔案前不能儲存/套用。":
         "A mapping-layer file still contains an unusable setting. Save/Apply is disabled until the file is corrected.",
     "仍有 CUSTOM_KEYBOARD 尚未完成輸入錄製，請重新選擇並完成錄製，或改回其他映射。":
         "One or more CUSTOM_KEYBOARD mappings have not been recorded. Select them again and finish recording, or choose another mapping.",
     "發現無法連接到執行端輸出的映射設定，本次儲存已取消。":
-        "A mapping target cannot reach a runtime output. Saving was cancelled.",
+        "A mapping target cannot reach a runtime output. Saving was canceled.",
     "不支援的映射層檔案版本。":
         "This mapping-layer file version is not supported.",
     "映射層檔案缺少必要欄位。":
@@ -1281,7 +1284,7 @@ EN_TEXT = {
         "it.\n\nUse it anyway?",
     "選擇的自訂韌體檔案在確認後已變更或無法讀取，已取消刷寫。":
         "The selected custom firmware changed or became unreadable after "
-        "confirmation. Flashing cancelled.",
+        "confirmation. Flashing canceled.",
     "確認韌體版本": "Confirm Firmware Version",
     "目前韌體：": "Current firmware: ",
     "內建韌體：": "Bundled firmware: ",
@@ -1308,7 +1311,7 @@ EN_TEXT = {
     "匯入設定": "Import Settings",
     "擴充工具": "Extensions",
     "權限": "Permissions",
-    "允許提交輸入": "Allow input",
+    "允許送出手把輸入": "Allow input",
     "允許讀取控制器狀態": "Allow reading controller state",
     "允許實體鍵鼠輸出": "Allow hardware keyboard/mouse output",
     "允許送出鍵盤／滑鼠": "Allow keyboard/mouse input",
@@ -1382,7 +1385,7 @@ EN_TEXT = {
     "要開啟下載頁面嗎？": "Open the download pages?",
     "設定已變更，等待工具重新連線": "settings changed; waiting for the tool to reconnect",
     "擴充工具注意事項：": "Notes on extension tools:",
-    "擴充工具是另外安裝的獨立程式，只能依你允許的權限提交輸入、讀取控制器狀態或送出鍵盤／滑鼠。": (
+    "擴充工具是另外安裝的獨立程式，只能依你允許的權限送出手把輸入、讀取控制器狀態或送出鍵盤／滑鼠。": (
         "Extension tools are separately installed programs that can only submit input, "
         "read controller state, or press keys with the permissions you allow."
     ),
@@ -1559,8 +1562,8 @@ EN_TEXT = {
         "This profile is currently active. Switch to another profile first.",
     "至少必須保留一個方案。": "At least one profile must be kept.",
     "確定要刪除這個方案嗎？": "Delete this profile?",
-    "自定義鍵盤映射": "Custom Key Map",
-    "自定義輸入映射": "Custom Input Map",
+    "自訂鍵盤映射": "Custom Key Map",
+    "自訂輸入映射": "Custom Input Map",
     "選擇「自訂按鍵」後，按下要映射的輸入。\n\n支援鍵盤單鍵、Ctrl／Shift／Alt／Win 複合鍵，以及滑鼠左鍵、右鍵與中鍵。\n例如：F12、Ctrl + S、Win + D。\n\n選擇「自訂手把組合」可讓一個按鍵同時按下 2 到 4 個 XInput 按鍵，例如 X + Y。":
         "Choose Shortcut, then press the input to map.\n\nSupports single keys; Ctrl/Shift/Alt/Win combinations; and left, right, or middle mouse buttons.\nExamples: F12, Ctrl + S, Win + D.\n\nChoose Gamepad Combo to have one button press 2 to 4 XInput buttons together, such as X + Y.",
     "等待按鍵...": "Press a key...",
@@ -1752,7 +1755,7 @@ EN_TEXT = {
         "Limits how strong LF and HF rumble can become, acting as the overall output ceiling.\n\nRange: 0–1023\nBundled profiles currently use 500; increase it gradually if stronger feedback is needed.\nHigher values allow stronger peaks; values near 1023 may increase noise, resonance, and hardware load.",
     "即將刷入相容的 ESP32-S3 韌體。\n\n程式將自動偵測 ESP32-S3 的刷機連接埠。\n\n是否繼續？":
         "Compatible ESP32-S3 firmware will be flashed.\n\nThe flash port will be detected automatically.\n\nContinue?",
-    "請讓 ESP32-S3 進入刷機模式：\n\n1. 連接 ESP32-S3 的 OTG 接口\n2. 按住 BOOT 按鈕\n3. 按一下 RESET / EN 按鈕\n4. 放開 RESET / EN\n5. 再放開 BOOT\n\n按「確定」後程式才開始偵測刷機連接埠（最多 30 秒），\n可以先按「確定」再操作。":
+    "請讓 ESP32-S3 進入刷機模式：\n\n1. 連接 ESP32-S3 的 OTG 連接埠\n2. 按住 BOOT 按鈕\n3. 按一下 RESET / EN 按鈕\n4. 放開 RESET / EN\n5. 再放開 BOOT\n\n按「確定」後程式才開始偵測刷機連接埠（最多 30 秒），\n可以先按「確定」再操作。":
         "Put the ESP32-S3 into flash mode:\n\n1. Connect its OTG port\n2. Hold BOOT\n3. Press RESET / EN\n4. Release RESET / EN\n5. Release BOOT\n\nThe flash port is detected for up to 30 seconds after you click OK,\nso you can click OK first and then do these steps.",
     "30 秒內未偵測到新的 COM Port。\n\n請確認 ESP32-S3 已正確進入刷機模式，然後重新嘗試。":
         "No new COM port was found within 30 seconds.\n\nConfirm that the ESP32-S3 is in flash mode and try again.",
@@ -1768,7 +1771,7 @@ EN_TEXT = {
         "If the bridge device does not appear after a few seconds, press RESET / EN, "
         "or unplug and reconnect the ESP32-S3.",
     "韌體刷寫失敗": "Firmware flashing failed",
-    "韌體刷寫已取消": "Firmware flashing cancelled",
+    "韌體刷寫已取消": "Firmware flashing canceled",
     "是": "Yes",
     "否": "No",
     "esptool 刷寫失敗，結束代碼：":
@@ -2073,8 +2076,8 @@ EN_TEXT = {
 
     "六個控制點的實際頻率範圍：\n\n低：20 ～ 120 Hz\n低中：120 ～ 300 Hz\n中：300 ～ 700 Hz\n中高：700 ～ 2000 Hz\n高：2000 ～ 4000 Hz\n極高：4000 ～ 8000 Hz\n\n拖曳控制點調整增益；雙擊控制點可還原該頻段預設。":
         "Frequency ranges for the six control points:\n\nLow: 20–120 Hz\nLow-mid: 120–300 Hz\nMid: 300–700 Hz\nHigh-mid: 700–2000 Hz\nHigh: 2000–4000 Hz\nUltra-high: 4000–8000 Hz\n\nDrag a point to adjust gain; double-click it to restore that band's default.",
-    "看電影、聽音樂時，讓講話和歌聲不再一直震動，只影響音訊震動。\n\n0.00 = 關閉（原本的手感）\n提高：辨識到人聲時，壓低左右聲道正中央、人聲所在頻段的震動；擺在兩側的樂器與低音照常震動\n爆炸、槍聲、拳腳、刀劍等撞擊聲不會被壓低，疊在對白上時也會照常震動。\n單聲道的聲音沒有左右之分，中央的樂器會跟著人聲一起被壓低。\n建議：看電影 0.80 ～ 1.00；聽音樂覺得歌聲的震動不自然時 0.50 ～ 1.00。":
-        "Stops dialogue and singing from rumbling constantly in films and music. Affects audio rumble only.\n\n0.00 = off (the original feel)\nHigher: when a voice is recognised, rumble from the centre of the stereo image in the bands the voice occupies is cut; instruments panned to the sides and the bass keep their rumble\nExplosions, gunshots, punches, blades and other impacts are not cut, even when they land over dialogue.\nMono sound has no sides, so instruments in the centre are cut along with the voice.\nSuggested: 0.80–1.00 for films; 0.50–1.00 for music when sung vocals rumble unnaturally.",
+    "看電影、聽音樂時，讓講話和歌聲不再一直震動，只影響音訊震動。\n\n0.00 = 關閉（原本的手感）\n提高：辨識到人聲時，壓低左右聲道正中央、人聲所在頻段的震動；擺在兩側的樂器與低音照常震動\n爆炸、槍聲、拳腳、刀劍等撞擊聲不會被壓低，疊在對白上時也會照常震動。\n單聲道的聲音沒有左右之分，中央的樂器會跟著人聲一起被壓低。\n建議：看電影 0.80 ～ 1.00；聽音樂覺得歌聲的震動不自然時從 0.50 開始，不夠再提高。":
+        "Stops dialogue and singing from rumbling constantly in films and music. Affects audio rumble only.\n\n0.00 = off (the original feel)\nHigher: when a voice is recognized, rumble from the center of the stereo image in the bands the voice occupies is cut; instruments panned to the sides and the bass keep their rumble\nExplosions, gunshots, punches, blades and other impacts are not cut, even when they land over dialogue.\nMono sound has no sides, so instruments in the center are cut along with the voice.\nSuggested: 0.80–1.00 for films; for music, start at 0.50 when sung vocals rumble unnaturally and raise it only if needed.",
     "中高頻出現急促的起音時，加一下短促的 HF 震動，即使它比低音小聲很多。只影響音訊震動。\n\n0.00 = 關閉（原本的手感）\n提高：刷弦、撥弦、鼓點這類 20 ms 內就響起的聲音，每一下會讓 HF 跳一下；數值就是每一下的強度，也會跟著音量和「強度」變化\n長音漸強、顫音、旋律換音不會觸發；管樂每句的第一個音可能會跳一下。低音的 LF 震動不受影響。\n想讓長音也有輕輕麻麻的感覺，請提高六頻段的 H-Mid、High。\n建議：聽音樂 0.40 左右（0.25 ～ 0.75）。":
         "Adds a short HF pulse on each sharp attack in the mid and high bands, even when it is much quieter than the bass. Affects audio rumble only.\n\n0.00 = off (the original feel)\nHigher: sounds that start within 20 ms, such as strums, plucks and drums, each make HF pulse once; the value is the strength of each pulse, and it also follows the volume and Strength\nSwelling held notes, vibrato and note changes in a melody do not trigger it; the first note of a wind phrase may. LF rumble from the bass is unchanged.\nFor a light buzz on held notes too, raise the H-Mid and High bands.\nSuggested: about 0.40 for music (0.25–0.75).",
     "六頻段與 LF／HF 重心完整說明\n\n圖表標籤與頻率對照：\nLow：20 ～ 120 Hz（低沉衝擊與重低音）\nL-Mid：120 ～ 300 Hz（低頻厚度）\nMid：300 ～ 700 Hz（中低頻細節）\nH-Mid：700 ～ 2000 Hz（中高頻細節）\nHigh：2000 ～ 4000 Hz（高頻摩擦與人聲邊緣）\nUltra：4000 ～ 8000 Hz（尖銳提示音與極高頻細節）\n\n拖曳控制點調整增益；雙擊控制點還原該頻段預設。\n滑鼠移到頻段上滾動滾輪也能調整：每格 0.05，按住 Shift 為 0.01。\n1.00 代表原始增益。\n\nLF／HF 重心只改變中間頻段的輸出分配，不改變六段增益：\n-1.00 偏向 LF；0.00 平衡；+1.00 偏向 HF。\n建議先在 -0.15 ～ +0.15 內調整。\n\n本區只影響音訊與混合模式，不影響純遊戲震動。":
@@ -2104,6 +2107,67 @@ EN_TEXT = {
     "無法啟動連接程式：\n": "Could not start connector:\n",
     "無法啟動韌體刷入程序：\n": "Could not start firmware flasher:\n",
     "無法安全寫入 config.ini。\n\n錯誤資訊：": "Could not safely write config.ini.\n\nDetails: ",
+    # Errors raised by the profile, import, mapping and ESP32 modules.
+    "方案名稱不可空白。": "The profile name cannot be blank.",
+    "方案名稱不可超過 64 個字元。": "The profile name cannot exceed 64 characters.",
+    "方案名稱不可使用句點結尾。": "The profile name cannot end with a period.",
+    "方案名稱不可包含 < > : \" / \\ | ? *。":
+        "The profile name cannot contain < > : \" / \\ | ? *.",
+    "System Default 是唯讀方案，不能覆寫。":
+        "System Default is read-only and cannot be overwritten.",
+    "System Default 是唯讀方案，不能重新命名。":
+        "System Default is read-only and cannot be renamed.",
+    "System Default 是唯讀方案，不能還原。":
+        "System Default is read-only and cannot be restored to an earlier version.",
+    "System Default 是保留名稱。": "System Default is a reserved name.",
+    "找不到有效的 S2P-XInput-Lite 設定資料。請選擇 S2P-XInput-Lite 的程式根目錄。":
+        "No valid S2P-XInput-Lite settings were found. Select the S2P-XInput-Lite program folder.",
+    "舊版映射層資料無法驗證。": "The older mapping-layer data could not be validated.",
+    "映射層資料無法驗證。": "The mapping-layer data could not be validated.",
+    "不支援的搖桿側別": "Unsupported stick side",
+    "不是鍵盤映射": "Not a keyboard mapping",
+    "不是手把組合": "Not a gamepad combo",
+    "未命名映射層": "Unnamed layer",
+    "陀螺儀映射": "Gyro mapping",
+    "陀螺儀滑鼠": "Gyro mouse",
+    "陀螺儀啟用按鍵": "Gyro activation buttons",
+    "按鍵 Windows 輸出": "Windows output on a button",
+    "搖桿 Windows 輸出": "Windows output on a stick",
+    "映射層數量": "Number of mapping layers",
+    "映射層啟用按鍵": "Layer activation buttons",
+    "映射層 Windows 輸出": "Windows output in a mapping layer",
+    "映射層方向輸出": "Stick-direction output in a mapping layer",
+    "Standalone schema 1 尚未執行陀螺儀映射。":
+        "Standalone schema 1 does not run gyro mapping.",
+    "ESP32 不支援 Windows 滑鼠輸出；請改為左或右搖桿。":
+        "The ESP32 cannot send Windows mouse output. Use the left or right stick instead.",
+    "ESP32 回應逾時。": "The ESP32 did not respond in time.",
+    "ESP32 提交後的設定長度或 CRC 不一致。":
+        "The settings length or CRC on the ESP32 does not match what was written.",
+    "ESP32 設定分段位置不一致。":
+        "The ESP32 reported a different position while receiving the settings.",
+    "ESP32 不支援目前的設定格式版本。":
+        "The ESP32 does not support this settings format version.",
+    "目前 ESP32 韌體不支援獨立模式設定寫入。":
+        "The current ESP32 firmware cannot store standalone settings.",
+    "目前 ESP32 韌體只能儲存設定，不能完整套用；請先更新獨立模式韌體。":
+        "The current ESP32 firmware can store settings but not fully apply them. Update the firmware first.",
+    "目前 ESP32 韌體不支援手把組合鍵，請先更新韌體。":
+        "The current ESP32 firmware does not support gamepad combos. Update the firmware first.",
+    "目前 ESP32 韌體不支援手機 USB HID 模式，請先更新韌體。":
+        "The current ESP32 firmware does not support Mobile USB HID mode. Update the firmware first.",
+    "目前 ESP32 韌體不支援獨立 USB 手把模式。":
+        "The current ESP32 firmware does not support standalone USB gamepad mode.",
+    # Effective mappings shown by Gamepad Test.
+    "滑鼠左鍵": "Mouse Left",
+    "滑鼠右鍵": "Mouse Right",
+    "滑鼠中鍵": "Mouse Middle",
+    "滑鼠滾輪 ↑": "Wheel ↑",
+    "滑鼠滾輪 ↓": "Wheel ↓",
+    "滑鼠移動": "Mouse Move",
+    "滑鼠滾輪（線性）": "Wheel (Linear)",
+    "XInput LT（線性）": "XInput LT (Linear)",
+    "XInput RT（線性）": "XInput RT (Linear)",
 }
 
 
@@ -2287,6 +2351,8 @@ PHRASES = (
     ("加速度重力 RMS：", "Accelerometer gravity RMS: "),
     ("磁力橢球殘差：", "Magnetic ellipsoid residual: "),
     ("磁力三維覆蓋：", "Magnetic 3D coverage: "),
+    ("磁力方向：", "Magnetic octants: "),
+    ("磁場參考強度：", "Magnetic reference strength: "),
     ("陀螺儀、多姿態加速度計與磁力計完整橢球校正已依目前這支手把分開儲存，並已立即重設姿態融合；不需要重新連線。", "Gyro, multi-pose accelerometer, and full magnetic ellipsoid calibration were saved for this controller. Sensor fusion was reset immediately; reconnecting is not required."),
     ("陀螺儀與磁力計完整橢球校正已儲存；加速度計沿用原有資料，並已立即重設姿態融合；不需要重新連線。", "Gyro and full magnetic ellipsoid calibration were saved. Existing accelerometer data was retained. Sensor fusion was reset immediately; reconnecting is not required."),
 )
@@ -2301,12 +2367,135 @@ CONTEXT_TEXT = {
 }
 
 
+# Messages built around a value, such as a file name or a button.  "{x}" keeps
+# the value as it is, "{x:tr}" translates it, and "{x:id}" matches only an
+# upper-case code.  The first match wins, so a longer form precedes the shorter
+# form it contains.
+TEMPLATES = (
+    ("無法啟動校正程序：\n{error}", "Could not start calibration:\n{error}"),
+    ("無法啟動連接程式：\n{error}", "Could not start the connector:\n{error}"),
+    (
+        "無法安全寫入 config.ini。\n\n錯誤資訊：{error}",
+        "Could not safely write config.ini.\n\nDetails: {error}",
+    ),
+    ("設定檔缺少方案區段：{names}", "The settings file is missing profile sections: {names}"),
+    ("預設設定缺少方案區段：{name}", "The default settings are missing the profile section: {name}"),
+    ("System Default.ini 缺少方案區段：{name}", "System Default.ini is missing the profile section: {name}"),
+    ("System Default.ini 缺少設定區段：{name}", "System Default.ini is missing the settings section: {name}"),
+    ("方案檔缺少區段：{names}", "The profile file is missing sections: {names}"),
+    ("無法讀取設定檔：{name}", "Could not read the settings file: {name}"),
+    ("匯入設定無效：{detail}", "Invalid setting in the import: {detail}"),
+    ("手把校正資料不完整：{name}", "Incomplete controller calibration data: {name}"),
+    ("加速度計校正資料不完整：{name}", "Incomplete accelerometer calibration data: {name}"),
+    ("方案名稱無效：{name}", "Invalid profile name: {name}"),
+    ("方案檔無法匯入：{name}", "Could not import the profile file: {name}"),
+    (
+        "映射層「{layer}」按鍵 {button:id} 無效：{error:tr}",
+        "Mapping layer \"{layer}\", button {button}: {error}",
+    ),
+    (
+        "映射層「{layer}」左搖桿設定無效：{error:tr}",
+        "Mapping layer \"{layer}\", left stick settings: {error}",
+    ),
+    (
+        "映射層「{layer}」右搖桿設定無效：{error:tr}",
+        "Mapping layer \"{layer}\", right stick settings: {error}",
+    ),
+    (
+        "映射層「{layer}」左搖桿 {direction:id} 無效：{error:tr}",
+        "Mapping layer \"{layer}\", left stick {direction}: {error}",
+    ),
+    (
+        "映射層「{layer}」右搖桿 {direction:id} 無效：{error:tr}",
+        "Mapping layer \"{layer}\", right stick {direction}: {error}",
+    ),
+    (
+        "映射層「{layer}」{side:id} 搖桿欄位無效：{error:tr}",
+        "Mapping layer \"{layer}\", {side} stick field: {error}",
+    ),
+    (
+        "映射層「{layer}」{side:id} 逐區方向死區格式無效。",
+        "Mapping layer \"{layer}\": the {side} stick's per-direction deadzones are invalid.",
+    ),
+    ("手把組合須包含 {low} 到 {high} 個按鍵", "A gamepad combo needs {low} to {high} buttons"),
+    (
+        "{mode:id} 模式需要 Windows 音訊擷取，獨立模式將使用 GAME。",
+        "{mode} mode needs Windows audio capture; standalone mode will use GAME.",
+    ),
+    (
+        "{mode:id} 需要 Windows 音訊來源；獨立模式將使用 GAME。",
+        "{mode} needs a Windows audio source; standalone mode will use GAME.",
+    ),
+    ("Standalone schema 1 尚未支援：{names}", "Standalone schema 1 does not support: {names}"),
+    (
+        "ESP32 獨立模式目前最多支援 8 個啟用層；目前為 {count} 個。",
+        "ESP32 standalone mode supports up to 8 enabled layers; {count} are enabled.",
+    ),
+    (
+        "{chord:id} 是 ESP32 的 USB 模式救援組合鍵。",
+        "{chord} is the ESP32's USB-mode recovery chord.",
+    ),
+    (
+        "{layer}：{chord:id} 是 ESP32 的 USB 模式救援組合鍵。",
+        "{layer}: {chord} is the ESP32's USB-mode recovery chord.",
+    ),
+    ("{layer}：ESP32 不支援 {names}。", "{layer}: the ESP32 does not support {names}."),
+    ("{side:id} 使用 {mode:tr}。", "{side} uses {mode}."),
+    ("{layer}: {side:id} 使用 {mode:tr}。", "{layer}: {side} uses {mode}."),
+    (
+        "ESP32 設定資料為 {size} bytes，超過上限 {limit} bytes。",
+        "The ESP32 settings are {size} bytes, over the {limit}-byte limit.",
+    ),
+    ("ESP32 拒絕設定：{error}", "The ESP32 rejected the settings: {error}"),
+    (
+        "ESP32 提交後無法重新確認設定：{error:tr}",
+        "The settings on the ESP32 could not be confirmed after writing: {error}",
+    ),
+    ("鍵盤 {key}", "Key {key}"),
+    ("滑鼠 {button:id}", "Mouse {button}"),
+)
+
+_PLACEHOLDER = re.compile(r"\{(\w+)(?::(\w+))?\}")
+
+
+def _compile_template(source, target):
+    pattern, position, translated = "", 0, set()
+    for match in _PLACEHOLDER.finditer(source):
+        name, kind = match.groups()
+        if kind == "tr":
+            translated.add(name)
+        body = r"[A-Z0-9_+]+" if kind == "id" else ".+"
+        pattern += re.escape(source[position:match.start()]) + f"(?P<{name}>{body})"
+        position = match.end()
+    pattern += re.escape(source[position:])
+    return re.compile(pattern, re.DOTALL), target, frozenset(translated)
+
+
+_COMPILED_TEMPLATES = tuple(_compile_template(*item) for item in TEMPLATES)
+
+
+@lru_cache(maxsize=512)
+def _translate_template(text):
+    """English for a message in TEMPLATES, or None when no template fits."""
+    for pattern, target, translated in _COMPILED_TEMPLATES:
+        match = pattern.fullmatch(text)
+        if match is not None:
+            return target.format(**{
+                name: translate_text(value, "en") if name in translated else value
+                for name, value in match.groupdict().items()
+            })
+    return None
+
+
 def translate_text(text, language):
     if isinstance(text, str) and text in CONTEXT_TEXT:
         return CONTEXT_TEXT[text] if language == "en" else text.split("|", 1)[0]
     if language != "en" or not isinstance(text, str):
         return text
     translated = EN_TEXT.get(text)
+    if translated is not None:
+        return translated
+    translated = _translate_template(text)
     if translated is not None:
         return translated
     translated = text

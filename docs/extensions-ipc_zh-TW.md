@@ -81,7 +81,7 @@ declined = hardware_output
   同一位使用者連線。
 - 辨識：客戶端行程的映像檔路徑必須等於清單中某個啟用工具的 EXE，或 hello 帶有 S2P 啟動該工具時發出的
   權杖（`.py` 開發用腳本走這條路徑）。其他程式會收到 `unauthorized`。
-- 權限分開授予：`input`（提交輸入）預設允許，`read`、`hardware_output`、`desktop_input` 預設關閉。
+- 權限分開授予：`input`（送出手把輸入）預設允許，`read`、`hardware_output`、`desktop_input` 預設關閉。
   工具取得的是 hello 宣告與使用者允許的交集。已連線的工具宣告了使用者既未允許也未拒絕的權限時，
   S2P 主視窗會詢問一次（每項預設勾選），工具依回答自動重新連線。只宣告真正需要的權限，避免使用者被要求更多。
   工具只會得到「hello 宣告」與「使用者允許」兩者的交集。
@@ -142,7 +142,7 @@ JSON。單則訊息上限 4096 bytes。
 錯誤代碼：`unauthorized`、`unsupported_protocol`、`handshake_timeout`、`permission_denied`、
 `conflict`、`already_connected`、`user_disconnected`、`bad_message`、`message_too_large`。
 
-### 2. 提交輸入（需要 `input`；完整狀態，非增量）
+### 2. 送出手把輸入（需要 `input`；完整狀態，非增量）
 
 ```json
 {"type": "state", "buttons": ["A", "LB"], "lt": 0, "rt": 255, "lx": 0, "ly": 32767}

@@ -548,7 +548,7 @@ def build_audio_haptics_section(gui, mapping_notebook):
         "爆炸、槍聲、拳腳、刀劍等撞擊聲不會被壓低，"
         "疊在對白上時也會照常震動。\n"
         "單聲道的聲音沒有左右之分，中央的樂器會跟著人聲一起被壓低。\n"
-        "建議：看電影 0.80 ～ 1.00；聽音樂覺得歌聲的震動不自然時 0.50 ～ 1.00。",
+        "建議：看電影 0.80 ～ 1.00；聽音樂覺得歌聲的震動不自然時從 0.50 開始，不夠再提高。",
         label_chars=ROUTING_LABEL_CHARS,
     )
     gui.audio_haptics_response_widgets.extend(voice_widgets)

@@ -107,6 +107,120 @@ class GUITranslationContractTests(unittest.TestCase):
                         )
         self.assertEqual(untranslated, [])
 
+    def test_module_error_messages_translate_fully_to_english(self):
+        """Errors raised outside the GUI reach its message boxes as plain text."""
+        import re
+
+        from localization import translate_text
+
+        cjk = re.compile(r"[\u4e00-\u9fff]")
+        modules = (
+            "config_utils", "settings_import", "standalone_profile",
+            "mapping_layers", "mapping_targets", "profile_history",
+        )
+
+        def literal(node):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                return node.value
+            if isinstance(node, ast.JoinedStr):
+                return "".join(
+                    part.value if isinstance(part, ast.Constant)
+                    else "左搖桿" if ast.unparse(part.value) == "side_label"
+                    else "LEFT"
+                    for part in node.values
+                )
+            if isinstance(node, ast.BinOp):
+                left = literal(node.left)
+                return None if left is None else left + (literal(node.right) or "LEFT")
+            return None
+
+        checked = 0
+        untranslated = []
+        for module in modules:
+            tree = ast.parse((ROOT / "src" / f"{module}.py").read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+                    texts = node.exc.args
+                elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_issue":
+                    texts = node.args[2:]
+                elif isinstance(node, ast.Return) and module == "mapping_targets":
+                    texts = [node.value]
+                else:
+                    continue
+                for text in filter(None, map(literal, texts)):
+                    if not cjk.search(text):
+                        continue
+                    checked += 1
+                    english = translate_text(text, "en")
+                    if cjk.search(english) or re.search(r"[，。：；「」]", english):
+                        untranslated.append(f"{module}:{node.lineno} {text!r} -> {english!r}")
+        self.assertGreater(checked, 60)
+        self.assertEqual(untranslated, [])
+
+    def test_templates_keep_names_and_translate_the_nested_reason(self):
+        from localization import EN_TEXT, TEMPLATES, translate_text
+
+        expected = {
+            "映射層「關閉」按鍵 ZL 無效：不支援的鍵盤按鍵：FOO":
+                'Mapping layer "關閉", button ZL: Unsupported keyboard key: FOO',
+            "映射層「A」左搖桿 UP_LEFT 無效：手把組合須包含 2 到 4 個按鍵":
+                'Mapping layer "A", left stick UP_LEFT: A gamepad combo needs 2 to 4 buttons',
+            "瞄準：HOME+A 是 ESP32 的 USB 模式救援組合鍵。":
+                "瞄準: HOME+A is the ESP32's USB-mode recovery chord.",
+            "LEFT 使用 映射為滑鼠。": "LEFT uses Mouse.",
+            "ESP32 提交後無法重新確認設定：ESP32 回應逾時。":
+                "The settings on the ESP32 could not be confirmed after writing: "
+                "The ESP32 did not respond in time.",
+            "無法啟動連接程式：\n[WinError 2] {x}":
+                "Could not start the connector:\n[WinError 2] {x}",
+            "鍵盤 CTRL+S": "Key CTRL+S",
+        }
+        for source, english in expected.items():
+            with self.subTest(source=source):
+                self.assertEqual(translate_text(source, "en"), english)
+                self.assertEqual(translate_text(source, "zh"), source)
+        self.assertEqual(len(TEMPLATES), len({source for source, _ in TEMPLATES}))
+        self.assertNotIn("許可協議", EN_TEXT)
+
+    def test_gamepad_test_shows_english_mapping_targets(self):
+        import re
+
+        from localization import translate_text
+        from mapping_runtime import MAP_KEYBOARD, MAP_MOUSE
+        from xinput_controller import XInputController
+
+        labels = [
+            *(XInputController._test_mapping_target(MAP_MOUSE, name)
+              for name in ("LEFT", "RIGHT", "MIDDLE", "X1")),
+            XInputController._test_mapping_target(MAP_KEYBOARD, "W"),
+            *(XInputController._test_direction_target(f"MOUSE:{name}")
+              for name in ("LEFT", "RIGHT", "MIDDLE", "WHEEL_UP", "WHEEL_DOWN")),
+            XInputController._test_direction_target("KEYBOARD:CTRL+S"),
+        ]
+        for label in labels:
+            with self.subTest(label=label):
+                self.assertNotRegex(translate_text(label, "en"), re.compile("[\u4e00-\u9fff]"))
+
+    def test_esp32_compatibility_lines_use_the_selected_language(self):
+        from config_gui import ConfigGUI
+        from standalone_profile import CompatibilityIssue
+
+        gui = object.__new__(ConfigGUI)
+        issue = CompatibilityIssue(
+            "blocking", "陀螺儀滑鼠", "ESP32 不支援 Windows 滑鼠輸出；請改為左或右搖桿。"
+        )
+        gui.language = "en"
+        self.assertEqual(
+            gui._esp32_issue_text(issue),
+            "• Gyro mouse: The ESP32 cannot send Windows mouse output. "
+            "Use the left or right stick instead.",
+        )
+        gui.language = "zh"
+        self.assertEqual(
+            gui._esp32_issue_text(issue),
+            "• 陀螺儀滑鼠：ESP32 不支援 Windows 滑鼠輸出；請改為左或右搖桿。",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -261,10 +261,10 @@ explosions carry more weight. Gyro sensitivity is `1.25`, with a little
 **Action**: both stick curves are raised for quicker response, with more Stab.
 to keep fast inputs steady. Rumble is stronger overall, the LF curve makes small
 rumble easier to feel, **Tail** leaves a short after-shake on hits, and **Motor
-Emulation** at `0.75` imitates a classic motor that spins faster as it gets
-heavier. The **GR / GL** back buttons click the right and left sticks, so you
-can sprint or lock on without pressing a stick. Gyro is also enabled while ZL
-is held.
+Emulation** at `0.75` imitates a classic motor, which spins faster as the
+rumble gets stronger. The **GR / GL** back buttons click the right and left
+sticks, so you can sprint or lock on without pressing a stick. Gyro is also
+enabled while ZL is held.
 
 **Racing**:
 - **Steering**: gyro uses **Wheel (Tilt)** on the left stick, so tilting the
@@ -293,14 +293,14 @@ strum, pluck or hi-hat that the lowered upper bands would miss; see
 
 **Audio**: audio rumble only, with a higher **Lvl**, all six bands raised, and
 **Detail** plus more **Freq**, so different sounds produce differently textured
-rumble. A lower **Gate** lets quiet details through and lets the rumble grow
-with the music when the bass comes in, instead of jumping straight to full;
-raise **Gate** first if it feels busy. **HF Rhythm** at `0.40` lets strums and plucks under the bass come
-through lightly on HF. **Voice Cut** at `0.50` keeps sung vocals from
-rumbling constantly; `1.00` removes only a little more of the voice but also
-more of the snare and bass mixed to the centre. For games without native
-rumble, turn it off: it delays rumble by about 15 ms and also cuts centred game
-sounds while a character speaks; see [Voice Cut](#voice-cut).
+rumble. A lower **Gate** lets quiet details through and lets the rumble follow
+the music more closely when the bass comes in; raise **Gate** first if it feels
+busy. **HF Rhythm** at `0.40` lets strums and plucks under the bass come through
+lightly on HF. **Voice Cut** at `0.50` keeps sung vocals from rumbling
+constantly; `1.00` removes only a little more of the voice but also more of the
+snare and bass mixed to the center. For games without native rumble, turn it
+off: it delays rumble by about 15 ms and also cuts centered game sounds while a
+character speaks; see [Voice Cut](#voice-cut).
 **Low Cut Hz** at `60` lets sub-bass most speakers cannot play rumble less,
 while bass notes and kick drums keep their weight; see [Low Cut Hz](#low-cut).
 
@@ -1026,24 +1026,24 @@ are not changed.
 ##### Voice Cut
 
 Keeps dialogue and singing from rumbling constantly. While a voice is
-recognised, it lowers rumble only from the centre of the stereo image, in the
+recognized, it lowers rumble only from the center of the stereo image, in the
 bands the voice occupies (about 80–8000 Hz).
 
 - **What stays**: dialogue and lead vocals are almost always mixed to the
-  centre, while guitars, keys and most effects are panned to the sides, so the
+  center, while guitars, keys and most effects are panned to the sides, so the
   instruments at the sides keep their rumble; the kick and bass line below
   80 Hz are not touched. Explosions, gunshots, punches, blades and other
   impacts are not cut either, even when they land over dialogue.
 - **Suggested values**: `0.00` is off. Use `0.80–1.00` for films. For music
   start at `0.50` and raise it only if sung vocals still rumble: higher values
-  also cut more of the snare and bass mixed to the centre. The **Movie**
+  also cut more of the snare and bass mixed to the center. The **Movie**
   profile uses `1.00` and the **Audio** profile `0.50`; the others leave it
   off.
-- **Mono sound** has no sides, so instruments in the centre (such as a snare's
+- **Mono sound** has no sides, so instruments in the center (such as a snare's
   mids) are cut along with the voice, and 80–120 Hz is cut too so a deep voice
   does not hum in LF.
 - **Delay**: while it is on, rumble is delayed by about 15 ms so each sentence
-  is recognised from its first syllable; it is not noticeable with video or
+  is recognized from its first syllable; it is not noticeable with video or
   music, but hits in games land slightly late, so the game profiles leave it
   off.
 

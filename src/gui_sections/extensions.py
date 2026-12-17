@@ -82,7 +82,7 @@ UPDATE_TEXT = {
 }
 STICK_TEXT = {"left": "左搖桿", "right": "右搖桿"}
 PERMISSION_TEXT = {
-    "input": "允許提交輸入",
+    "input": "允許送出手把輸入",
     "read": "允許讀取控制器狀態",
     "hardware_output": "允許實體鍵鼠輸出",
     "desktop_input": "允許送出鍵盤／滑鼠",
@@ -447,7 +447,7 @@ BUILTIN_TOOLS = ((BUILTIN_GAMEPAD_TESTER, "手把測試", "open_gamepad_test_win
 
 NOTES_TITLE = "擴充工具注意事項："
 NOTES = (
-    "擴充工具是另外安裝的獨立程式，只能依你允許的權限提交輸入、讀取控制器狀態或送出鍵盤／滑鼠。",
+    "擴充工具是另外安裝的獨立程式，只能依你允許的權限送出手把輸入、讀取控制器狀態或送出鍵盤／滑鼠。",
     "請只安裝信任來源的工具。擴充工具由其開發者提供，使用後的操作與結果由使用者自行負責。",
     "部分遊戲或線上服務可能禁止外部輸入或自動化操作，使用前請先確認相關規範。",
     "S2P 仍是唯一的虛擬手把輸出；同一支搖桿只能由一個工具控制，實體搖桿優先。",
@@ -608,7 +608,7 @@ def open_extensions_window(gui):
     allow_desktop_var = tk.BooleanVar(value=False)
     option_boxes = []
     for source, variable, key in (
-        ("允許提交輸入", allow_input_var, "allow_input"),
+        ("允許送出手把輸入", allow_input_var, "allow_input"),
         ("允許讀取控制器狀態", allow_read_var, "allow_read"),
         ("允許實體鍵鼠輸出", allow_hardware_var, "allow_hardware"),
         ("允許送出鍵盤／滑鼠", allow_desktop_var, "allow_desktop"),
