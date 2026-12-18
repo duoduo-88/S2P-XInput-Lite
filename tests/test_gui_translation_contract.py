@@ -202,16 +202,40 @@ class GUITranslationContractTests(unittest.TestCase):
             "關閉: A → KEYBOARD:W",
             "關閉: LEFT UP → MOUSE:LEFT",
             "Standalone schema 1 尚未支援：關閉",
+            "方案名稱無效：關閉震動.ini",
+            "方案檔無法匯入：關閉.ini",
+            "無法讀取設定檔：關閉.ini",
         ):
             with self.subTest(source=source):
                 english = translate_text(source, "en")
-                self.assertIn('"關閉"', english)
+                self.assertIn('"關閉', english)
                 self.assertEqual(
                     translate_text("Error\n\n" + english, "en"),
                     "Error\n\n" + english,
                 )
         # Outside quotes the phrases still apply.
         self.assertEqual(translate_text("<空白>", "en"), "<blank>")
+
+    def test_audio_source_errors_print_in_the_selected_language(self):
+        # audio_haptics prints these after a prefix chosen by language.
+        import audio_sources
+        from localization import translate_text
+
+        for message, english in (
+            (audio_sources.SURVEY_TIMEOUT_MESSAGE,
+             "listing the sound sources timed out"),
+            ("Windows 沒有傳回程式清單", "Windows returned no process list"),
+        ):
+            with self.subTest(message=message):
+                line = (
+                    "Could not update the sound sources; keeping the current "
+                    f"capture for now: {message}"
+                )
+                self.assertEqual(
+                    translate_text(line, "en"),
+                    line.replace(message, english),
+                )
+                self.assertEqual(translate_text(line, "zh"), line)
 
     def test_gamepad_test_shows_english_mapping_targets(self):
         import re

@@ -399,9 +399,11 @@ class MixerTests(unittest.TestCase):
             process_tree=tree,
             background_open=True,
         )
-        # The first look is made at once, so capture can start.
+        # The first look is made before refresh returns, so capture can
+        # start, but on a helper thread so a hang cannot hold the caller.
         mixer.refresh()
-        self.assertEqual(listed_on, [threading.current_thread()])
+        self.assertEqual(len(listed_on), 1)
+        self.assertIsNot(listed_on[0], threading.current_thread())
         deadline = time.monotonic() + 5
         while not mixer.sources and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -527,7 +529,9 @@ class MixerTests(unittest.TestCase):
         mixer.refresh()
         now[0] += 1
         for _ in range(2):
-            with self.assertRaisesRegex(OSError, "did not finish"):
+            with self.assertRaisesRegex(
+                OSError, audio_sources.SURVEY_TIMEOUT_MESSAGE
+            ):
                 mixer.refresh()
         # No second look is started beside the one that hangs.
         self.assertEqual(len(calls), 2)
@@ -536,6 +540,61 @@ class MixerTests(unittest.TestCase):
         while mixer._surveyed is None and time.monotonic() < deadline:
             time.sleep(0.01)
         mixer.refresh()
+
+    def test_a_first_look_that_does_not_finish_fails_the_open(self):
+        # Capture starts over after a look hangs; the first look of the new
+        # mixer must not then keep the capture thread waiting for ever.
+        stuck = threading.Event()
+        self.addCleanup(stuck.set)
+
+        def lister():
+            stuck.wait(5)
+            return [AudioSession(7, "x.exe", True)]
+
+        mixer = ProcessLoopbackMixer(
+            (),
+            session_lister=lister,
+            capture_factory=FakeCapture,
+            process_tree=lambda _pids, _names: ({}, set()),
+            background_open=True,
+        )
+        self.addCleanup(mixer.close)
+        started = time.monotonic()
+        with mock.patch.object(audio_sources, "SURVEY_TIMEOUT_SECONDS", 0.05):
+            with self.assertRaisesRegex(
+                OSError, audio_sources.SURVEY_TIMEOUT_MESSAGE
+            ):
+                mixer.refresh()
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertFalse(mixer._surveyed_once)
+
+    def test_a_first_look_with_background_opening_applies_its_result(self):
+        mixer = ProcessLoopbackMixer(
+            (),
+            session_lister=lambda: [AudioSession(7, "x.exe", True)],
+            capture_factory=FakeCapture,
+            process_tree=lambda _pids, _names: ({}, set()),
+            background_open=True,
+        )
+        self.addCleanup(mixer.close)
+        mixer.refresh()
+        self.assertTrue(mixer._surveyed_once)
+        self.assertEqual(mixer._targets, {7: "x.exe"})
+
+    def test_a_first_look_error_is_raised(self):
+        def lister():
+            raise OSError("no default device")
+
+        mixer = ProcessLoopbackMixer(
+            (),
+            session_lister=lister,
+            capture_factory=FakeCapture,
+            process_tree=lambda _pids, _names: ({}, set()),
+            background_open=True,
+        )
+        self.addCleanup(mixer.close)
+        with self.assertRaisesRegex(OSError, "no default device"):
+            mixer.refresh()
 
 
 class HandoverTests(unittest.TestCase):
@@ -762,8 +821,13 @@ class BackgroundOpenTests(unittest.TestCase):
                 return self
 
             def __exit__(self, *_exc):
-                events.append("left COM")
-                left.set()
+                # Only the thread that opens the capture; the one that
+                # looks at the sessions leaves COM too.
+                if threading.current_thread().name.startswith(
+                    "AudioSourceOpen"
+                ):
+                    events.append("left COM")
+                    left.set()
                 return False
 
         release = threading.Event()

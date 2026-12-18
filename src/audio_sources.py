@@ -49,6 +49,9 @@ REFUSED_RETRY_SECONDS = 15.0
 ACTIVATION_TIMEOUT_SECONDS = 2.0
 # A look at the sessions taking this long counts as failing.
 SURVEY_TIMEOUT_SECONDS = 5.0
+# Shown in the console after a translated prefix; localization's PHRASES
+# hold the English for this and the other messages raised here.
+SURVEY_TIMEOUT_MESSAGE = "列出聲音來源逾時"
 
 _SEPARATORS = re.compile(r"[,;|\r\n]+")
 _NAME_CHARS = re.compile(r"^[^\\/:*?\"<>]+$")
@@ -443,7 +446,7 @@ def _process_tree(pids, names=()):
     finally:
         kernel32.CloseHandle(snapshot)
     if not all_parents:
-        raise OSError("the process list is empty")
+        raise OSError("Windows 沒有傳回程式清單")
     created = {}
 
     def started(pid):
@@ -920,6 +923,8 @@ class ProcessLoopbackMixer:
         self._surveyed_once = False
         self._surveying = False
         self._survey_started = None
+        # Set when the running look has handed over its result.
+        self._survey_done = None
         self._surveyed = None
         # The last look's error, raised by each refresh until one succeeds.
         self._survey_error = None
@@ -1032,8 +1037,10 @@ class ProcessLoopbackMixer:
     def refresh(self):
         """Capture each current session whose application is not excluded.
 
-        The first refresh looks at the sessions at once.  With background
-        opening, later ones start that look on a helper thread and apply the
+        The first refresh waits for its look at the sessions.  With background
+        opening that look runs on a helper thread too, and a look that does
+        not finish within ``SURVEY_TIMEOUT_SECONDS`` raises instead of
+        holding up the caller.  Later refreshes start the look and apply the
         result as soon as it is in (see :meth:`get_read_available`); an error
         it ran into is raised here, at the next refresh.
 
@@ -1043,8 +1050,12 @@ class ProcessLoopbackMixer:
         starting another beside it.
         """
         self._collect_opened()
-        if not (self._background_open and self._surveyed_once):
+        if not self._background_open:
             self._apply_survey(self._survey(set(self._captures), self.excluded))
+            self._surveyed_once = True
+            return
+        if not self._surveyed_once:
+            self._apply_survey(self._first_survey())
             self._surveyed_once = True
             return
         result = self._take_survey()
@@ -1053,7 +1064,7 @@ class ProcessLoopbackMixer:
             and self._surveying
             and self._clock() - self._survey_started >= SURVEY_TIMEOUT_SECONDS
         ):
-            result = OSError("listing the sound sources did not finish")
+            result = OSError(SURVEY_TIMEOUT_MESSAGE)
         else:
             self._start_survey()
         if isinstance(result, BaseException):
@@ -1065,12 +1076,26 @@ class ProcessLoopbackMixer:
             # grows with every raise.
             raise self._survey_error.with_traceback(None)
 
+    def _first_survey(self):
+        """The first look, on a helper thread so a hang cannot keep the
+        caller waiting for ever; raises its error, or ``OSError`` after
+        ``SURVEY_TIMEOUT_SECONDS``."""
+        self._start_survey()
+        done = self._survey_done
+        if done is None or not done.wait(SURVEY_TIMEOUT_SECONDS):
+            raise OSError(SURVEY_TIMEOUT_MESSAGE)
+        result = self._take_survey()
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
     def _start_survey(self):
         if self._surveying or self._closed:
             return
         self._surveying = True
         self._survey_started = self._clock()
         captured, excluded = set(self._captures), self.excluded
+        done = self._survey_done = threading.Event()
 
         def run():
             try:
@@ -1083,6 +1108,7 @@ class ProcessLoopbackMixer:
                 result = exc
             with self._open_lock:
                 self._surveyed = result
+            done.set()
 
         threading.Thread(
             target=run, name="AudioSourceSurvey", daemon=True

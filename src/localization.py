@@ -2172,6 +2172,9 @@ EN_TEXT = {
 
 
 PHRASES = (
+    # Errors from audio_sources, printed after a translated prefix.
+    ("列出聲音來源逾時", "listing the sound sources timed out"),
+    ("Windows 沒有傳回程式清單", "Windows returned no process list"),
     ("<空白>", "<blank>"),
     ("主要映射", "Main Mapping"),
     ("左搖桿", "Left Stick"),
@@ -2387,12 +2390,12 @@ TEMPLATES = (
     ("System Default.ini 缺少方案區段：{name}", "System Default.ini is missing the profile section: {name}"),
     ("System Default.ini 缺少設定區段：{name}", "System Default.ini is missing the settings section: {name}"),
     ("方案檔缺少區段：{names}", "The profile file is missing sections: {names}"),
-    ("無法讀取設定檔：{name}", "Could not read the settings file: {name}"),
+    ("無法讀取設定檔：{name}", "Could not read the settings file: \"{name}\""),
     ("匯入設定無效：{detail}", "Invalid setting in the import: {detail}"),
     ("手把校正資料不完整：{name}", "Incomplete controller calibration data: {name}"),
     ("加速度計校正資料不完整：{name}", "Incomplete accelerometer calibration data: {name}"),
-    ("方案名稱無效：{name}", "Invalid profile name: {name}"),
-    ("方案檔無法匯入：{name}", "Could not import the profile file: {name}"),
+    ("方案名稱無效：{name}", "Invalid profile name: \"{name}\""),
+    ("方案檔無法匯入：{name}", "Could not import the profile file: \"{name}\""),
     (
         "映射層「{layer}」按鍵 {button:id} 無效：{error:tr}",
         "Mapping layer \"{layer}\", button {button}: {error}",
