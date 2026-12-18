@@ -2117,7 +2117,7 @@ class ConfigGUI:
                     self.tr("映射層載入失敗"),
                     self.tr(
                         "映射層檔案包含無法使用的設定。介面仍可開啟，"
-                        "但修正檔案前將禁止儲存／套用。"
+                        "但修正檔案前將禁止儲存/套用。"
                     )
                     + "\n\n"
                     + self.tr(text),
@@ -2504,7 +2504,7 @@ class ConfigGUI:
             messagebox.showinfo(
                 "進入刷機模式",
                 "請讓 ESP32-S3 進入刷機模式：\n\n"
-                "1. 連接 ESP32-S3 的 OTG 接口\n"
+                "1. 連接 ESP32-S3 的 OTG 連接埠\n"
                 "2. 按住 BOOT 按鈕\n"
                 "3. 按一下 RESET / EN 按鈕\n"
                 "4. 放開 RESET / EN\n"
@@ -2753,7 +2753,7 @@ class ConfigGUI:
             self._finish_flash_operation()
             messagebox.showerror(
                 self.tr("韌體刷寫已取消"),
-                "The flash port is no longer available; flashing cancelled."
+                "The flash port is no longer available; flashing canceled."
                 if getattr(self, "language", "zh") == "en"
                 else "刷機連接埠已中斷，已取消刷寫。",
             )
@@ -2810,14 +2810,14 @@ class ConfigGUI:
             self._finish_flash_operation()
             if error:
                 zh = "無法驗證 ESP32-S3 的 Flash 容量，已取消刷寫：\n" + error
-                en = "Cannot verify ESP32-S3 flash capacity. Flashing cancelled:\n" + error
+                en = "Cannot verify ESP32-S3 flash capacity. Flashing canceled:\n" + error
             elif size_bytes == 16 * 1024 * 1024:
                 zh = "刷機連接埠已變更或中斷，已取消刷寫。"
-                en = "The flash port changed or disconnected; flashing cancelled."
+                en = "The flash port changed or disconnected; flashing canceled."
             else:
                 size_mb = size_bytes / (1024 * 1024)
                 zh = f"偵測到 {size_mb:g} MB Flash，僅支援 16 MB，已取消刷寫。"
-                en = f"Detected {size_mb:g} MB flash. Only 16 MB is supported; flashing cancelled."
+                en = f"Detected {size_mb:g} MB flash. Only 16 MB is supported; flashing canceled."
             messagebox.showerror(
                 self.tr("韌體刷寫已取消"),
                 en if getattr(self, "language", "zh") == "en" else zh,
@@ -9000,7 +9000,7 @@ class ConfigGUI:
         capture_window.transient(self.root)
 
         capture_window.title(
-            self.tr("自定義輸入映射")
+            self.tr("自訂輸入映射")
         )
 
         capture_window.resizable(
@@ -12757,7 +12757,7 @@ class ConfigGUI:
                         "下列設定在獨立模式中會改變操作結果："
                     ),
                     *(
-                        f"• {issue.feature}：{issue.detail}"
+                        self._esp32_issue_text(issue)
                         for issue in blocking
                     ),
                 ))
@@ -12774,7 +12774,7 @@ class ConfigGUI:
                         "下列 Windows 專用設定將被略過："
                     ),
                     *(
-                        f"• {issue.feature}：{issue.detail}"
+                        self._esp32_issue_text(issue)
                         for issue in ignored
                     ),
                 ))
@@ -12807,6 +12807,10 @@ class ConfigGUI:
             was_running, 500 if was_running else 0,
         )
 
+    def _esp32_issue_text(self, issue):
+        separator = ": " if self.language == "en" else "："
+        return f"• {self.tr(issue.feature)}{separator}{self.tr(issue.detail)}"
+
     def _write_esp32_profile_worker(
         self, compiled, restart_after, target_mode, *, result_queue
     ):
@@ -12820,8 +12824,8 @@ class ConfigGUI:
             if port is None:
                 raise StandaloneTransferError(
                     self.tr(
-                        "找不到相容的 ESP32。請確認已連接 OTG 接口，"
-                        "而且沒有其他程式占用連接埠。"
+                        "找不到相容的 ESP32。請確認已接上 OTG 連接埠，"
+                        "而且沒有其他程式占用 COM 連接埠。"
                     )
                 )
             result_queue.put(("migration", firmware))
@@ -13243,7 +13247,7 @@ class ConfigGUI:
                 raise ValueError(
                     self.tr(
                         "映射層檔案仍包含無法使用的設定，"
-                        "修正檔案前不能儲存／套用。"
+                        "修正檔案前不能儲存/套用。"
                     )
                     + "\n\n"
                     + self.tr(self._mapping_layer_load_error)

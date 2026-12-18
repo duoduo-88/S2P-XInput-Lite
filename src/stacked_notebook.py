@@ -11,14 +11,15 @@ others, which only repaints it.
 Mapping every page costs about as much as the switches it saves, so at start
 only the selected page is placed; the others are placed one at a time once
 the window is on screen and idle, or at once when their tab is chosen.  Until
-then the shared cell keeps the size of the largest page, so the window does
-not change size when they arrive.
+then the shared cell keeps the size of the largest page, checked again every
+tick, so the window does not change size when they arrive.
 
 Pages are created as children of this frame and added with :meth:`add`, as
 with a notebook, and :meth:`select`, :meth:`tab`, :meth:`index` and
 :meth:`tabs` accept pages as well as the notebook's own tab ids.
 """
 
+import time
 import tkinter as tk
 from tkinter import ttk
 
@@ -38,12 +39,16 @@ class StackedNotebook(ttk.Frame):
         # Pages not placed yet, in tab order.
         self._pending = []
         self._placing_job = None
+        self._next_place_at = None
         self.bind("<Map>", self._schedule_placing, add="+")
         self.notebook.bind(
             "<<NotebookTabChanged>>", self._raise_selected, add="+"
         )
         # Hidden pages are still mapped, so Tab traversal could reach them.
-        self.bind_all("<FocusIn>", self._skip_hidden_focus, add="+")
+        self._last_visible_focus = None
+        self._focus_binding = self.bind_all(
+            "<FocusIn>", self._skip_hidden_focus, add="+"
+        )
 
     # ------------------------------------------------------------- pages
 
@@ -66,12 +71,30 @@ class StackedNotebook(ttk.Frame):
     PLACING_DELAY_MS = 800
     # Gap between two pages, so input is handled in between.
     PLACING_GAP_MS = 150
+    # How often the held size is checked while pages wait.
+    PLACING_TICK_MS = 50
 
     def _schedule_placing(self, _event=None):
         if self._placing_job is None and self._pending:
+            self._next_place_at = self._now_ms() + self.PLACING_DELAY_MS
             self._placing_job = self._after(
-                self.PLACING_DELAY_MS, self._place_next
+                min(self.PLACING_TICK_MS, self.PLACING_DELAY_MS), self._tick
             )
+
+    def _now_ms(self):
+        return time.monotonic() * 1000.0
+
+    def _tick(self):
+        """Keep the held size current, and place a page when it is due."""
+        # Also stops a second timer chain, should one have been started.
+        self._cancel_placing()
+        if not self._pending:
+            return
+        self._update_pending_size()
+        if self._next_place_at is None or self._now_ms() >= self._next_place_at:
+            self._place_next()
+            return
+        self._placing_job = self._after(self.PLACING_TICK_MS, self._tick)
 
     def _after(self, delay, callback):
         # Registered on the root window, so cancelling it from there (or the
@@ -88,16 +111,36 @@ class StackedNotebook(ttk.Frame):
 
     def destroy(self):
         self._cancel_placing()
+        self._unbind_focus()
         super().destroy()
+
+    def _unbind_focus(self):
+        """Remove only this notebook's handler from the 'all' FocusIn tag."""
+        funcid, self._focus_binding = self._focus_binding, None
+        if not funcid:
+            return
+        try:
+            script = self.tk.call("bind", "all", "<FocusIn>")
+            kept = "\n".join(
+                line for line in str(script).split("\n")
+                if funcid not in line
+            )
+            self.tk.call("bind", "all", "<FocusIn>", kept)
+            # bind_all registers the command on the root.
+            self._root().deletecommand(funcid)
+        except tk.TclError:
+            pass
 
     def _place_next(self):
         self._cancel_placing()
         if not self._pending:
             return
+        self._update_pending_size()
         self._place(self._pending[0])
         if self._pending:
+            self._next_place_at = self._now_ms() + self.PLACING_GAP_MS
             self._placing_job = self._after(
-                self.PLACING_GAP_MS, self._place_next
+                min(self.PLACING_TICK_MS, self.PLACING_GAP_MS), self._tick
             )
 
     def _place(self, page):
@@ -188,20 +231,34 @@ class StackedNotebook(ttk.Frame):
 
     def _skip_hidden_focus(self, event):
         widget = event.widget
-        if not isinstance(widget, tk.Misc) or self._hidden_page_of(widget) is None:
+        if not isinstance(widget, tk.Misc):
             return
-        # Move on to the next control the user can see.
+        if self._hidden_page_of(widget) is None:
+            self._last_visible_focus = widget
+            return
+        # Move on to the next control the user can see, in the direction
+        # the user was going: going forward from the control focus came
+        # from would land on that same control again after Shift+Tab.
+        forward = self._first_visible(widget, "tk_focusNext")
+        if forward is not None and forward is self._last_visible_focus:
+            backward = self._first_visible(widget, "tk_focusPrev")
+            if backward is not None:
+                forward = backward
+        if forward is not None:
+            forward.focus_set()
+
+    def _first_visible(self, widget, step):
         candidate = widget
         for _ in range(500):
             try:
-                candidate = candidate.tk_focusNext()
+                candidate = getattr(candidate, step)()
             except (tk.TclError, KeyError):
-                return
+                return None
             if candidate is None or candidate is widget:
-                return
+                return None
             if self._hidden_page_of(candidate) is None:
-                candidate.focus_set()
-                return
+                return candidate
+        return None
 
     # ------------------------------------------------- notebook interface
 

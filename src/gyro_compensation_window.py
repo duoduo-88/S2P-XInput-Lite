@@ -206,7 +206,7 @@ class GyroCompensationSettings:
             "例如 X 設為 0.50，水平輸出在反死區前會減半。\n"
             "倍率只作用於陀螺儀，實體搖桿維持原本的輸出。"
         ), justify="left").grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
-        ttk.Label(body, text=tr("按確定後，請在主視窗按儲存／套用。"), justify="left").grid(
+        ttk.Label(body, text=tr("按確定後，請在主視窗按儲存/套用。"), justify="left").grid(
             row=5, column=0, columnspan=3, sticky="w", pady=(6, 0),
         )
         self.status = tk.StringVar(self.window)

@@ -4573,7 +4573,7 @@ class GamepadTestWindow:
         document_notebook.grid(row=0, column=0, sticky="nsew")
         self._build_about_document(
             document_notebook,
-            "許可協議",
+            "授權條款",
             LICENSE_PATH,
         )
         self._build_about_document(
@@ -4893,7 +4893,7 @@ class GamepadTestWindow:
             self.gui.tr("需要更新 ESP32-S3 韌體"),
             self.gui.tr(
                 "目前 ESP32 韌體不支援診斷模式。\n\n"
-                "請回到設定頁按「刷入韌體」，刷入 S2P-FW 1.0.0 後，"
+                "請回到設定頁按「刷入韌體」更新韌體，完成後"
                 "按 RESET / EN 或重新插拔 ESP32，再重新開啟手把測試。"
             ),
             parent=self.window,
@@ -5202,7 +5202,7 @@ class GamepadTestWindow:
                 event_lines.extend((
                     self.gui.tr("ESP32 \u8a3a\u65b7\u901a\u9053\uff1a\u672a\u5075\u6e2c\u5230\u53ef\u7528\u88dd\u7f6e"),
                     self.gui.tr(
-                        "\u63d0\u793a\uff1a\u82e5\u4f7f\u7528\u6a4b\u63a5\u6a21\u5f0f\uff0c\u8acb\u5148\u7531\u4e3b\u7a0b\u5f0f\u9023\u7dda\uff1b\u82e5\u662f\u820a\u97cc\u9ad4\uff0c\u8acb\u5237\u5165 S2P-FW 1.0.0\u3002"
+                        "\u63d0\u793a\uff1a\u82e5\u4f7f\u7528\u6a4b\u63a5\u6a21\u5f0f\uff0c\u8acb\u5148\u7531\u4e3b\u7a0b\u5f0f\u9023\u7dda\uff1b\u82e5\u662f\u820a\u97cc\u9ad4\uff0c\u8acb\u5148\u66f4\u65b0\u97cc\u9ad4\u3002"
                     ),
                 ))
             else:

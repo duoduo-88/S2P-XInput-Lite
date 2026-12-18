@@ -147,6 +147,50 @@ class StackedNotebookTests(unittest.TestCase):
         self.assertIsNotNone(focused)
         self.assertIsNone(self.stack._hidden_page_of(focused))
 
+    def test_shift_tab_into_a_hidden_page_keeps_going_back(self):
+        self.place_all()
+        self.root.deiconify()
+        self.pages[0].entry.focus_force()
+        self.root.update()
+        # Shift+Tab from the visible page's only control reaches the last
+        # hidden page first; focus must not bounce back to where it was.
+        self.pages[0].entry.tk_focusPrev().focus_force()
+        self.root.update()
+        focused = self.root.focus_get()
+        self.assertIsNone(self.stack._hidden_page_of(focused))
+        self.assertIsNot(focused, self.pages[0].entry)
+
+    def focus_bindings(self):
+        return str(self.root.tk.call("bind", "all", "<FocusIn>"))
+
+    def test_destroy_removes_only_its_focus_handler(self):
+        other = StackedNotebook(self.root)
+        own = self.stack._focus_binding
+        self.assertIn(own, self.focus_bindings())
+        self.assertIn(other._focus_binding, self.focus_bindings())
+        other_id = other._focus_binding
+        other.destroy()
+        self.assertNotIn(other_id, self.focus_bindings())
+        self.assertIn(own, self.focus_bindings())
+
+    def test_a_waiting_page_that_grows_keeps_the_window_still(self):
+        self.stack.PLACING_DELAY_MS = 10_000
+        self.stack._schedule_placing()
+        ttk.Frame(self.pages[2], width=150, height=500).grid()
+        deadline = 100
+        while deadline:
+            self.root.after(10)
+            self.root.update()
+            deadline -= 1
+            if self.stack.winfo_reqheight() > 450:
+                break
+        held = self.stack.winfo_reqwidth(), self.stack.winfo_reqheight()
+        self.stack._cancel_placing()
+        self.place_all()
+        self.assertEqual(
+            (self.stack.winfo_reqwidth(), self.stack.winfo_reqheight()), held
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,7 @@ from functools import lru_cache
 import numpy as np
 from audio_sources import (
     ProcessLoopbackMixer,
+    ProcessLoopbackUnsupported,
     parse_source_list,
     process_loopback_supported,
 )
@@ -1218,6 +1219,8 @@ class AudioHaptics:
     # device, and how long it waits before retrying after a failure.
     DEVICE_CHECK_SECONDS = 1.0
     CAPTURE_RETRY_SECONDS = 2.0
+    # Sound sources that cannot be updated for this long restart capture.
+    SOURCE_REFRESH_GIVE_UP_SECONDS = 10.0
     # A stream that ran this long before stopping starts a new run of stops,
     # which is reported again.
     CAPTURE_STALL_RESET_SECONDS = 30.0
@@ -1391,14 +1394,21 @@ class AudioHaptics:
             return None
         try:
             return ProcessLoopbackMixer.open(self.excluded_sources)
-        except OSError as exc:
-            self._process_loopback_failed = True
-            print(_tr(
-                f"無法依程式擷取聲音，改為聽全部聲音：{exc}",
-                f"Could not capture sound by application; hearing all "
-                f"sound instead: {exc}",
-            ))
+        except ProcessLoopbackUnsupported as exc:
+            self._give_up_source_filter(exc)
             return None
+        # Any other OSError (no default device for a moment, a device
+        # change) is a capture failure: the loop retries the same way, so
+        # the excluded applications stay excluded once it works again.
+
+    def _give_up_source_filter(self, exc):
+        """Hear all sound from now on: this Windows cannot pick by app."""
+        self._process_loopback_failed = True
+        print(_tr(
+            f"無法依程式擷取聲音，改為聽全部聲音：{exc}",
+            f"Could not capture sound by application; hearing all "
+            f"sound instead: {exc}",
+        ))
 
     def _capture_loop(self, generation, stop_event):
         audio = None
@@ -1445,6 +1455,9 @@ class AudioHaptics:
             endpoint = _default_render_endpoint_id()
             started_at = time.monotonic()
             stale_reason = {"value": None}
+            # When the sound sources first could not be updated, if they
+            # still cannot.
+            refresh_failure = {"since": None}
 
             def capture_is_stale():
                 if (mixer is not None) != self._wants_source_filter():
@@ -1455,7 +1468,34 @@ class AudioHaptics:
                     # Follow applications that start or stop playing, and
                     # a profile that turns different ones off.
                     mixer.set_excluded(self.excluded_sources)
-                    mixer.refresh()
+                    failing_too_long = False
+                    try:
+                        mixer.refresh()
+                    except OSError as exc:
+                        # No default device or process list for a moment:
+                        # keep what is captured and look again next time,
+                        # but say so, and start over if it does not pass.
+                        now = time.monotonic()
+                        if refresh_failure["since"] is None:
+                            refresh_failure["since"] = now
+                            print(_tr(
+                                f"無法更新聲音來源，暫時沿用目前的擷取：{exc}",
+                                "Could not update the sound sources; keeping "
+                                f"the current capture for now: {exc}",
+                            ))
+                        failing_too_long = (
+                            now - refresh_failure["since"]
+                            >= self.SOURCE_REFRESH_GIVE_UP_SECONDS
+                        )
+                    else:
+                        refresh_failure["since"] = None
+                    if mixer.unsupported:
+                        self._give_up_source_filter(mixer.unsupported)
+                        stale_reason["value"] = "sources"
+                        return True
+                    if failing_too_long:
+                        stale_reason["value"] = "stalled"
+                        return True
                     return False
                 is_active = getattr(stream, "is_active", None)
                 if is_active is not None and not is_active():
