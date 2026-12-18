@@ -1984,6 +1984,7 @@ class ConfigGUI:
         self._root_restore_show_job = None
         self._root_restore_generation = 0
         self._root_restore_cloaked = False
+        self._root_restore_animation_off = False
         self._restore_splash = None
         self._restore_splash_generation = None
         self._main_window_positioned = False
@@ -4345,12 +4346,34 @@ class ConfigGUI:
         if tray is not None:
             tray.hide()
         self._root_restore_pending = True
+        # Hide the window before it is shown again.  Windows would otherwise
+        # show the picture it had when it was hidden for a moment, before
+        # <Map> covers it with the restore artwork.  A hidden window is in
+        # neither Alt+Tab nor the taskbar, so nothing is lost here.
+        self._hide_root_until_restore_painted()
         try:
             self.root.deiconify()
             self.root.after(75, lambda: activate_tk_window(self.root))
+            # <Map> normally reveals the window; never leave it hidden.
+            self.root.after(2000, self._reveal_root_if_still_hidden)
             return True
         except (AttributeError, tk.TclError):
+            self._reveal_root_if_still_hidden()
             return False
+
+    def _reveal_root_if_still_hidden(self):
+        """Show a root still hidden after its restore should have finished."""
+        restore_running = any(
+            getattr(self, attribute, None) is not None
+            for attribute in (
+                "_root_restore_repaint_job",
+                "_root_restore_repaint_retry_job",
+                "_root_restore_show_job",
+            )
+        )
+        if self._root_restore_cloaked and not restore_running:
+            self._root_restore_cloaked = False
+            self._set_root_cloaked(False)
 
     def activate_existing_settings(self):
         """Restore the existing root or its active dialog after relaunch."""
@@ -10003,7 +10026,13 @@ class ConfigGUI:
                 self._begin_root_restore_cycle()
                 # The window is hidden only once it is restored (<Map>):
                 # a window hidden while minimized can drop out of Alt+Tab
-                # and the taskbar preview.
+                # and the taskbar preview.  A restore cut short by this
+                # minimize never shows the window again, so do it here.
+                self._reveal_root_if_still_hidden()
+                # The restore animation is turned off instead, since it
+                # would replay the picture taken at minimize before the
+                # restore artwork covers the window.
+                self._disable_root_restore_animation()
                 release_grab(self.root)
             except (tk.TclError, AttributeError):
                 pass
@@ -10031,6 +10060,7 @@ class ConfigGUI:
             self._schedule_root_restore_repaint(generation)
             self.root.after(120, self._clear_root_topmost)
         else:
+            self._enable_root_restore_animation()
             self.root.after_idle(self._clear_root_topmost)
 
         # The first size request can run before Tk maps the root.  Retry it
@@ -10051,6 +10081,24 @@ class ConfigGUI:
 
     def _set_root_cloaked(self, cloaked):
         """Leave the root out of DWM composition, or put it back."""
+        return self._set_root_dwm_flag(13, cloaked)  # DWMWA_CLOAK
+
+    def _disable_root_restore_animation(self):
+        """Skip the restore animation of the minimized root."""
+        if sys.platform != "win32" or self._root_restore_animation_off:
+            return
+        # DWMWA_TRANSITIONS_FORCEDISABLED
+        self._root_restore_animation_off = self._set_root_dwm_flag(3, True)
+
+    def _enable_root_restore_animation(self):
+        """Give the root its minimize animation back."""
+        if not self._root_restore_animation_off:
+            return
+        self._root_restore_animation_off = False
+        self._set_root_dwm_flag(3, False)
+
+    def _set_root_dwm_flag(self, attribute, enabled):
+        """Set an on/off DWM window attribute of the root frame."""
         try:
             frame_id = str(self.root.frame()).strip()
             hwnd = int(frame_id, 0) if frame_id else int(self.root.winfo_id())
@@ -10062,10 +10110,10 @@ class ConfigGUI:
                 ctypes.c_uint,
             )
             set_attribute.restype = ctypes.c_long
-            value = ctypes.c_int(1 if cloaked else 0)
+            value = ctypes.c_int(1 if enabled else 0)
             result = set_attribute(
                 ctypes.c_void_p(hwnd),
-                13,  # DWMWA_CLOAK
+                attribute,
                 ctypes.byref(value),
                 ctypes.sizeof(value),
             )
@@ -10111,6 +10159,7 @@ class ConfigGUI:
         if self._root_restore_cloaked:
             self._root_restore_cloaked = False
             self._set_root_cloaked(False)
+        self._enable_root_restore_animation()
         self._flush_dwm_composition()
         # The completed root is now composed behind the topmost artwork.
         # Only the matching restore generation may remove that artwork.

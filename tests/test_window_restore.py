@@ -51,6 +51,12 @@ class WindowRestoreTests(unittest.TestCase):
             lambda cloaked: gui.cloak_calls.append(cloaked) or True
         )
         gui._draw_queued_exposes = lambda: None
+        gui._root_restore_animation_off = False
+        gui.dwm_calls = []
+        gui._set_root_dwm_flag = (
+            lambda attribute, enabled:
+            gui.dwm_calls.append((attribute, enabled)) or True
+        )
         gui._root_restore_generation = 0
         gui._root_restore_repaint_job = None
         gui._root_restore_repaint_retry_job = None
@@ -102,6 +108,55 @@ class WindowRestoreTests(unittest.TestCase):
         # Transparency is no longer touched: clearing it at full opacity
         # threw the painted window away and showed black again.
         self.assertEqual(gui.root.alpha, 1.0)
+
+    def test_cloaking_sets_the_dwm_cloak_attribute(self):
+        gui = self.gui(1.0)
+
+        self.assertTrue(config_gui.ConfigGUI._set_root_cloaked(gui, True))
+        config_gui.ConfigGUI._set_root_cloaked(gui, False)
+
+        self.assertEqual(gui.dwm_calls, [(13, True), (13, False)])
+
+    def test_restore_animation_is_off_while_minimized_and_back_after_reveal(self):
+        gui = self.gui(1.0)
+        with patch.object(config_gui.sys, "platform", "win32"):
+            gui._disable_root_restore_animation()
+            gui._disable_root_restore_animation()
+            # The animation would replay the picture taken at minimize.
+            self.assertEqual(gui.dwm_calls, [(3, True)])
+            self.assertTrue(gui._root_restore_animation_off)
+            gui._show_root_after_restore_painted()
+
+        self.assertEqual(gui.dwm_calls, [(3, True), (3, False)])
+        self.assertFalse(gui._root_restore_animation_off)
+
+    def test_a_map_without_a_restore_gives_the_animation_back(self):
+        gui = self.gui(1.0)
+        gui._root_restore_pending = False
+        gui._main_window_positioned = True
+        gui._root_restore_animation_off = True
+        gui._clear_root_topmost = lambda: None
+        gui._restore_windows_after_root_map = lambda: None
+
+        gui._on_root_map()
+
+        self.assertEqual(gui.dwm_calls, [(3, False)])
+        self.assertFalse(gui._root_restore_animation_off)
+
+    def test_a_window_still_hidden_after_a_tray_restore_is_shown(self):
+        gui = self.gui(1.0)
+        gui._root_restore_cloaked = True
+
+        # A restore that is still painting reveals the window itself.
+        gui._reveal_root_if_still_hidden()
+        self.assertEqual(gui.cloak_calls, [])
+
+        gui._root_restore_show_job = None
+        gui._reveal_root_if_still_hidden()
+        gui._reveal_root_if_still_hidden()
+
+        self.assertEqual(gui.cloak_calls, [False])
+        self.assertFalse(gui._root_restore_cloaked)
 
     def test_a_failed_cloak_leaves_nothing_to_undo(self):
         gui = self.gui(1.0)

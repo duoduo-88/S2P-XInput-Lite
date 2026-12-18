@@ -75,6 +75,9 @@ class ConfigGuiTrayTests(unittest.TestCase):
         gui._root_restore_pending = False
         gui._hide_restore_splash = Mock()
         gui._begin_root_restore_cycle = Mock(return_value=1)
+        gui._root_restore_cloaked = False
+        gui._root_restore_animation_off = False
+        gui._set_root_dwm_flag = Mock(return_value=True)
         return gui
 
     def test_close_button_hides_only_after_tray_icon_is_confirmed(self):
@@ -141,21 +144,50 @@ class ConfigGuiTrayTests(unittest.TestCase):
         gui._system_tray = Mock(available=True)
         gui._hide_to_system_tray = Mock()
         gui._hide_root_until_restore_painted = Mock()
+        gui._disable_root_restore_animation = Mock()
         gui.root.state.return_value = "iconic"
         scheduled = []
         gui.root.after.side_effect = (
             lambda delay, callback: scheduled.append((delay, callback)) or "job"
         )
 
-        gui._on_root_unmap()
-        for _delay, callback in scheduled:
-            callback()
+        with patch.object(config_gui, "release_grab") as release:
+            gui._on_root_unmap()
+            for _delay, callback in scheduled:
+                callback()
 
         gui._hide_to_system_tray.assert_not_called()
         gui._system_tray.show.assert_not_called()
         gui.root.withdraw.assert_not_called()
         # Hidden only when restored, so Alt+Tab still lists it meanwhile.
         gui._hide_root_until_restore_painted.assert_not_called()
+        # Only the restore animation is turned off while it is minimized.
+        gui._disable_root_restore_animation.assert_called_once_with()
+        release.assert_called_once_with(gui.root)
+
+    def test_minimizing_during_a_restore_does_not_leave_the_window_hidden(self):
+        gui = self.gui()
+        # A restore was still painting behind its artwork when the window
+        # was minimized again; its reveal has just been cancelled.
+        gui._root_restore_cloaked = True
+        gui.root.state.return_value = "iconic"
+        scheduled = []
+        gui.root.after.side_effect = (
+            lambda delay, callback: scheduled.append((delay, callback)) or "job"
+        )
+
+        with (
+            patch.object(config_gui, "release_grab"),
+            patch.object(config_gui.sys, "platform", "win32"),
+        ):
+            gui._on_root_unmap()
+            for _delay, callback in scheduled:
+                callback()
+
+        # Hidden while minimized, it would drop out of Alt+Tab.
+        self.assertFalse(gui._root_restore_cloaked)
+        gui._set_root_dwm_flag.assert_any_call(13, False)
+        gui._set_root_dwm_flag.assert_any_call(3, True)
 
     def test_restore_removes_icon_then_maps_and_activates_root(self):
         gui = self.gui()
@@ -166,14 +198,25 @@ class ConfigGuiTrayTests(unittest.TestCase):
             lambda delay, callback: scheduled.append((delay, callback)) or "job"
         )
 
+        order = Mock()
+        gui._hide_root_until_restore_painted = order.hide
+        gui.root.deiconify = order.deiconify
+
         with patch.object(config_gui, "activate_tk_window") as activate:
             self.assertTrue(gui.restore_from_system_tray())
             self.assertFalse(gui._hidden_to_system_tray)
             gui._system_tray.hide.assert_called_once_with()
-            gui.root.deiconify.assert_called_once_with()
-            self.assertEqual(scheduled[0][0], 75)
+            # Hidden before it is shown, so the picture from before it went
+            # to the tray never flashes ahead of the restore artwork.
+            self.assertEqual(
+                [call[0] for call in order.mock_calls], ["hide", "deiconify"]
+            )
+            self.assertEqual([delay for delay, _ in scheduled], [75, 2000])
             scheduled[0][1]()
             activate.assert_called_once_with(gui.root)
+            self.assertEqual(
+                scheduled[1][1], gui._reveal_root_if_still_hidden
+            )
 
     def test_duplicate_launch_restores_tray_window(self):
         gui = self.gui()
