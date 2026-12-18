@@ -147,7 +147,7 @@ class ConnectorStartupErrorTests(unittest.TestCase):
 
         def interrupted_open():
             handler["callback"]()
-            raise serial.SerialException("ESP32 host session startup cancelled")
+            raise serial.SerialException("ESP32 host session startup canceled")
 
         bridge.open.side_effect = interrupted_open
         with ExitStack() as mocks:

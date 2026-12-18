@@ -259,7 +259,7 @@ class BridgeHostShutdownTests(unittest.TestCase):
         bridge.request_shutdown()
         self.assertTrue(bridge._host_session_event.is_set())
         with patch("esp32_bridge.serial.Serial") as port:
-            with self.assertRaisesRegex(Exception, "startup cancelled"):
+            with self.assertRaisesRegex(Exception, "startup canceled"):
                 bridge.open()
         port.assert_not_called()
 

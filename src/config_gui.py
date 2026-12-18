@@ -30,6 +30,7 @@ import signal
 import threading
 import time
 import tkinter as tk
+import _tkinter
 import uuid
 import webbrowser
 from collections import deque
@@ -1982,8 +1983,7 @@ class ConfigGUI:
         self._root_restore_repaint_retry_job = None
         self._root_restore_show_job = None
         self._root_restore_generation = 0
-        self._root_restore_alpha_hidden = False
-        self._root_restore_original_alpha = 1.0
+        self._root_restore_cloaked = False
         self._restore_splash = None
         self._restore_splash_generation = None
         self._main_window_positioned = False
@@ -10001,7 +10001,9 @@ class ConfigGUI:
                 self._root_restore_pending = True
                 self._hide_restore_splash()
                 self._begin_root_restore_cycle()
-                self._hide_root_until_restore_painted()
+                # The window is hidden only once it is restored (<Map>):
+                # a window hidden while minimized can drop out of Alt+Tab
+                # and the taskbar preview.
                 release_grab(self.root)
             except (tk.TclError, AttributeError):
                 pass
@@ -10015,10 +10017,10 @@ class ConfigGUI:
 
         restoring = bool(self._root_restore_pending)
         if restoring:
-            # Keep the mapped window fully transparent until its complete Tk
-            # child tree has painted.  DWM can otherwise present the black
-            # backing surface for one or more frames before the large embedded
-            # Canvas/Frame hierarchy finishes its first restore paint.
+            # Keep the mapped window out of the desktop picture until its
+            # complete Tk child tree has painted.  DWM can otherwise present
+            # the black backing surface while the large embedded Canvas/Frame
+            # hierarchy draws its first restore paint.
             self._hide_root_until_restore_painted()
             # Register the artwork before scheduling any idle paint. Creating
             # the Toplevel flushes idle layout work, so reversing these two
@@ -10039,40 +10041,76 @@ class ConfigGUI:
 
     def _hide_root_until_restore_painted(self):
         """Hide the unpainted DWM backing surface during taskbar restore."""
-        if sys.platform != "win32" or self._root_restore_alpha_hidden:
+        if sys.platform != "win32" or self._root_restore_cloaked:
             return
+        # Cloaking keeps the window's styles. Making it transparent instead
+        # would add WS_EX_LAYERED, and removing that again at full opacity
+        # throws the painted contents away, so the window would still show
+        # black and repaint after it appears.
+        self._root_restore_cloaked = self._set_root_cloaked(True)
+
+    def _set_root_cloaked(self, cloaked):
+        """Leave the root out of DWM composition, or put it back."""
         try:
-            current_alpha = float(self.root.attributes("-alpha"))
-            self._root_restore_original_alpha = current_alpha
-            # RedrawWindow below explicitly repaints the mapped child tree, so
-            # the unfinished root can remain completely invisible meanwhile.
-            self.root.attributes("-alpha", 0.0)
-            self._root_restore_alpha_hidden = True
-        except (tk.TclError, TypeError, ValueError):
-            self._root_restore_alpha_hidden = False
+            frame_id = str(self.root.frame()).strip()
+            hwnd = int(frame_id, 0) if frame_id else int(self.root.winfo_id())
+            set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
+            set_attribute.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_uint,
+                ctypes.c_void_p,
+                ctypes.c_uint,
+            )
+            set_attribute.restype = ctypes.c_long
+            value = ctypes.c_int(1 if cloaked else 0)
+            result = set_attribute(
+                ctypes.c_void_p(hwnd),
+                13,  # DWMWA_CLOAK
+                ctypes.byref(value),
+                ctypes.sizeof(value),
+            )
+            return result == 0
+        except (tk.TclError, AttributeError, OSError, TypeError, ValueError):
+            return False
+
+    def _draw_queued_exposes(self):
+        """Draw the parts Windows asked Tk to repaint, before returning.
+
+        update_idletasks alone does not handle the queued Expose events, so
+        the drawing they cause would otherwise only happen once the window
+        is already visible again. Window events and idle drawing take turns
+        until both are done, since drawing can queue more window events.
+        Timers and file events are left for the main loop.
+        """
+        flags = (
+            _tkinter.WINDOW_EVENTS | _tkinter.IDLE_EVENTS | _tkinter.DONT_WAIT
+        )
+        try:
+            for _ in range(20000):
+                if not self.root.tk.dooneevent(flags):
+                    break
+        except (tk.TclError, AttributeError):
+            pass
 
     def _show_root_after_restore_painted(self, generation=None):
-        """Reveal the root only after the final synchronous repaint pass."""
+        """Reveal the root only after its restore paint has been drawn."""
         if (
             generation is not None
             and generation != self._root_restore_generation
         ):
             return
         self._root_restore_show_job = None
-        self._repaint_root_after_restore()
-        if self._root_restore_alpha_hidden:
-            try:
-                self.root.attributes(
-                    "-alpha", self._root_restore_original_alpha
-                )
-            except tk.TclError:
-                pass
-            finally:
-                self._root_restore_alpha_hidden = False
-        try:
-            self.root.update_idletasks()
-        except (tk.TclError, AttributeError):
-            pass
+        self._draw_queued_exposes()
+        # An event handled above may have started a newer restore, which
+        # then reveals the window itself.
+        if (
+            generation is not None
+            and generation != self._root_restore_generation
+        ):
+            return
+        if self._root_restore_cloaked:
+            self._root_restore_cloaked = False
+            self._set_root_cloaked(False)
         self._flush_dwm_composition()
         # The completed root is now composed behind the topmost artwork.
         # Only the matching restore generation may remove that artwork.

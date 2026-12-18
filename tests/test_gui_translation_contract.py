@@ -216,6 +216,67 @@ class GUITranslationContractTests(unittest.TestCase):
         # Outside quotes the phrases still apply.
         self.assertEqual(translate_text("<空白>", "en"), "<blank>")
 
+    def test_both_magnetometer_prompts_translate_fully(self):
+        # The prompt starts with one of two sentences, depending on whether
+        # the accelerometer step ran; both forms need complete English.
+        import re
+
+        from localization import translate_text
+
+        source = (ROOT / "src" / "config_gui.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        prompt = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "start_magnetometer_stage"
+        )
+        heads = (
+            "陀螺儀與加速度計校正已完成並儲存。",
+            "陀螺儀校正已完成；加速度計沿用原有資料。",
+        )
+        texts = {
+            node.value for node in ast.walk(prompt)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        }
+        # The instructions that follow the opening sentence.
+        rest = next(
+            text for text in texts if text.startswith("\n\n請先遠離喇叭")
+        )
+        for head in heads:
+            with self.subTest(head=head):
+                self.assertIn(head, texts)
+                english = translate_text(head + rest, "en")
+                self.assertIsNone(re.search(r"[一-鿿]", english), english)
+                self.assertNotRegex(english, r"\.[A-Z]")
+
+    def test_console_prints_in_the_settings_window_translate_fully(self):
+        import re
+
+        from localization import translate_text
+
+        cjk = re.compile(r"[一-鿿]")
+        tree = ast.parse((ROOT / "src" / "config_gui.py").read_text(encoding="utf-8"))
+        untranslated = []
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and getattr(node.func, "id", "") == "print"
+            ):
+                continue
+            for arg in node.args:
+                if isinstance(arg, ast.JoinedStr):
+                    text = "".join(
+                        part.value if isinstance(part, ast.Constant) else "error"
+                        for part in arg.values
+                    )
+                elif isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    text = arg.value
+                else:
+                    continue
+                if cjk.search(text) and cjk.search(translate_text(text, "en")):
+                    untranslated.append(f"{node.lineno} {text!r}")
+        self.assertEqual(untranslated, [])
+
     def test_audio_source_errors_print_in_the_selected_language(self):
         # audio_haptics prints these after a prefix chosen by language.
         import audio_sources

@@ -45,8 +45,12 @@ class WindowRestoreTests(unittest.TestCase):
     def gui(alpha):
         gui = object.__new__(config_gui.ConfigGUI)
         gui.root = FakeRoot(alpha)
-        gui._root_restore_alpha_hidden = False
-        gui._root_restore_original_alpha = 1.0
+        gui._root_restore_cloaked = False
+        gui.cloak_calls = []
+        gui._set_root_cloaked = (
+            lambda cloaked: gui.cloak_calls.append(cloaked) or True
+        )
+        gui._draw_queued_exposes = lambda: None
         gui._root_restore_generation = 0
         gui._root_restore_repaint_job = None
         gui._root_restore_repaint_retry_job = None
@@ -85,30 +89,86 @@ class WindowRestoreTests(unittest.TestCase):
             gui._show_restore_splash(2)
         self.assertEqual([call.args[0] for call in window.geometry.call_args_list], ["600x340+660+370"] * 2)
 
-    def test_restore_preserves_low_custom_alpha_exactly(self):
-        gui = self.gui(0.03)
+    def test_restore_cloaks_once_and_uncloaks_after_painting(self):
+        gui = self.gui(1.0)
         with patch.object(config_gui.sys, "platform", "win32"):
             gui._hide_root_until_restore_painted()
-            self.assertEqual(gui.root.alpha, 0.0)
+            gui._hide_root_until_restore_painted()
+            self.assertEqual(gui.cloak_calls, [True])
             gui._show_root_after_restore_painted()
 
-        self.assertEqual(gui.root.alpha, 0.03)
-        self.assertFalse(gui._root_restore_alpha_hidden)
+        self.assertEqual(gui.cloak_calls, [True, False])
+        self.assertFalse(gui._root_restore_cloaked)
+        # Transparency is no longer touched: clearing it at full opacity
+        # threw the painted window away and showed black again.
+        self.assertEqual(gui.root.alpha, 1.0)
 
-    def test_repeated_hide_does_not_replace_original_alpha(self):
-        gui = self.gui(0.6)
+    def test_a_failed_cloak_leaves_nothing_to_undo(self):
+        gui = self.gui(1.0)
+        gui._set_root_cloaked = (
+            lambda cloaked: gui.cloak_calls.append(cloaked) and False
+        )
         with patch.object(config_gui.sys, "platform", "win32"):
             gui._hide_root_until_restore_painted()
-            gui.root.alpha = 0.02
-            gui._hide_root_until_restore_painted()
             gui._show_root_after_restore_painted()
 
-        self.assertEqual(gui.root.alpha, 0.6)
+        self.assertEqual(gui.cloak_calls, [True])
+        self.assertFalse(gui._root_restore_cloaked)
+
+    def test_queued_repaints_are_drawn_before_the_window_is_shown(self):
+        gui = self.gui(1.0)
+        gui._root_restore_cloaked = True
+        events = []
+        gui._draw_queued_exposes = lambda: events.append("draw")
+        gui._set_root_cloaked = lambda cloaked: events.append(("cloak", cloaked))
+        gui._flush_dwm_composition = lambda: events.append("flush")
+        gui._hide_restore_splash = lambda generation=None: events.append("splash")
+
+        gui._show_root_after_restore_painted(0)
+
+        self.assertEqual(
+            events, ["draw", ("cloak", False), "flush", "splash"]
+        )
+
+    def test_a_restore_started_while_drawing_reveals_the_window_itself(self):
+        gui = self.gui(1.0)
+        gui._root_restore_cloaked = True
+
+        def draw():
+            gui._root_restore_generation += 1
+
+        gui._draw_queued_exposes = draw
+        gui._show_root_after_restore_painted(0)
+
+        self.assertEqual(gui.cloak_calls, [])
+        self.assertTrue(gui._root_restore_cloaked)
+
+    def test_drawing_handles_window_and_idle_events_until_none_are_left(self):
+        gui = self.gui(1.0)
+        calls = []
+        pending = [1, 1, 0]
+
+        def dooneevent(flags):
+            calls.append(flags)
+            return pending.pop(0)
+
+        gui.root.tk = SimpleNamespace(dooneevent=dooneevent)
+
+        config_gui.ConfigGUI._draw_queued_exposes(gui)
+
+        tkinter_flags = config_gui._tkinter
+        flags = (
+            tkinter_flags.WINDOW_EVENTS
+            | tkinter_flags.IDLE_EVENTS
+            | tkinter_flags.DONT_WAIT
+        )
+        self.assertEqual(calls, [flags, flags, flags])
+        # Timers could run arbitrary callbacks in the middle of a restore.
+        self.assertFalse(flags & tkinter_flags.TIMER_EVENTS)
 
     def test_stale_restore_generation_cannot_reveal_window(self):
-        gui = self.gui(0.0)
-        gui._root_restore_original_alpha = 0.8
-        gui._root_restore_alpha_hidden = True
+        gui = self.gui(1.0)
+        gui._root_restore_cloaked = True
         gui._root_restore_generation = 4
         splash = Mock()
         gui._restore_splash = splash
@@ -116,14 +176,14 @@ class WindowRestoreTests(unittest.TestCase):
 
         gui._show_root_after_restore_painted(3)
 
-        self.assertEqual(gui.root.alpha, 0.0)
-        self.assertTrue(gui._root_restore_alpha_hidden)
+        self.assertEqual(gui.cloak_calls, [])
+        self.assertTrue(gui._root_restore_cloaked)
         splash.destroy.assert_not_called()
 
         gui._show_root_after_restore_painted(4)
 
-        self.assertEqual(gui.root.alpha, 0.8)
-        self.assertFalse(gui._root_restore_alpha_hidden)
+        self.assertEqual(gui.cloak_calls, [False])
+        self.assertFalse(gui._root_restore_cloaked)
         splash.destroy.assert_called_once_with()
         self.assertIsNone(gui._restore_splash)
 

@@ -1979,6 +1979,9 @@ EN_TEXT = {
     "靜止陀螺儀校正未完成。": "Stationary gyro calibration did not complete.",
     "陀螺儀與加速度計校正已完成並儲存。\n\n請先遠離喇叭、磁鐵、大型金屬與通電設備。按下「確定」後，拿起手把並持續做立體 8 字翻轉：左右、前後及上下三個方向都要轉到。\n請至少讓 CMD 的磁力 3D 覆蓋達到 18/26。\n\n約需 12～30 秒。若取消，已完成的其他校正仍會保留，原有磁力計資料不會被修改。":
         "Gyro and accelerometer calibration are complete and saved.\n\nMove away from speakers, magnets, large metal objects, and powered equipment. Select OK, then continuously tumble the controller in a 3D figure-eight through left/right, forward/back, and up/down orientations.\nReach at least 18/26 Mag 3D coverage in CMD.\n\nThis takes about 12–30 seconds. If canceled, completed calibrations remain saved and existing magnetometer data is unchanged.",
+    # The same prompt when the accelerometer step was skipped.
+    "陀螺儀校正已完成；加速度計沿用原有資料。\n\n請先遠離喇叭、磁鐵、大型金屬與通電設備。按下「確定」後，拿起手把並持續做立體 8 字翻轉：左右、前後及上下三個方向都要轉到。\n請至少讓 CMD 的磁力 3D 覆蓋達到 18/26。\n\n約需 12～30 秒。若取消，已完成的其他校正仍會保留，原有磁力計資料不會被修改。":
+        "Gyro calibration is complete; existing accelerometer data was retained.\n\nMove away from speakers, magnets, large metal objects, and powered equipment. Select OK, then continuously tumble the controller in a 3D figure-eight through left/right, forward/back, and up/down orientations.\nReach at least 18/26 Mag 3D coverage in CMD.\n\nThis takes about 12–30 seconds. If canceled, completed calibrations remain saved and existing magnetometer data is unchanged.",
     "陀螺儀與加速度計校正已儲存；磁力計校正已略過，原資料保持不變。":
         "Gyro and accelerometer calibration were saved. Magnetometer calibration was skipped and existing data is unchanged.",
     "樣本無法形成有效的三維磁場橢球。請完整翻轉所有方向後重試。":
@@ -2380,6 +2383,7 @@ CONTEXT_TEXT = {
 # (message boxes do) leaves the name alone.
 TEMPLATES = (
     ("無法啟動校正程序：\n{error}", "Could not start calibration:\n{error}"),
+    ("無法載入程式圖示：{error}", "Could not load the program icon: {error}"),
     ("無法啟動連接程式：\n{error}", "Could not start the connector:\n{error}"),
     (
         "無法安全寫入 config.ini。\n\n錯誤資訊：{error}",

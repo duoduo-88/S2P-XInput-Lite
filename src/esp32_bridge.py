@@ -143,7 +143,7 @@ class ESP32Bridge:
 
     def open(self):
         if self._opening_cancelled:
-            raise serial.SerialException("ESP32 host session startup cancelled")
+            raise serial.SerialException("ESP32 host session startup canceled")
         stale_threads = (
             self._read_thread,
             self._heartbeat_thread,
@@ -174,7 +174,7 @@ class ESP32Bridge:
         self._last_foreign_pairing_notice = None
         self.pairing_diagnostics = None
         if self._opening_cancelled:
-            raise serial.SerialException("ESP32 host session startup cancelled")
+            raise serial.SerialException("ESP32 host session startup canceled")
         self.running = True
         # Queue ownership before the reader can initiate any BLE connection.
         self.send(f"host begin {self._host_session}")
@@ -216,7 +216,7 @@ class ESP32Bridge:
         established = (not self._opening_cancelled and
                        self._host_session_event.wait(timeout=14.0))
         if self._opening_cancelled:
-            raise serial.SerialException("ESP32 host session startup cancelled")
+            raise serial.SerialException("ESP32 host session startup canceled")
         if self._bridge_failure_reported:
             raise serial.SerialException("ESP32 disconnected during startup")
         if not established:

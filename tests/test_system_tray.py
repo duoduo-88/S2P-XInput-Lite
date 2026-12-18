@@ -154,6 +154,8 @@ class ConfigGuiTrayTests(unittest.TestCase):
         gui._hide_to_system_tray.assert_not_called()
         gui._system_tray.show.assert_not_called()
         gui.root.withdraw.assert_not_called()
+        # Hidden only when restored, so Alt+Tab still lists it meanwhile.
+        gui._hide_root_until_restore_painted.assert_not_called()
 
     def test_restore_removes_icon_then_maps_and_activates_root(self):
         gui = self.gui()
