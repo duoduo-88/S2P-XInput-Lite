@@ -955,6 +955,8 @@ class ESP32Bridge:
                 del tests[:-16]
             elif command in keys:
                 self._diagnostic_snapshot[command] = response
+                if command == "latency_status":
+                    self._diagnostic_snapshot["latency_read_at"] = time.perf_counter()
             elif command in {
                 "latency_reset", "ble_timing_reset", "rumble_reset"
             }:
@@ -962,7 +964,8 @@ class ESP32Bridge:
                 resets.append(command)
             else:
                 return
-            self._diagnostic_snapshot["state"] = "running"
+            # Only start_diagnostics() may set "running": a late reply, or one to
+            # a query outside Diagnostics, must not start the polling again.
             self._diagnostic_snapshot["updated_at"] = time.time()
 
     def _report_bridge_failure(self):

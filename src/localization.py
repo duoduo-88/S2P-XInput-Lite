@@ -4,6 +4,10 @@ from functools import lru_cache
 import re
 
 EN_TEXT = {
+    # Punctuation placed between separately translated parts of one line.
+    "：": ": ",
+    "；": "; ",
+    " ～ ": " – ",
     "點擊放大方向死區雷達圖。": "Click to enlarge the direction deadzone radar.",
     "拖曳紅色死區以旋轉。外圈的 0–90% 是死區佔相鄰方向夾角的比例。":
         "Drag the red deadzones to rotate them. The outer 0–90% fields set each width relative to the gap between adjacent directions.",
@@ -1786,9 +1790,9 @@ EN_TEXT = {
     "左搖桿外圍死區必須介於 0.00 ～ 1.00": "Left outer DZ must be 0.00–1.00.",
     "右搖桿中心死區必須介於 0.00 ～ 1.00": "Right center DZ must be 0.00–1.00.",
     "右搖桿外圍死區必須介於 0.00 ～ 1.00": "Right outer DZ must be 0.00–1.00.",
-    "左搖桿中心死區與外圍死區總和必須小於 1.00":
+    "左搖桿中心死區與外圍死區總和必須小於 1.00。":
         "Left center and outer deadzones must total less than 1.00.",
-    "右搖桿中心死區與外圍死區總和必須小於 1.00":
+    "右搖桿中心死區與外圍死區總和必須小於 1.00。":
         "Right center and outer deadzones must total less than 1.00.",
     "LF 強度必須介於 0.00 ～ 1.00。": "LF strength must be 0.00–1.00.",
     "HF 強度必須介於 0.00 ～ 1.00。": "HF strength must be 0.00–1.00.",

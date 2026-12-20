@@ -99,6 +99,27 @@ class DiagnosticSessionTests(unittest.TestCase):
         )
         self.assertEqual(summary["verdict"], "OK")
 
+    def test_report_rate_uses_the_time_of_each_counter_reading(self):
+        # The connector publishes every 0.5 s and the test samples every 0.25 s.
+        session = DiagnosticSession()
+        session.start(now=0.0, wall_time=1_700_000_000.0)
+        for step in range(1, 41):
+            reading = step // 2
+            session.add_sample({}, {}, {
+                "latency_status": {"ble_input_reports": round(62.5 * reading)},
+                "latency_read_at": 500.0 + 0.5 * reading,
+            }, now=0.25 * step)
+        self.assertEqual(len(session.ble_raw_report_rates_hz), 20)
+        for rate in session.ble_raw_report_rates_hz:
+            self.assertAlmostEqual(rate, 125.0, delta=1.0)
+
+        # A new reading of the same count means that no report arrived.
+        session.add_sample({}, {}, {
+            "latency_status": {"ble_input_reports": 1250},
+            "latency_read_at": 510.5,
+        }, now=10.25)
+        self.assertEqual(session.ble_raw_report_rates_hz[-1], 0.0)
+
     def test_firmware_failures_become_ai_visible_warnings(self):
         session = DiagnosticSession(60)
         session.start(now=1.0, wall_time=1_700_000_000.0)
@@ -323,6 +344,30 @@ class DiagnosticFirmwareContractTests(unittest.TestCase):
         self.assertEqual(
             snapshot["rumble_status"]["output"], [56, 78]
         )
+
+    def test_only_starting_diagnostics_makes_the_bridge_poll(self):
+        bridge = ESP32Bridge("COM_TEST")
+        sent = []
+        bridge.send = lambda command: sent.append(command) or True
+        link_status = b'{"cmd":"link_status","ok":1,"links":[]}'
+        latency = b'{"cmd":"latency_status","ok":1,"ble_input_reports":5}'
+
+        bridge._handle_text(link_status)  # the reply to a connection check
+        self.assertFalse(bridge.poll_diagnostics())
+
+        bridge.start_diagnostics()
+        self.assertTrue(bridge.poll_diagnostics())
+        bridge._handle_text(latency)
+        snapshot = bridge.get_firmware_diagnostics()
+        self.assertEqual(snapshot["state"], "running")
+        self.assertGreater(snapshot["latency_read_at"], 0.0)
+
+        bridge.stop_diagnostics()
+        sent.clear()
+        bridge._handle_text(latency)  # a reply that was still on its way
+        self.assertEqual(bridge.get_firmware_diagnostics()["state"], "stopped")
+        self.assertFalse(bridge.poll_diagnostics(minimum_interval=0.0))
+        self.assertEqual(sent, [])
 
     def test_bridge_routes_link_quality_diagnostics(self):
         bridge = ESP32Bridge("COM_TEST")

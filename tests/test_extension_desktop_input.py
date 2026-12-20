@@ -98,6 +98,25 @@ class ControllerTests(unittest.TestCase):
         xinput.apply_extension_desktop("t", held, held)  # a keepalive: nothing new
         self.assertEqual(len(recorder.events), 2)
 
+    def test_tool_key_pressed_during_a_reload_can_still_be_released(self):
+        xinput, recorder = controller()
+        xinput.pad = SimpleNamespace(reset=lambda: None, update=lambda: None)
+        held = (frozenset({"W"}), frozenset({"LEFT"}))
+        reset = xinput.reset_output_state
+
+        def reset_then_tool_presses():
+            reset()
+            # The tool's own thread gets in before the new settings are live.
+            xinput.apply_extension_desktop("t", EMPTY_DESKTOP, held)
+
+        xinput.reset_output_state = reset_then_tool_presses
+        xinput.reconfigure(xinput.config, xinput.cal)
+        xinput.apply_extension_desktop("t", held, EMPTY_DESKTOP)
+        self.assertEqual(recorder.events, [
+            ("key", 0x57, "down"), ("mouse", "left down"),
+            ("mouse", "left up"), ("key", 0x57, "up"),
+        ])
+
 
 class ManagerTests(unittest.TestCase):
     def setUp(self):

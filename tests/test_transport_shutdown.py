@@ -223,6 +223,65 @@ class TransportShutdownTests(unittest.TestCase):
         self.assertGreaterEqual(len(device.reports), 2)
         self.assertFalse(_rumble_active(device.reports[-1]))
 
+    @patch("wired_controller.initialize_usb_reports", return_value=True)
+    def test_wired_close_during_startup_leaves_no_rumble_writer(self, _initialize):
+        class Device(_HidDevice):
+            def read(self, _size, _timeout):
+                return []
+
+            def close(self):
+                self.events.append("transport_close")
+
+        events = []
+        starting, resume = threading.Event(), threading.Event()
+        controller = WiredController()
+        controller._select_entry = lambda: {
+            "path": b"usb-path", "serial_number": "AABBCCDDEEFF",
+        }
+        controller._open_hid = lambda _path: Device(events)
+        controller._start_delayed_reinit = lambda _generation: None
+        controller._ensure_controller_audio_disabled = lambda: []
+        controller._record_usb_environment = lambda *_args: None
+
+        def connected():
+            starting.set()
+            resume.wait(5)
+
+        controller.connected_callback = connected
+        send_zero = controller._send_shutdown_zero
+
+        def finish_startup_then_send_zero(timeout=None):
+            # close() has stopped the (absent) writer; startup ends only now.
+            resume.set()
+            deadline = time.monotonic() + 1.0
+            while not startup_done.is_set() and time.monotonic() < deadline:
+                time.sleep(0.001)
+            return send_zero(timeout)
+
+        startup_done = threading.Event()
+        start_cue = controller._start_connection_rumble
+
+        def connection_cue(generation):
+            start_cue(generation)
+            startup_done.set()
+
+        controller._start_connection_rumble = connection_cue
+        controller._send_shutdown_zero = finish_startup_then_send_zero
+        with patch("wired_controller.wired_dependencies_available", return_value=True):
+            controller.open()
+        self.assertTrue(starting.wait(5))
+
+        closed = controller.close()
+        self.addCleanup(controller._rumble_stop.set)
+
+        self.assertTrue(startup_done.is_set())
+        self.assertTrue(closed)
+        self.assertIsNone(controller._rumble_thread)
+        self.assertTrue(controller._rumble_stop.is_set())
+        self.assertFalse(controller._rumble_accepting)
+        self.assertFalse(controller.is_ready)
+        self.assertEqual(events, ["zero_rumble", "transport_close"])
+
 
 if __name__ == "__main__":
     unittest.main()

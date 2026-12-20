@@ -189,6 +189,27 @@ class SettingsSchemaTests(unittest.TestCase):
                 strict=True,
             )
 
+    def test_range_errors_keep_the_label_spelling(self):
+        for section, key, value, expected in (
+            ("rumble", "hf_strength", 9, "HF strength must be"),
+            ("gyro_mapping", "x_ratio", 99, "Gyro X ratio must be"),
+        ):
+            with self.subTest(key=key), self.assertRaises(SettingValidationError) as raised:
+                normalize_section_values(section, {key: value}, strict=True)
+            self.assertTrue(
+                raised.exception.localized("en").startswith(expected),
+                raised.exception.localized("en"),
+            )
+
+    def test_deadzone_overlap_message_is_a_full_sentence(self):
+        with self.assertRaises(SettingValidationError) as raised:
+            normalize_section_values(
+                "stick_curve_left",
+                {"deadzone": "0.80", "outer_deadzone": "0.20"},
+                strict=True,
+            )
+        self.assertTrue(raised.exception.localized("zh").endswith("\u3002"))
+
 
 if __name__ == "__main__":
     unittest.main()

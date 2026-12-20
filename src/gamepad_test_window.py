@@ -3372,7 +3372,7 @@ class GamepadTestWindow:
                 )
                 if unavailable_axes:
                     capability += (
-                        "；"
+                        self.gui.tr("；")
                         + self.gui.tr("無法解析：{axes}").format(
                             axes=", ".join(unavailable_axes)
                         )
@@ -3385,7 +3385,7 @@ class GamepadTestWindow:
                 self.raw_hid_stream_status_var.set(
                     self.gui.tr("Raw HID 實際回報；緩衝區遺失 {count} 筆")
                     .format(count=self._raw_hid_stream_dropped)
-                    + f"；{capability}"
+                    + f"{self.gui.tr('；')}{capability}"
                 )
             else:
                 axes = self._raw_hid_stream_latest_axes
@@ -4131,8 +4131,9 @@ class GamepadTestWindow:
         ttk.Label(
             content,
             text=(
-                f"{self.gui.tr('設定範圍')}：{minimum:g} ～ {maximum:g}\n"
-                f"{self.gui.tr('步進')}：{step:g}"
+                f"{self.gui.tr('設定範圍')}{self.gui.tr('：')}"
+                f"{minimum:g}{self.gui.tr(' ～ ')}{maximum:g}\n"
+                f"{self.gui.tr('步進')}{self.gui.tr('：')}{step:g}"
             ),
             justify="left",
         ).grid(row=1, column=0, columnspan=2, sticky="w")
@@ -4351,8 +4352,8 @@ class GamepadTestWindow:
             content,
             text=(
                 self.gui.tr("S2P-XInput-Lite 有新版本可用。")
-                + f"\n\n{self.gui.tr('目前版本')}：{VERSION}\n"
-                + f"{self.gui.tr('最新版本')}：{release.version}\n\n"
+                + f"\n\n{self.gui.tr('目前版本')}{self.gui.tr('：')}{VERSION}\n"
+                + f"{self.gui.tr('最新版本')}{self.gui.tr('：')}{release.version}\n\n"
                 + self.gui.tr(
                     "按下「開啟下載頁」後，請從官方 GitHub Release "
                     "下載並手動解壓縮更新。"
@@ -5444,7 +5445,7 @@ class GamepadTestWindow:
             )
         elif warnings:
             verdict = text("\u9700\u8981\u6ce8\u610f", "Attention needed")
-            finding_text = "\uff1b".join(findings)
+            finding_text = text("\uff1b", "; ").join(findings)
             rssi = stats.get("link_rssi_dbm")
             if "FIRMWARE_NOTIFY_QUEUE_DROPS" in warnings:
                 advice = text(
@@ -5493,7 +5494,7 @@ class GamepadTestWindow:
                 text("\u76ee\u524d\u72c0\u614b\u6b63\u5e38", "Current status is normal")
             )
             finding_text = (
-                "\uff1b".join(findings)
+                text("\uff1b", "; ").join(findings)
                 if findings
                 else text(
                     "\u8f38\u5165\u3001\u50b3\u8f38\u8207\u9707\u52d5\u672a\u51fa\u73fe\u8b66\u793a",
@@ -5632,7 +5633,7 @@ class GamepadTestWindow:
                 )
             details.append(
                 text("BLE \u88dd\u7f6e\uff1a", "BLE devices: ")
-                + "\uff1b".join(device_parts)
+                + text("\uff1b", "; ").join(device_parts)
             )
 
             link_parts = []
@@ -5660,7 +5661,7 @@ class GamepadTestWindow:
             if link_parts:
                 details.append(
                     text("BLE \u8a0a\u865f\uff1a", "BLE signal: ")
-                    + "\uff1b".join(link_parts)
+                    + text("\uff1b", "; ").join(link_parts)
                 )
         elif full_firmware_diagnostics:
             details.append(text(
@@ -5674,9 +5675,12 @@ class GamepadTestWindow:
                 text("BLE \u539f\u59cb\u56de\u5831\u7387\uff1a", "BLE raw report rate: ")
                 + text("\u5e73\u5747 ", "average ")
                 + number(raw_average, 1, " Hz")
-                + f"\uff1bP50 {number(stats.get('ble_raw_report_rate_hz_p50'), 1, ' Hz')}"
-                + f"\uff1bP95 {number(stats.get('ble_raw_report_rate_hz_p95'), 1, ' Hz')}"
-                + f"\uff1bP99 {number(stats.get('ble_raw_report_rate_hz_p99'), 1, ' Hz')}"
+                + text("\uff1b", "; ")
+                + f"P50 {number(stats.get('ble_raw_report_rate_hz_p50'), 1, ' Hz')}"
+                + text("\uff1b", "; ")
+                + f"P95 {number(stats.get('ble_raw_report_rate_hz_p95'), 1, ' Hz')}"
+                + text("\uff1b", "; ")
+                + f"P99 {number(stats.get('ble_raw_report_rate_hz_p99'), 1, ' Hz')}"
             )
         elif full_firmware_diagnostics:
             details.append(text(
@@ -5689,8 +5693,10 @@ class GamepadTestWindow:
             details.append(
                 text("\u684c\u9762\u7aef\u8f38\u5165\u9593\u9694\uff1a", "Desktop input intervals: ")
                 + f"P50 {number(interval_p50, 2, ' ms')}"
-                + f"\uff1bP95 {number(stats.get('input_interval_ms_p95'), 2, ' ms')}"
-                + f"\uff1bP99 {number(stats.get('input_interval_ms_p99'), 2, ' ms')}"
+                + text("\uff1b", "; ")
+                + f"P95 {number(stats.get('input_interval_ms_p95'), 2, ' ms')}"
+                + text("\uff1b", "; ")
+                + f"P99 {number(stats.get('input_interval_ms_p99'), 2, ' ms')}"
             )
 
         if full_firmware_diagnostics:
@@ -5711,7 +5717,7 @@ class GamepadTestWindow:
                 )
                 + text("\uff1b\u6700\u5927 ", "; maximum ")
                 + f"{stats.get('source_gap_max_ms', 0)} ms"
-                + "\uff1b"
+                + text("\uff1b", "; ")
                 + gap_state
             )
             details.append(
@@ -5771,7 +5777,8 @@ class GamepadTestWindow:
                 text("\u97cc\u9ad4\u81ea\u6e2c\uff1a", "Firmware self-tests: ")
                 + f"{stats.get('self_test_replies', 0)} "
                 + text("\u9805\u5df2\u56de\u8986", "replies")
-                + f"\uff1b{stats.get('self_test_failures', 0)} "
+                + text("\uff1b", "; ")
+                + f"{stats.get('self_test_failures', 0)} "
                 + text("\u9805\u672a\u5b8c\u6210", "incomplete")
             )
 
@@ -7836,6 +7843,11 @@ class GamepadTestWindow:
             self.aim_pane.set_visible(False)
             self.aim_pane = None
         if self.diagnostic_session.running:
+            if self._diagnostic_firmware_source == "bridge":
+                try:
+                    enqueue_controller_command("diagnostic_stop")
+                except OSError:
+                    pass  # closing must not depend on the command queue
             self.diagnostic_session.stop("window_closed")
         self.diagnostic_reader.stop(timeout=0.5)
         self._cancel_raw_hid_countdown()

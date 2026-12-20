@@ -1675,7 +1675,8 @@ class StickCurveEditor(ttk.Frame):
         ttk.Label(
             content,
             text=(
-                f"{tr('允許範圍')}：{min_x:.3f} ～ {max_x:.3f}"
+                f"{tr('允許範圍')}{tr('：')}"
+                f"{min_x:.3f}{tr(' ～ ')}{max_x:.3f}"
             ),
         ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 6))
 
@@ -1686,7 +1687,7 @@ class StickCurveEditor(ttk.Frame):
         y_entry.grid(row=3, column=1, sticky="ew", pady=3)
         ttk.Label(
             content,
-            text=f"{tr('允許範圍')}：0.000 ～ 1.000",
+            text=f"{tr('允許範圍')}{tr('：')}0.000{tr(' ～ ')}1.000",
         ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(0, 8))
 
         help_frame = ttk.LabelFrame(
@@ -5332,8 +5333,8 @@ class ConfigGUI:
             content,
             text=(
                 self.tr("S2P-XInput-Lite 有新版本可用。")
-                + f"\n\n{self.tr('目前版本')}：v{VERSION}\n"
-                + f"{self.tr('最新版本')}：v{release.version}\n\n"
+                + f"\n\n{self.tr('目前版本')}{self.tr('：')}v{VERSION}\n"
+                + f"{self.tr('最新版本')}{self.tr('：')}v{release.version}\n\n"
                 + self.tr(
                     "按下「開啟下載頁」後，請從官方 GitHub Release "
                     "下載並手動解壓縮更新。"
@@ -5645,8 +5646,8 @@ class ConfigGUI:
                 "starting", "searching", "disconnected", "idle_disconnected"
             ):
                 color = "#D97A00"
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            pass
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            pass  # an unreadable status must not stop the next poll
 
         self.controller_status_label.config(
             text=self.tr(text), fg=color
@@ -8521,7 +8522,7 @@ class ConfigGUI:
             except OSError as exc:
                 LOGGER.warning("Profile renamed, but its saved versions were not moved: %s", exc)
             self.refresh_profile_list(self.active_profile)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, configparser.Error) as exc:
             messagebox.showerror(
                 self.tr("無法重新命名方案"),
                 str(exc),
@@ -8832,6 +8833,15 @@ class ConfigGUI:
         )
         variable._s2p_custom_mapping_tracked = True
 
+    def _layer_message_name(self, layer, index):
+        """Name one mapping layer in a line that ``tr`` translates afterwards.
+
+        English quotes the user's own name, which keeps it untranslated.
+        """
+        if self.language == "en":
+            return '"{}"'.format(layer.get("name", f"Layer {index}"))
+        return str(layer.get("name", f"映射層 {index}"))
+
     def _find_pending_custom_mappings(self):
         """找出仍停在 CUSTOM_KEYBOARD 選項、尚未完成錄製的欄位。"""
 
@@ -8850,9 +8860,7 @@ class ConfigGUI:
                     )
 
         for layer_index, layer in enumerate(self.mapping_layers, start=1):
-            layer_name = str(
-                layer.get("name", f"映射層 {layer_index}")
-            )
+            layer_name = self._layer_message_name(layer, layer_index)
             for switch_name, value in layer.get("buttons", {}).items():
                 if self._is_pending_custom_mapping(value):
                     pending.append(f"{layer_name} / {switch_name}")
@@ -8931,9 +8939,7 @@ class ConfigGUI:
                     )
 
         for layer_index, layer in enumerate(self.mapping_layers, start=1):
-            layer_name = str(
-                layer.get("name", f"映射層 {layer_index}")
-            )
+            layer_name = self._layer_message_name(layer, layer_index)
             buttons = layer.get("buttons", {})
             if not isinstance(buttons, dict):
                 invalid.append(f"{layer_name} / buttons: 按鍵映射資料類型不正確")
@@ -9547,12 +9553,15 @@ class ConfigGUI:
         entry = ttk.Entry(content, textvariable=input_var, width=18)
         entry.grid(row=0, column=1, sticky="ew", pady=(0, 8))
 
-        range_text = f"{self.tr('設定範圍')}：{minimum:g} ～ {maximum:g}"
+        colon = self.tr("：")
+        range_text = (
+            f"{self.tr('設定範圍')}{colon}{minimum:g}{self.tr(' ～ ')}{maximum:g}"
+        )
         if allowed_values:
             rendered = ", ".join(f"{float(value):g}" for value in allowed_values)
-            range_text += f"\n{self.tr('拉桿可選值')}：{rendered}"
+            range_text += f"\n{self.tr('拉桿可選值')}{colon}{rendered}"
         elif step:
-            range_text += f"\n{self.tr('步進')}：{float(step):g}"
+            range_text += f"\n{self.tr('步進')}{colon}{float(step):g}"
         ttk.Label(
             content,
             text=range_text,

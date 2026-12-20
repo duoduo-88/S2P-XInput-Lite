@@ -935,6 +935,10 @@ class XInputController:
                 "_rotor_drive": self._rotor_drive,
                 "_rotor_time": self._rotor_time,
                 "desktop_output_backend": self.desktop_output_backend,
+                # An extension tool may press a key on its own thread after
+                # the release above.  Only the manager that pressed it can
+                # release it again, so the same one stays in charge.
+                "_desktop_output": self._desktop_output,
             }
             replacement_state = dict(snapshot.__dict__)
             replacement_state.update(preserved)

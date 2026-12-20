@@ -3409,5 +3409,37 @@ class NativeSamplerTests(unittest.TestCase):
         self.assertAlmostEqual(rate, 8000.0)
 
 
+class DiagnosticWindowCloseTests(unittest.TestCase):
+    def _close(self, source, running=True, queue_error=None):
+        import gamepad_test_window
+
+        window = object.__new__(gamepad_test_window.GamepadTestWindow)
+        window.__dict__.update(
+            _trail_raster_worker=None, aim_pane=None, window=None, telemetry=None,
+            native_sampler=None, _parameter_editor_window=None,
+            _diagnostic_firmware_source=source,
+            diagnostic_session=Mock(running=running),
+            diagnostic_reader=Mock(), raw_hid_probe=Mock(),
+            _cancel_raw_hid_countdown=Mock(), _stop_raw_hid_stream=Mock(),
+            stop_rumble=Mock(), _disable_high_resolution_timer=Mock(),
+        )
+        with patch.object(
+            gamepad_test_window, "enqueue_controller_command", side_effect=queue_error
+        ) as enqueue:
+            window.close()
+        window.stop_rumble.assert_called_once_with()
+        return [item.args for item in enqueue.call_args_list]
+
+    def test_closing_during_a_bridge_diagnosis_stops_the_connector_polling(self):
+        self.assertEqual(self._close("bridge"), [("diagnostic_stop",)])
+        self.assertEqual(
+            self._close("bridge", queue_error=OSError("busy")), [("diagnostic_stop",)]
+        )
+
+    def test_closing_otherwise_sends_no_diagnostic_command(self):
+        self.assertEqual(self._close("bridge", running=False), [])
+        self.assertEqual(self._close("standalone"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

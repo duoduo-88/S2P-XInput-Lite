@@ -288,12 +288,14 @@ def _parse_one(spec: SettingSpec, value: Any) -> Any:
 def _range_error(section: str, key: str, value: Any, spec: SettingSpec):
     minimum = spec.minimum
     maximum = spec.maximum
+    # str.capitalize() would also lowercase names such as HF and X.
+    label_en = spec.label_en[:1].upper() + spec.label_en[1:]
     return SettingValidationError(
         section,
         key,
         value,
         f"{spec.label_zh}必須介於 {minimum:g} ～ {maximum:g}。",
-        f"{spec.label_en.capitalize()} must be between {minimum:g} and {maximum:g}.",
+        f"{label_en} must be between {minimum:g} and {maximum:g}.",
     )
 
 
@@ -379,7 +381,7 @@ def _validate_cross_fields(section: str, values: dict[str, Any], *, strict: bool
                     section,
                     "outer_deadzone",
                     outer,
-                    f"{side_zh}中心死區與外圍死區總和必須小於 1.00",
+                    f"{side_zh}中心死區與外圍死區總和必須小於 1.00。",
                     f"{side_en} center and outer deadzones must total less than 1.00.",
                 )
             values["deadzone"], values["outer_deadzone"] = (

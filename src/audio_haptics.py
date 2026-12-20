@@ -1236,9 +1236,11 @@ class AudioHaptics:
         self._stream = None
         self._audio = None
         self._stop_event = threading.Event()
-        self._lifecycle_lock = threading.Lock()
+        # Reentrant: a finished capture restarts itself while holding it.
+        self._lifecycle_lock = threading.RLock()
         self._generation = 0
         self._restart_after_exit = False
+        self._closed = False
         self._apply_config(config)
 
     def _apply_config(self, config):
@@ -1313,6 +1315,7 @@ class AudioHaptics:
         if self.mode == "GAME":
             return False
         with self._lifecycle_lock:
+            self._closed = False
             thread = self._thread
             if thread is not None and thread.is_alive():
                 if self._stop_event.is_set() or not self._running:
@@ -1338,6 +1341,8 @@ class AudioHaptics:
 
     def close(self):
         with self._lifecycle_lock:
+            # Also cancels a retry that capture has already decided on.
+            self._closed = True
             self._restart_after_exit = False
             self._running = False
             self._stop_event.set()
@@ -1422,7 +1427,10 @@ class AudioHaptics:
                 channels = mixer.channels
                 source_name = _tr(
                     "已排除 " + "、".join(self.excluded_sources),
-                    "excluding " + ", ".join(self.excluded_sources),
+                    # Quoted names are left alone by translate_text().
+                    "excluding " + ", ".join(
+                        f'"{name}"' for name in self.excluded_sources
+                    ),
                 )
             else:
                 import pyaudiowpatch as pyaudio
@@ -1591,7 +1599,6 @@ class AudioHaptics:
                     audio.terminate()
                 except Exception:
                     pass
-            restart = False
             with self._lifecycle_lock:
                 if (
                     generation == self._generation
@@ -1604,11 +1611,14 @@ class AudioHaptics:
                     self._thread = None
                     restart = (
                         (self._restart_after_exit or retry)
+                        and not self._closed
                         and self.mode in ("AUDIO", "MIX")
                     )
                     self._restart_after_exit = False
-            if restart:
-                self.start()
+                    if restart:
+                        # Under the lock, so close() runs either before this
+                        # check or after the new thread can be stopped.
+                        self.start()
 
     def _default_loopback_device(self, pyaudio, audio=None):
         audio = self._audio if audio is None else audio
@@ -1790,6 +1800,9 @@ class AudioHaptics:
                 rolling_stereo[:] = 0.0
                 output_idle = True
                 continue
+            if not np.isfinite(samples).all():
+                # One NaN or infinity would stay in the hearing filter for good.
+                samples = np.nan_to_num(samples, nan=0.0, posinf=0.0, neginf=0.0)
             mono = _downmix(samples)
             if self.low_cut_hz != low_cut:
                 low_cut = self.low_cut_hz

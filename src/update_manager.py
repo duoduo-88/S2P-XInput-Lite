@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import http.client
 import json
 import re
 import urllib.error
@@ -98,6 +99,7 @@ def check_latest_release(
         ValueError,
         TypeError,
         urllib.error.URLError,
+        http.client.HTTPException,  # e.g. the connection ended mid-response
     ) as exc:
         raise UpdateCheckError(f"Could not query the latest release: {exc}") from exc
 
