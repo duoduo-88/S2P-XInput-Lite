@@ -75,6 +75,29 @@ class FirmwareUsbModesTests(unittest.TestCase):
         host_tests.BridgeFirmwareWatchdogTests.compile_and_run(
             self, ROOT / 'tests/firmware_combo_target_test.c', 'combo_target')
 
+    def test_channel_teardown_and_reuse_across_cores(self):
+        source = (MAIN / 'main.c').read_text(encoding='utf-8')
+        runtime = (MAIN / 'standalone_xinput.c').read_text(encoding='utf-8')
+        functions = [
+            extract_function(runtime, 'standalone_xinput_forget_channel'),
+            re.search(r'^static uint32_t s_forget_channel_mask;', source, re.M).group(),
+            *(extract_function(source, name) for name in (
+                'clear_channel_state', 'pump_forgotten_channels',
+                'pump_standalone_auto_conn', 'open_event_matches_slot')),
+        ]
+        output = ROOT / 'build/bridge-host-tests'
+        output.mkdir(parents=True, exist_ok=True)
+        (output / 'firmware_channel_reuse.inc').write_text(
+            '\n'.join(functions), encoding='utf-8')
+        host_tests.BridgeFirmwareWatchdogTests.compile_and_run(
+            self, ROOT / 'tests/firmware_channel_reuse_test.c', 'channel_reuse')
+        loop = extract_function(source, 'cdc_task')
+        self.assertLess(loop.index('pump_forgotten_channels();'),
+                        loop.index('standalone_xinput_pump();'))
+        self.assertIn('pump_standalone_auto_conn();', loop)
+        self.assertIn('if (!open_event_matches_slot(ch, param->open.remote_bda))',
+                      extract_function(source, 'gattc_cb'))
+
     def test_actual_mode_migration_and_failure_recovery(self):
         source = (MAIN / 'standalone_xinput.c').read_text(encoding='utf-8')
         functions = [extract_function(source, name) for name in (

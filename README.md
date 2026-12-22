@@ -237,7 +237,7 @@ switching, gyro mouse, or BLE HID.
 - Connection and **Pin** feedback use two short pulses (LF `225`, HF `481`,
   amplitude `800`) on every transport. HF `481` is only for this cue.
 - Before flashing, the application compares the ESP32 firmware with the bundled
-  `S2P-FW 1.0.11` and checks for a real 16 MB flash chip. Smaller or unknown
+  `S2P-FW 1.0.12` and checks for a real 16 MB flash chip. Smaller or unknown
   sizes are rejected.
 - In Bridge mode, the ESP32 releases BLE after 3 seconds without CDC or 8
   seconds without a host heartbeat. See the

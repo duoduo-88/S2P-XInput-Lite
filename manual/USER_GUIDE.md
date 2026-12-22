@@ -9,7 +9,7 @@ rumble. The bundled Gamepad Tester checks input, rumble, and report rate, and
 includes an Aim Test.
 
 This guide covers desktop **v0.8** and the bundled ESP32-S3 firmware
-**S2P-FW 1.0.11**. Screenshots show the English interface. Select **中／En** at
+**S2P-FW 1.0.12**. Screenshots show the English interface. Select **中／En** at
 the lower left of the main window to switch languages. Profiles and values in
 the screenshots are examples.
 
@@ -1488,7 +1488,7 @@ data, choose the interface whose values change when you move the controller.
 
 In Bridge mode the test briefly uses the main program's serial connection. In
 standalone mode it opens the ESP32's diagnostic channel directly. The full
-diagnostic commands require the bundled S2P-FW 1.0.11.
+diagnostic commands require the bundled S2P-FW 1.0.12.
 
 ### 8.9 About
 
@@ -1567,7 +1567,7 @@ firmware version…" for a few seconds.
 
 ![Confirm the firmware version](assets/v0.8.2/flash-confirm.png)
 
-The confirmation lists the installed version and the bundled **S2P-FW 1.0.11**.
+The confirmation lists the installed version and the bundled **S2P-FW 1.0.12**.
 Choose **Yes** to continue or **No** to cancel. If the version check paused the
 connector, canceling resumes it. You can also reflash the same version.
 
@@ -1649,7 +1649,7 @@ for the completion message before closing the program or starting another operat
 
 1. Choose the profile to write, finish your changes, and select **Save/Apply**.
    Changes to `System Default` must first be saved with **Save New**.
-2. Check that the ESP32 is connected and has the bundled S2P-FW 1.0.11.
+2. Check that the ESP32 is connected and has the bundled S2P-FW 1.0.12.
 3. Select **ESP32 ▼ → Write and enable standalone**.
 4. Review the compatibility notice. If the profile uses Windows-only outputs,
    cancel to change them or confirm skipping the unsupported items.
@@ -1711,7 +1711,7 @@ are not supported. For hardware validation status, see
 
 ### 9.8 Build your own firmware
 
-The bundled S2P-FW 1.0.11 comes with its complete source. You can change it to
+The bundled S2P-FW 1.0.12 comes with its complete source. You can change it to
 suit your needs, rebuild it, and flash the result with **Flash custom
 firmware…**. The source is in:
 

@@ -41,6 +41,7 @@ static void cancel_usb_wait(void) {}
 static void note_usb_wait_if_pending(void) {}
 static void finish_usb_wait(void) {}
 static void pump_gatt_outputs(void) {}
+static void pump_forgotten_channels(void) {}
 #include "firmware_usb_recovery_functions.inc"
 static void queue_incoming(int channel, uint32_t buttons, int64_t now) {
     uint8_t raw[16]={0};

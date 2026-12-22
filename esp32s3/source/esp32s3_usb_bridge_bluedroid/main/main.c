@@ -66,7 +66,7 @@
 static const char *TAG = "S3_BLUEDROID";
 
 #define APP_FIRMWARE_PRODUCT      "S2P-FW"
-#define APP_FIRMWARE_VERSION      "1.0.11"
+#define APP_FIRMWARE_VERSION      "1.0.12"
 #define APP_PROTOCOL_NAME         "s2p_bridge"
 #define APP_PROTOCOL_VERSION      "1.0.0"
 #define EXPECTED_FIRMWARE_PROFILE "s2p_usb_bridge"
@@ -93,6 +93,8 @@ static standalone_output_mode_t s_active_output_mode;
  * descriptor. A change takes effect after restart. */
 static bool s_bridge_hid_enabled;
 static bool s_bridge_hid_active;
+/* Mailbox: the scan callback fills the request only while this is false,
+ * cdc_task clears it only after the request has been used. */
 static bool s_standalone_auto_conn_pending;
 static bool s_standalone_auto_conn_pair_required;
 static char s_standalone_auto_conn[32];
@@ -1128,6 +1130,8 @@ static uint32_t next_channel_generation(void) {
     }
     return generation;
 }
+/* Channels whose controller state cdc_task still has to drop. */
+static uint32_t s_forget_channel_mask;
 static void clear_channel_state(int ch) {
     if (ch < 0 || ch >= MAX_CH) return;
     esp_gatt_if_t keep = s_ch[ch].gattc_if;
@@ -1146,6 +1150,22 @@ static void clear_channel_state(int ch) {
     memset(&s_ch[ch], 0, sizeof(s_ch[ch]));
     s_ch[ch].gattc_if = keep;
     s_ch[ch].generation = generation;
+    __atomic_fetch_or(&s_forget_channel_mask, 1u << ch, __ATOMIC_RELEASE);
+    if (s_cdc_task_h) xTaskNotifyGive(s_cdc_task_h);
+}
+/*
+ * clear_channel_state also runs in the Bluetooth task, possibly while cdc_task
+ * is halfway through a report from that channel. That report would claim the
+ * channel again and leave its buttons held after the disconnect, so forget the
+ * channel once more here, where no report can be in progress.
+ */
+static void pump_forgotten_channels(void) {
+    uint32_t mask = __atomic_exchange_n(
+        &s_forget_channel_mask, 0u, __ATOMIC_ACQUIRE
+    );
+    for (int ch = 0; ch < MAX_CH; ch++) {
+        if (mask & (1u << ch)) standalone_xinput_forget_channel(ch);
+    }
 }
 static bool standalone_has_link(void) {
     if (!s_standalone_mode) return false;
@@ -1543,6 +1563,20 @@ static void do_conn(char *args, bool standalone_pair_required) {
     } else if (!stop_requested && s_cdc_task_h) {
         xTaskNotifyGive(s_cdc_task_h);
     }
+}
+
+/* Release the mailbox last: do_conn has reserved the slot by then, so repeated
+ * advertisements can neither rewrite the text being parsed nor queue a second
+ * connection to the same controller. */
+static void pump_standalone_auto_conn(void) {
+    if (
+        s_pending_conn >= 0 ||
+        !__atomic_load_n(&s_standalone_auto_conn_pending, __ATOMIC_ACQUIRE)
+    ) return;
+    do_conn(s_standalone_auto_conn, s_standalone_auto_conn_pair_required);
+    __atomic_store_n(
+        &s_standalone_auto_conn_pending, false, __ATOMIC_RELEASE
+    );
 }
 
 static void do_inputsrc(char *args) {  // inputsrc <ch> <fd2|legacy>
@@ -2779,6 +2813,7 @@ void tinyusb_cdc_rx_callback(int itf, cdcacm_event_t *event) {
 static void cdc_task(void *arg) {
     (void)arg;
     for (;;) {
+        pump_forgotten_channels();
         pump_gatt_outputs();
         pump_mode_chords();
         standalone_xinput_pump();
@@ -2796,12 +2831,7 @@ static void cdc_task(void *arg) {
         if (standalone_xinput_idle_disconnect_due()) {
             do_disc_all();
         }
-        if (s_standalone_auto_conn_pending && s_pending_conn < 0) {
-            bool pair_required = s_standalone_auto_conn_pair_required;
-            s_standalone_auto_conn_pending = false;
-            s_standalone_auto_conn_pair_required = false;
-            do_conn(s_standalone_auto_conn, pair_required);
-        }
+        pump_standalone_auto_conn();
         // Deferred 3rd-link open: the existing links were widened to 15ms in do_conn;
         // open the 3rd once that has settled (scan is already stopped by then).
         if (
@@ -3212,6 +3242,16 @@ static void mark_channel_ready(int ch) {
     }
 }
 
+/*
+ * The connect watchdog frees a slot after 12 s, but Bluedroid cannot cancel an
+ * open in progress and only reports it after up to 30 s. By then the slot may
+ * belong to another controller, which that late result must not touch.
+ */
+static bool open_event_matches_slot(int ch, const uint8_t *remote_bda) {
+    return s_ch[ch].used &&
+        memcmp(s_ch[ch].bda, remote_bda, sizeof(esp_bd_addr_t)) == 0;
+}
+
 static void gattc_cb(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
                      esp_ble_gattc_cb_param_t *param) {
     if (event == ESP_GATTC_REG_EVT) {
@@ -3301,7 +3341,7 @@ static void gattc_cb(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
 
     switch (event) {
     case ESP_GATTC_OPEN_EVT:
-        if (!s_ch[ch].used) {
+        if (!open_event_matches_slot(ch, param->open.remote_bda)) {
             esp_ble_gattc_close(gattc_if, param->open.conn_id);
             break;
         }
@@ -3661,7 +3701,11 @@ static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) 
             r->scan_rst.ble_adv, &reconnect_mac
         );
 
-        if (s_standalone_mode && !s_standalone_auto_conn_pending) {
+        if (
+            s_standalone_mode && !__atomic_load_n(
+                &s_standalone_auto_conn_pending, __ATOMIC_ACQUIRE
+            )
+        ) {
             int used = 0;
             ch_count(&used, NULL);
             bool controller_targets_this_host =
@@ -3680,7 +3724,9 @@ static void gap_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) 
                 );
                 s_standalone_auto_conn_pair_required =
                     (reconnect_mac == 0);
-                s_standalone_auto_conn_pending = true;
+                __atomic_store_n(
+                    &s_standalone_auto_conn_pending, true, __ATOMIC_RELEASE
+                );
                 if (s_cdc_task_h) xTaskNotifyGive(s_cdc_task_h);
             }
         }
