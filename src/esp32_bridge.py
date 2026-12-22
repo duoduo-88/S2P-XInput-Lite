@@ -1641,6 +1641,13 @@ class ESP32Bridge:
 
                 break
 
+            except (TypeError, AttributeError):
+                # close() drops pyserial's overlapped state; a read caught in
+                # that moment fails like this instead of with SerialException.
+                if self.running and self.serial is port:
+                    raise
+                break
+
             # Parse every complete CDC frame already present before dispatching
             # controller input.  A single input report may take the direct idle
             # path; multiple reports are submitted together so stale stick/IMU
