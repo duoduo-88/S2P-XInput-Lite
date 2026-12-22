@@ -90,6 +90,19 @@ class GuiPersistenceTests(unittest.TestCase):
         gui.on_profile_popdown_unmap(gui._profile_popdown)
         self.assertFalse(int(gui.root.tk.call("winfo", "exists", menu)))
 
+    def test_popdown_menu_stays_on_the_monitor_of_the_list(self):
+        gui = self._popdown_gui()
+        menu = gui._profile_popdown_menu
+        # A second monitor left of the primary one has negative coordinates.
+        with patch.object(
+            config_gui, "_get_widget_work_area", return_value=(-1920, 0, 0, 1040)
+        ):
+            gui.show_profile_popdown_menu("Mine", -900, 1030)
+        call = gui.root.tk.call
+        x, y = int(call("winfo", "x", menu)), int(call("winfo", "y", menu))
+        self.assertEqual(x, -900)
+        self.assertEqual(y, 1030 - int(call("winfo", "reqheight", menu)))
+
     def test_profile_context_menu_commands_keep_right_clicked_profile(self):
         class Menu:
             def __init__(self):

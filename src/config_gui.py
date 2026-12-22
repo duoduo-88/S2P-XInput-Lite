@@ -1606,6 +1606,9 @@ class StickCurveEditor(ttk.Frame):
             return
 
         default_x, default_y = self.default_curve[index]
+        # A moved neighbor may lie past the default; keep the points in order.
+        min_x, max_x = self.point_x_bounds(index)
+        default_x = round(max(min_x, min(max_x, default_x)), 3)
 
         self.curve_vars[
             index
@@ -1763,12 +1766,11 @@ class StickCurveEditor(ttk.Frame):
         width = 440
         height = window.winfo_reqheight()
         owner.update_idletasks()
-        screen_width = window.winfo_screenwidth()
-        screen_height = window.winfo_screenheight()
+        left, top, right, bottom = _get_widget_work_area(owner)
         x = owner.winfo_rootx() + (owner.winfo_width() - width) // 2
         y = owner.winfo_rooty() + (owner.winfo_height() - height) // 2
-        x = max(10, min(x, screen_width - width - 10))
-        y = max(10, min(y, screen_height - height - 45))
+        x = max(left + 10, min(x, right - width - 10))
+        y = max(top + 10, min(y, bottom - height - 45))
         window.geometry(f"{width}x{height}+{x}+{y}")
         window.deiconify()
         x_entry.focus_set()
@@ -8455,11 +8457,10 @@ class ConfigGUI:
         call("update", "idletasks")
         width = int(call("winfo", "reqwidth", menu))
         height = int(call("winfo", "reqheight", menu))
-        screen_width = int(call("winfo", "screenwidth", menu))
-        screen_height = int(call("winfo", "screenheight", menu))
-        x = max(0, min(x_root, screen_width - width))
-        y = y_root if y_root + height <= screen_height else y_root - height
-        call("wm", "geometry", menu, f"+{x}+{max(0, y)}")
+        left, top, right, bottom = _get_widget_work_area(self.profile_combo)
+        x = max(left, min(x_root, right - width))
+        y = y_root if y_root + height <= bottom else y_root - height
+        call("wm", "geometry", menu, f"+{x}+{max(top, y)}")
         call("wm", "deiconify", menu)
         call("raise", menu)
 
@@ -8606,7 +8607,7 @@ class ConfigGUI:
                 latest = load_config(CONFIG_PATH)
                 latest.set("gui", "language", self.language)
                 atomic_write_config(latest, CONFIG_PATH)
-        except OSError as exc:
+        except (OSError, ValueError, configparser.Error) as exc:
             messagebox.showerror(
                 "儲存失敗",
                 f"無法安全寫入 config.ini。\n\n錯誤資訊：{exc}"
@@ -8703,7 +8704,7 @@ class ConfigGUI:
             self.config.set("gui", "idle_disconnect_minutes", str(minutes))
             self.idle_disconnect_minutes = minutes
             enqueue_controller_command("reload_settings")
-        except OSError as exc:
+        except (OSError, ValueError, configparser.Error) as exc:
             messagebox.showerror(
                 self.tr("儲存失敗"),
                 self.tr("無法安全寫入 config.ini。\n\n錯誤資訊：{error}")

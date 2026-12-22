@@ -5,6 +5,7 @@ commands.  The connector owns the pipe server and reports per-tool state in
 controller_status.json, which this window reads twice per second while open.
 """
 
+import configparser
 import json
 import subprocess
 import threading
@@ -405,7 +406,7 @@ def show_permission_prompt(gui, tool, capabilities, connector_status=None):
         settings = answer_permission_request(current, tool.tool_id, allowed, declined)
         try:
             apply_extension_settings(gui, settings)
-        except OSError as exc:
+        except (OSError, ValueError, configparser.Error) as exc:
             messagebox.showerror(
                 tr("儲存失敗"),
                 tr("無法安全寫入 config.ini。\n\n錯誤資訊：{error}").format(error=exc),
@@ -666,7 +667,7 @@ def open_extensions_window(gui):
     def persist(settings):
         try:
             apply_extension_settings(gui, settings)  # reloads this window
-        except OSError as exc:
+        except (OSError, ValueError, configparser.Error) as exc:
             messagebox.showerror(
                 tr("儲存失敗"),
                 tr("無法安全寫入 config.ini。\n\n錯誤資訊：{error}").format(error=exc),

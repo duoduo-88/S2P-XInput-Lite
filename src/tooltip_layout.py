@@ -7,6 +7,8 @@ import re
 import tkinter as tk
 from tkinter import font as tkfont
 
+from gamepad_aim_display import window_work_area
+
 
 _CLOSING_PUNCTUATION = frozenset("，。；：！？、,.；:!?)]}）》】」』")
 _OPENING_PUNCTUATION = frozenset("([{（《【「『")
@@ -171,11 +173,15 @@ class HoverTip:
             tip.withdraw()
             tip.overrideredirect(True)
             tip.transient(owner)
-            screen_width = self.widget.winfo_screenwidth()
-            screen_height = self.widget.winfo_screenheight()
+            try:
+                left, top, right, bottom = window_work_area(self.widget.winfo_id())
+            except OSError:
+                left, top = 0, 0
+                right = self.widget.winfo_screenwidth()
+                bottom = self.widget.winfo_screenheight()
             effective_wrap = min(
                 self.wraplength,
-                max(160, screen_width - 32),
+                max(160, right - left - 32),
             )
             label = tk.Label(
                 tip,
@@ -199,8 +205,8 @@ class HoverTip:
             height = tip.winfo_reqheight()
             x = self.widget.winfo_rootx() + 25
             y = self.widget.winfo_rooty() + 25
-            x = max(5, min(x, screen_width - width - 5))
-            y = max(5, min(y, screen_height - height - 5))
+            x = max(left + 5, min(x, right - width - 5))
+            y = max(top + 5, min(y, bottom - height - 5))
             tip.geometry(f"+{x}+{y}")
             tip.deiconify()
             self._window = tip

@@ -973,6 +973,21 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertFalse(self.gui.has_unsaved_changes())
         self.pump()
 
+    def test_unreadable_config_still_reports_and_finishes_the_language_switch(self):
+        broken = config_gui.configparser.ParsingError("config.ini")
+        language = self.gui.language
+        with (
+            patch.object(config_gui, "load_config", side_effect=broken),
+            patch.object(config_gui.messagebox, "showerror") as error,
+        ):
+            self.gui.toggle_language()
+            self.gui.set_idle_disconnect_minutes(15)
+        self.assertEqual(error.call_count, 2)
+        self.assertNotEqual(self.gui.language, language)
+        self.assertEqual(
+            self.gui.write_esp32_button.cget("text"), self.gui.tr("寫入 ESP32")
+        )
+
     def test_language_toggle_and_invalid_input_recovery(self):
         self.gui.lf_strength_var.set("0.39")
         self.gui.button_vars["A"].set("KEYBOARD:CTRL+A")

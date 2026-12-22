@@ -33,7 +33,7 @@ from config_utils import (
     is_protected_profile, load_config, profile_path, read_profile,
 )
 from gamepad_aim import AimTestPane
-from gamepad_aim_display import window_refresh_rate
+from gamepad_aim_display import window_refresh_rate, window_work_area
 from gamepad_aim_feedback import AimFeedback
 from gamepad_aim_gpu import Direct2DAimRenderer
 from gamepad_aim_history import AimHistory
@@ -4222,10 +4222,13 @@ class GamepadTestWindow:
         try:
             x = owner.winfo_rootx() + (owner.winfo_width() - width) // 2
             y = owner.winfo_rooty() + (owner.winfo_height() - height) // 2
-            screen_width = owner.winfo_screenwidth()
-            screen_height = owner.winfo_screenheight()
-            x = max(0, min(screen_width - width, x))
-            y = max(0, min(screen_height - height, y))
+            try:
+                left, top, right, bottom = window_work_area(owner.winfo_id())
+            except OSError:
+                left, top = 0, 0
+                right, bottom = owner.winfo_screenwidth(), owner.winfo_screenheight()
+            x = max(left, min(right - width, x))
+            y = max(top, min(bottom - height, y))
             dialog.geometry(f"{width}x{height}+{x}+{y}")
         except tk.TclError:
             pass
