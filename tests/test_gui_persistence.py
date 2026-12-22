@@ -1148,6 +1148,27 @@ class GuiPersistenceTests(unittest.TestCase):
             self.assertEqual(config_path.read_bytes(), original_config)
             self.assertEqual(gui.active_profile, "Old")
 
+    def test_active_profile_can_be_renamed_to_a_name_with_a_percent_sign(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config_path = root / "config.ini"
+            profile_dir = root / "profiles"
+            profile_dir.mkdir()
+            config = config_gui.load_config(config_path)
+            config_gui.save_profile(config, "Old", profile_dir)
+            gui = object.__new__(config_gui.ConfigGUI)
+            gui.active_profile = "Old"
+            gui.config = config
+            with (
+                patch.object(config_gui, "CONFIG_PATH", config_path),
+                patch.object(config_gui, "PROFILE_DIR", profile_dir),
+            ):
+                gui.rename_active_profile_transaction("Old", "50% aim")
+            self.assertEqual(gui.active_profile, "50% aim")
+            self.assertTrue((profile_dir / "50% aim.ini").is_file())
+            for saved in (gui.config, config_gui.load_config(config_path)):
+                self.assertEqual(saved.get("gui", "active_profile"), "50% aim")
+
     def test_profile_switch_refreshes_active_file_fingerprint(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

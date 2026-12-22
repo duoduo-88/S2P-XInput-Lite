@@ -29,6 +29,7 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from config_utils import get_config_text, set_config_text
 from desktop_output import VK_KEYS
 from hardware_desktop_output import HardwareOutputError
 from switch2_input import SWITCH_BUTTONS
@@ -251,7 +252,7 @@ def load_extension_settings(config) -> ExtensionSettings:
         if not section.startswith(TOOL_SECTION_PREFIX):
             continue
         tool_id = section[len(TOOL_SECTION_PREFIX):].strip()
-        path = str(config.get(section, "path", fallback="")).strip()
+        path = get_config_text(config, section, "path").strip()
         if not tool_id or not path:
             continue
         try:
@@ -270,7 +271,7 @@ def load_extension_settings(config) -> ExtensionSettings:
             declined=_capability_list(config.get(section, "declined", fallback="")),
         )))
     entries.sort(key=lambda item: item[0])
-    legacy_path = str(config.get(SETTINGS_SECTION, "tool_path", fallback="")).strip()
+    legacy_path = get_config_text(config, SETTINGS_SECTION, "tool_path").strip()
     if legacy_path and not entries:
         # Single-tool settings from an earlier development build.
         entries.append((0, ToolSettings(
@@ -312,7 +313,7 @@ def store_extension_settings(config, settings: ExtensionSettings):
         section = TOOL_SECTION_PREFIX + tool.tool_id
         config.add_section(section)
         config.set(section, "order", str(order))
-        config.set(section, "path", tool.path)
+        set_config_text(config, section, "path", tool.path)
         for key in ("enabled", "auto_launch", "allow_input", "allow_read", "allow_hardware",
                     "allow_desktop"):
             config.set(section, key, "true" if getattr(tool, key) else "false")
@@ -341,6 +342,14 @@ class ExternalState:
 
 
 EMPTY_STATE = ExternalState()
+
+
+def _holds_input(state):
+    """Whether ``state`` presses or deflects anything a hung tool could leave on."""
+    return bool(
+        state.buttons or state.left_trigger or state.right_trigger
+        or any(state.left_stick or ()) or any(state.right_stick or ())
+    )
 
 
 def decode_buttons(value) -> int:
@@ -482,12 +491,23 @@ class ExtensionInputMixer:
     @property
     def has_input(self):
         with self._lock:
-            return self._state is not EMPTY_STATE or bool(self._latched)
+            return _holds_input(self._state)
+
+    @property
+    def tap_pending(self):
+        with self._lock:
+            return bool(self._latched)
+
+    def drop_stale_tap(self):
+        """Forget a finished press that no physical report has picked up."""
+        with self._lock:
+            self._latched = 0
 
     def submit(self, state: ExternalState):
         with self._lock:
             self._latched |= state.buttons & ~self._state.buttons
-            self._state = state
+            # merge_into() recognizes "nothing driven" by identity.
+            self._state = EMPTY_STATE if state == EMPTY_STATE else state
 
     def clear(self):
         with self._lock:
@@ -967,7 +987,22 @@ class _PipeInstance:
             raise ctypes.WinError(error)
         self._complete(overlapped, False, INFINITE, droppable=False)
 
+    def _raise_if_interrupted(self):
+        """Honor a stop or drop even while the tool keeps data waiting.
+
+        A read that completes at once never reaches the wait that watches
+        these events, so a flooding tool could otherwise never be ended.
+        """
+        api = _win32()
+        handles = (wintypes.HANDLE * 2)(self.server.stop_event, self.drop_event)
+        result = api["WaitForMultipleObjects"](2, handles, False, 0)
+        if result == WAIT_OBJECT_0:
+            raise _Stopping()
+        if result == WAIT_OBJECT_0 + 1:
+            raise _Dropped()
+
     def _read(self, timeout_ms=INFINITE) -> bytes:
+        self._raise_if_interrupted()
         api = _win32()
         overlapped = self._new_overlapped()
         ok = api["ReadFile"](
@@ -1108,10 +1143,14 @@ class _PipeInstance:
             # INPUT_TIMEOUT_MS (a hung tool) clears that input.  An idle tool
             # may stay connected without sending anything.
             holding = mixer.has_input or self.session.desktop_holding
-            timeout = INPUT_TIMEOUT_MS if holding else INFINITE
+            timeout = INPUT_TIMEOUT_MS if holding or mixer.tap_pending else INFINITE
             try:
                 raw = self._read(timeout)
             except _Timeout:
+                if not holding:
+                    # Already released, and no controller report took the tap.
+                    mixer.drop_stale_tap()
+                    continue
                 mixer.clear()
                 self.server.owner.set_desktop_state(self.session, *EMPTY_DESKTOP)
                 timed_out = True

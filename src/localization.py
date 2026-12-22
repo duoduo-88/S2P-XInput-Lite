@@ -2284,6 +2284,7 @@ PHRASES = (
     ("藍牙停止回呼錯誤：", "Bluetooth stop callback error: "),
     ("正在搜尋 Switch 2 Pro Controller...", "Searching for Switch 2 Pro Controller..."),
     ("已配對的手把請按任意按鍵喚醒；第一次配對請按住 SYNC。", "Press any button to wake a paired controller; hold SYNC for first-time pairing."),
+    ("找不到 Switch 2 BLE Service。", "Switch 2 BLE service not found."),
     ("找不到 Switch 2 Pro Controller。", "Switch 2 Pro Controller not found."),
     ("正在使用 Windows 原生藍牙連線...", "Connecting through Windows native Bluetooth..."),
     ("Switch 2 Pro Controller BLE 連線已建立，正在初始化。", "Switch 2 Pro Controller BLE connected; initializing."),
@@ -2386,6 +2387,12 @@ CONTEXT_TEXT = {
 # name is quoted in English, so that translating the English message again
 # (message boxes do) leaves the name alone.
 TEMPLATES = (
+    ("無法呼叫手把：\n{error}", "Could not call the controller:\n{error}"),
+    ("ESP32 BLE MAC：{mac}", "ESP32 BLE MAC: {mac}"),
+    (
+        "BLE 通知訂閱失敗，正在重試 ({count})：{error}",
+        "BLE notification subscription failed; retrying ({count}): {error}",
+    ),
     ("無法啟動校正程序：\n{error}", "Could not start calibration:\n{error}"),
     ("無法載入程式圖示：{error}", "Could not load the program icon: {error}"),
     ("無法啟動連接程式：\n{error}", "Could not start the connector:\n{error}"),

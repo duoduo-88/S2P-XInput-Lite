@@ -101,6 +101,7 @@ from config_utils import (
     rename_profile,
     save_profile,
     select_standalone_calibration_id,
+    set_config_text,
     validate_profile_name,
     config_file_lock,
 )
@@ -6722,7 +6723,7 @@ class ConfigGUI:
             apply_profile(latest, profile)
             if not latest.has_section("gui"):
                 latest.add_section("gui")
-            latest.set("gui", "active_profile", active)
+            set_config_text(latest, "gui", "active_profile", active)
             atomic_write_config(latest, CONFIG_PATH)
         self.config = latest
         self.active_profile = active
@@ -7100,12 +7101,12 @@ class ConfigGUI:
                         self.active_profile = renamed_name
                         if not self.config.has_section("gui"):
                             self.config.add_section("gui")
-                        self.config.set(
-                            "gui", "active_profile", renamed_name
+                        set_config_text(
+                            self.config, "gui", "active_profile", renamed_name
                         )
                         with config_file_lock():
                             latest = load_config(CONFIG_PATH)
-                            latest.set("gui", "active_profile", renamed_name)
+                            set_config_text(latest, "gui", "active_profile", renamed_name)
                             atomic_write_config(latest, CONFIG_PATH)
                     except (OSError, ValueError, configparser.Error):
                         pass
@@ -7638,7 +7639,7 @@ class ConfigGUI:
                 apply_profile(updated_config, profile)
                 if not updated_config.has_section("gui"):
                     updated_config.add_section("gui")
-                updated_config.set("gui", "active_profile", selected)
+                set_config_text(updated_config, "gui", "active_profile", selected)
                 normalize_config_in_place(updated_config)
                 atomic_write_config(updated_config, CONFIG_PATH)
             self.config = updated_config
@@ -7855,7 +7856,7 @@ class ConfigGUI:
                     apply_profile(latest, profile)
                     if not latest.has_section("gui"):
                         latest.add_section("gui")
-                    latest.set("gui", "active_profile", name)
+                    set_config_text(latest, "gui", "active_profile", name)
                     normalize_config_in_place(latest)
                     atomic_write_config(latest, CONFIG_PATH)
                 except BaseException:
@@ -7999,7 +8000,7 @@ class ConfigGUI:
                 validate_profile_mapping_targets(profile, SWITCH_BUTTONS)
                 latest = load_config(CONFIG_PATH)
                 apply_profile(latest, profile)
-                latest.set("gui", "active_profile", self.active_profile)
+                set_config_text(latest, "gui", "active_profile", self.active_profile)
                 atomic_write_config(latest, CONFIG_PATH)
             self.config = load_config(CONFIG_PATH)
             self.reload_profile_variables()
@@ -8060,7 +8061,7 @@ class ConfigGUI:
                     if not self.save_config(show_confirmation=False, changes=changes):
                         self._restore_failed_settings_save(changes, previous_config)
                         return False
-                    self.config.set("gui", "active_profile", name)
+                    set_config_text(self.config, "gui", "active_profile", name)
                     changes.write_config(self.config, CONFIG_PATH)
                     if self.profile_file_fingerprint(name) != expected_profile_fingerprint:
                         raise ValueError(
@@ -8535,14 +8536,14 @@ class ConfigGUI:
             rename_profile(selected, name, PROFILE_DIR)
             try:
                 latest = load_config(CONFIG_PATH)
-                latest.set("gui", "active_profile", name)
+                set_config_text(latest, "gui", "active_profile", name)
                 atomic_write_config(latest, CONFIG_PATH)
             except (OSError, ValueError, configparser.Error):
                 rename_profile(name, selected, PROFILE_DIR)
                 atomic_write_bytes(config_snapshot, CONFIG_PATH)
                 raise
         self.active_profile = name
-        self.config.set("gui", "active_profile", name)
+        set_config_text(self.config, "gui", "active_profile", name)
         # Renaming does not load the file's contents into the GUI. Retain the
         # loaded-content baseline so edits made during the name dialog cannot
         # silently become the version that a later Save may overwrite.

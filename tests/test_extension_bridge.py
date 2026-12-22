@@ -378,6 +378,18 @@ class SettingsTests(unittest.TestCase):
         store_extension_settings(config, ExtensionSettings(settings.tools[:1]))
         self.assertEqual(len(load_extension_settings(config).tools), 1)
 
+    def test_tool_path_may_contain_percent_signs(self):
+        for path in (r"C:\100% tools\a.exe", r"C:\%TEMP%\a.exe", r"C:\a%%b\a.exe"):
+            with self.subTest(path=path):
+                config = configparser.ConfigParser()
+                settings = ExtensionSettings((_tool("a", path),))
+                store_extension_settings(config, settings)
+                self.assertEqual(load_extension_settings(config), settings)
+        # Typed into config.ini by hand, without doubling the sign.
+        config = configparser.ConfigParser()
+        config.read_string("[extensions]\n[extensions.tool.a]\npath = C:\\100% t\\a.exe\n")
+        self.assertEqual(load_extension_settings(config).tools[0].path, r"C:\100% t\a.exe")
+
     def test_the_list_alone_decides_whether_extensions_run(self):
         self.assertFalse(ExtensionSettings().enabled)
         self.assertFalse(ExtensionSettings((_tool("a", r"C:\a.exe", enabled=False),)).enabled)
@@ -1079,6 +1091,67 @@ class NamedPipeServerTests(unittest.TestCase):
             time.perf_counter() - started, 3 * bridge.FLOOD_WINDOW_SECONDS * 0.9
         )
         client.close()
+
+    def flood(self):
+        """Keep the pipe full from a second thread, like a runaway tool."""
+        client = self.client()
+        client.connect()
+
+        def send():
+            try:
+                while True:
+                    client.state(["A"])
+            except (OSError, ValueError, AttributeError):
+                pass
+
+        thread = threading.Thread(target=send, daemon=True)
+        thread.start()
+        self.addCleanup(client._pipe.close)
+        self.addCleanup(thread.join, 2.0)
+        self.assertTrue(self.wait_for(
+            lambda: self.manager._server.messages_received > 2 * bridge.FLOOD_WINDOW_MESSAGES
+        ))
+
+    def test_flooding_client_can_be_disconnected(self):
+        self.enable(_tool("m", MACRO))
+        self.flood()
+        self.manager.disconnect("m")
+        self.assertTrue(self.wait_for(
+            lambda: self.tool_state("m").get("state") == "disconnected", timeout=1.0
+        ))
+        self.assertEqual(self.tool_state("m")["code"], "user_disconnected")
+        self.assertTrue(self.wait_for(lambda: self.hub.mixers == (), timeout=1.0))
+        self.assertEqual(self.merged().wButtons, 0)
+
+    def test_flooding_client_cannot_block_disabling_and_enabling(self):
+        self.enable(_tool("m", MACRO))
+        self.flood()
+        server = self.manager._server
+        self.manager.apply(ExtensionSettings(()))
+        self.assertFalse(server.running)
+        self.enable(_tool("m", MACRO))
+        self.assertEqual(self.manager.status()["state"], bridge.STATE_WAITING)
+
+    def test_released_tool_may_stay_silent(self):
+        self.enable(_tool("m", MACRO))
+        with patch.object(bridge, "INPUT_TIMEOUT_MS", 100):
+            client = self.client(sticks=("left",))
+            client.connect()
+            for state in ({}, {"lt": 0, "rt": 0}, {"lx": 0, "ly": 0}):
+                with self.subTest(state=state):
+                    client.state(["A"])
+                    self.assertTrue(self.wait_for(lambda: self.merged().wButtons == A))
+                    client.state([], **state)
+                    self.assertTrue(self.wait_for(lambda: self.merged().wButtons == 0))
+                    time.sleep(0.3)
+                    self.assertEqual(self.tool_state("m")["code"], "")
+            # A tap nobody read is dropped quietly instead of firing later.
+            client.state(["A"])
+            client.state([])
+            time.sleep(0.3)
+            self.assertEqual(self.tool_state("m")["code"], "")
+            self.assertEqual(self.merged().wButtons, 0)
+            client.close()
 
     def test_short_burst_is_not_throttled(self):
         self.enable(_tool("m", MACRO))

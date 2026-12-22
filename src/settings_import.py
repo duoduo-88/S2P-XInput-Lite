@@ -34,6 +34,7 @@ from config_utils import (
     load_stick_calibration,
     profile_path,
     read_profile,
+    set_config_text,
     validate_profile_name,
 )
 from mapping_layers import (
@@ -364,7 +365,7 @@ def apply_settings_import(plan: ImportPlan, *, profile_conflict="skip", layer_co
             apply_profile(candidate, fallback)
         if not candidate.has_section("gui"):
             candidate.add_section("gui")
-        candidate.set("gui", "active_profile", active)
+        set_config_text(candidate, "gui", "active_profile", active)
         # Current config owns the active runtime state; profile files retain
         # their individual imported state.  This keeps imported layer IDs in
         # sync with the newly written global layer files.
