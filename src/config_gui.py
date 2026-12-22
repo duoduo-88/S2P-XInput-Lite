@@ -5728,8 +5728,15 @@ class ConfigGUI:
         if not messagebox.askokcancel("手把尚未連線", message):
             return
         if not running:
+            old_process = getattr(self, "main_process", None)
             self.restart_main()
-            if not self._connector_running_or_starting():
+            # A connector stopped on an error stays open, so only a new
+            # process or a scheduled start means that the restart went ahead.
+            restarted = (
+                getattr(self, "_main_start_job", None) is not None
+                or self.main_process is not old_process
+            )
+            if not restarted or not self._connector_running_or_starting():
                 return  # restart_main explained why it could not start
         # restart_main() has already let an old connector write its final
         # "stopped"; only a stop reported after this point ends the wait.
@@ -13220,6 +13227,19 @@ class ConfigGUI:
                 except (tk.TclError, AttributeError):
                     pass
 
+    def _refuse_close_while_flashing(self):
+        """Keep the window that reports the result while esptool is writing."""
+        flash_process = getattr(self, "flash_process", None)
+        if flash_process is None or flash_process.poll() is not None:
+            return False
+        self._close_in_progress = False
+        messagebox.showinfo(
+            self.tr("韌體刷寫中"),
+            self.tr("韌體刷寫完成前無法關閉設定視窗。"),
+            parent=self.root,
+        )
+        return True
+
     def _perform_on_close(self):
         """關閉 GUI 前檢查未儲存設定，並清理所有子程序。"""
 
@@ -13234,14 +13254,7 @@ class ConfigGUI:
             )
             return
 
-        flash_process = getattr(self, "flash_process", None)
-        if flash_process is not None and flash_process.poll() is None:
-            self._close_in_progress = False
-            messagebox.showinfo(
-                self.tr("韌體刷寫中"),
-                self.tr("韌體刷寫完成前無法關閉設定視窗。"),
-                parent=self.root,
-            )
+        if self._refuse_close_while_flashing():
             return
 
         # 先檢查是否有尚未儲存的設定
@@ -13265,6 +13278,9 @@ class ConfigGUI:
             if not confirmed:
                 self._close_in_progress = False
                 return
+        # Flash mode may have been detected while the prompts above were open.
+        if self._refuse_close_while_flashing():
+            return
         if suppress_warning:
             # Persist only after every close confirmation succeeded. The setter
             # reloads the latest config under the shared lock, preserving any

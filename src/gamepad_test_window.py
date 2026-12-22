@@ -1862,6 +1862,7 @@ class StickPlot:
         self._bitmap_tile_live_counts = {}
         self._bitmap_render_config = None
         self._dot_item = None
+        self._dot_coords = None
         self._dynamic_deadzone_item = None
         self._dynamic_deadzone_coords = None
         self._dynamic_deadzone_visible = False
@@ -2392,9 +2393,8 @@ class GamepadTestWindow:
         self.automatic_update_checks_var = tk.BooleanVar(
             value=automatic_update_checks_enabled()
         )
-        self.update_check_status_var = tk.StringVar(
-            value=self.gui.tr("尚未檢查版本")
-        )
+        self.update_check_status_var = tk.StringVar()
+        self._set_status_text(self.update_check_status_var, "尚未檢查版本")
         self.update_check_button = None
         self._update_check_in_progress = False
         self._automatic_update_check_started = False
@@ -2407,9 +2407,8 @@ class GamepadTestWindow:
         self.diagnostic_duration_var = tk.StringVar(
             value=str(DEFAULT_DIAGNOSTIC_SECONDS)
         )
-        self.diagnostic_state_var = tk.StringVar(
-            value=self.gui.tr("尚未開始診斷")
-        )
+        self.diagnostic_state_var = tk.StringVar()
+        self._set_status_text(self.diagnostic_state_var, "尚未開始診斷")
         self.diagnostic_remaining_var = tk.StringVar(value="—")
         self.diagnostic_progress_var = tk.DoubleVar(value=0.0)
         self.diagnostic_summary_vars = {
@@ -2904,13 +2903,40 @@ class GamepadTestWindow:
         aim_modes = tuple(choice.get() for choice in aim_mode_vars())
         self._content.destroy()
         self._last_event_input_signature = self._last_rumble_notice = None
+        self._last_trigger_display_signature = None
         self._build_content(window)
+        self._retranslate_status_texts()
         for choice, value in zip(aim_mode_vars(), aim_modes):
             choice.set(value)
         self.aim_pane._reset()
         self.test_notebook.select(tab)
         self._refresh_devices(refresh_controls=True)
         self.language_button.focus_set()
+
+    def _set_status_text(self, variable, key, **fields):
+        """Show a translated status that a language switch can render again."""
+        self.__dict__.setdefault("_status_texts", {})[id(variable)] = (
+            variable, key, fields
+        )
+        text = self.gui.tr(key)
+        variable.set(text.format(**fields) if fields else text)
+
+    def _retranslate_status_texts(self):
+        """Render texts that live in variables, not widgets, in the new language."""
+        for variable, key, fields in tuple(self.__dict__.get("_status_texts", {}).values()):
+            self._set_status_text(variable, key, **fields)
+        self._update_trail_length_text()
+        if (
+            self._raw_hid_countdown_cancelled
+            or self.raw_hid_probe.read_snapshot().get("state", "idle") == "idle"
+        ):
+            # A finished measurement is written again by the next poll.
+            self.raw_hid_analysis_var.set(self.gui.tr("判讀：尚未量測。"))
+        if self._raw_hid_countdown_cancelled:
+            self.raw_hid_state_var.set(self.gui.tr("已取消量測"))
+        # The rebuilt detail box is empty; fill it from the finished session.
+        self._diagnostic_last_event_signature = None
+        self._update_diagnostic_display()
 
     def _retry_native_sampler_start(self, sampler):
         """Restart after a previous sampler generation finishes winding down."""
@@ -3147,6 +3173,8 @@ class GamepadTestWindow:
         self._raw_hid_stream_sequence = 0
         self._raw_hid_stream_latest_axes = None
         self._raw_hid_stream_latest_sample = None
+        # The next stream counts from 1 again, even for the same device.
+        self._aim_raw_stream_path = None
         self._nintendo_winmm_candidate_key = None
         self._nintendo_winmm_pair_key = None
         self._nintendo_winmm_pair_score = 0
@@ -3509,7 +3537,8 @@ class GamepadTestWindow:
         if self._cancel_raw_hid_countdown():
             self._raw_hid_countdown_cancelled = True
             self.raw_hid_state_var.set(self.gui.tr("已取消量測"))
-            self.raw_hid_remaining_var.set(self.gui.tr("已取消量測"))
+            self._set_status_text(self.raw_hid_remaining_var, "已取消量測")
+            self.raw_hid_analysis_var.set(self.gui.tr("判讀：尚未量測。"))
             self._set_raw_hid_controls_active(False)
             self._resume_actual_sampling_after_measurement()
             return
@@ -3578,7 +3607,8 @@ class GamepadTestWindow:
             self.raw_hid_state_var.set(self.gui.tr("正在開啟 Raw HID 介面..."))
             return
         self.raw_hid_state_var.set(self.gui.tr(error))
-        self.raw_hid_remaining_var.set(self.gui.tr("量測失敗"))
+        self._set_status_text(self.raw_hid_remaining_var, "量測失敗")
+        self.raw_hid_analysis_var.set(self.gui.tr("判讀：尚未量測。"))
         self._set_raw_hid_controls_active(False)
         self._resume_actual_sampling_after_measurement()
 
@@ -4238,9 +4268,7 @@ class GamepadTestWindow:
         if self._update_check_in_progress:
             return False
         self._update_check_in_progress = True
-        self.update_check_status_var.set(
-            self.gui.tr("正在檢查版本…")
-        )
+        self._set_status_text(self.update_check_status_var, "正在檢查版本…")
         if self.update_check_button is not None:
             self.update_check_button.configure(state="disabled")
 
@@ -4280,9 +4308,7 @@ class GamepadTestWindow:
         if self.update_check_button is not None:
             self.update_check_button.configure(state="normal")
         if error is not None:
-            self.update_check_status_var.set(
-                self.gui.tr("版本檢查失敗")
-            )
+            self._set_status_text(self.update_check_status_var, "版本檢查失敗")
             if manual:
                 messagebox.showerror(
                     self.gui.tr("無法檢查更新"),
@@ -4298,9 +4324,7 @@ class GamepadTestWindow:
         try:
             newer = is_newer_version(release.version, VERSION)
         except ValueError as exc:
-            self.update_check_status_var.set(
-                self.gui.tr("版本檢查失敗")
-            )
+            self._set_status_text(self.update_check_status_var, "版本檢查失敗")
             if manual:
                 messagebox.showerror(
                     self.gui.tr("無法檢查更新"),
@@ -4309,16 +4333,12 @@ class GamepadTestWindow:
                 )
             return
         if not newer:
-            self.update_check_status_var.set(
-                self.gui.tr("目前為最新版本：v{version}").format(
-                    version=VERSION
-                )
+            self._set_status_text(
+                self.update_check_status_var, "目前為最新版本：v{version}", version=VERSION
             )
             return
-        self.update_check_status_var.set(
-            self.gui.tr("已有新版本：v{version}").format(
-                version=release.version
-            )
+        self._set_status_text(
+            self.update_check_status_var, "已有新版本：v{version}", version=release.version
         )
         if (
             not manual
@@ -4843,7 +4863,7 @@ class GamepadTestWindow:
             device_kind=target.kind,
             device_name=self._diagnostic_target_name,
         )
-        self.diagnostic_state_var.set(self.gui.tr("診斷執行中"))
+        self._set_status_text(self.diagnostic_state_var, "診斷執行中")
         self.diagnostic_progress_var.set(0.0)
         self.diagnostic_start_button.configure(state="disabled")
         self.diagnostic_stop_button.configure(state="normal")
@@ -4857,7 +4877,7 @@ class GamepadTestWindow:
         )
         if bridge_owns_port:
             self._diagnostic_firmware_source = "bridge"
-            enqueue_controller_command("diagnostic_start")
+            self._send_diagnostic_command("diagnostic_start")
             self.diagnostic_session.add_event(
                 "firmware_channel",
                 state="owned_by_bridge_connector",
@@ -4887,9 +4907,7 @@ class GamepadTestWindow:
             required_protocol="s2p_bridge 1.0.0",
         )
         self.stop_diagnostic("firmware_update_required")
-        self.diagnostic_state_var.set(
-            self.gui.tr("需要更新韌體才能使用診斷模式")
-        )
+        self._set_status_text(self.diagnostic_state_var, "需要更新韌體才能使用診斷模式")
         messagebox.showwarning(
             self.gui.tr("需要更新 ESP32-S3 韌體"),
             self.gui.tr(
@@ -4900,18 +4918,27 @@ class GamepadTestWindow:
             parent=self.window,
         )
 
+    def _send_diagnostic_command(self, command):
+        """Queue a bridge request; a failed write must not end the poll loop."""
+        try:
+            enqueue_controller_command(command)
+        except OSError as exc:
+            self.diagnostic_session.add_event(
+                "command_queue_failed", command=command, error=str(exc)
+            )
+
     def stop_diagnostic(self, reason="stopped_by_user"):
         session = self.diagnostic_session
         if self._diagnostic_firmware_source == "bridge":
-            enqueue_controller_command("diagnostic_stop")
+            self._send_diagnostic_command("diagnostic_stop")
         if session.running:
             session.stop(reason)
         self.diagnostic_reader.stop(timeout=0.25)
         if session.started_monotonic is None:
             return
-        self.diagnostic_state_var.set(
-            self.gui.tr("診斷完成")
-            if session.completed else self.gui.tr("診斷已停止")
+        self._set_status_text(
+            self.diagnostic_state_var,
+            "診斷完成" if session.completed else "診斷已停止",
         )
         self.diagnostic_start_button.configure(state="normal")
         self.diagnostic_stop_button.configure(state="disabled")
@@ -4971,9 +4998,7 @@ class GamepadTestWindow:
             or selected.key != self._diagnostic_target_key
         ):
             self.stop_diagnostic("device_changed")
-            self.diagnostic_state_var.set(
-                self.gui.tr("診斷已停止：測試手把已變更")
-            )
+            self._set_status_text(self.diagnostic_state_var, "診斷已停止：測試手把已變更")
             return
 
         connector = read_controller_status(CONTROLLER_STATUS_PATH)
@@ -6591,9 +6616,7 @@ class GamepadTestWindow:
             aim_pane.close_gyro_compensation_for_device_change()
         if self.diagnostic_session.running:
             self.stop_diagnostic("device_changed")
-            self.diagnostic_state_var.set(
-                self.gui.tr("診斷已停止：測試手把已變更")
-            )
+            self._set_status_text(self.diagnostic_state_var, "診斷已停止：測試手把已變更")
         self.stop_rumble()
         self.clear_measurements()
         self._configure_source_controls()

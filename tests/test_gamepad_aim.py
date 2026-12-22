@@ -235,6 +235,19 @@ class AimOutputTests(unittest.TestCase):
         self.assertIs(held, state)  # Keep the last state between reports.
         self.assertEqual(samples_again, ())
 
+    def test_restarted_raw_stream_is_read_from_its_first_report(self):
+        report = (1.0, (0.0, 0.0), (0.5, 0.5), 900, 0x3F, (0.0, 0.0), 0)
+        window = self._raw_stream_aim_window([((report,), 900, 0)])
+        first_key = window._read_aim_input()[0]
+
+        window._stop_raw_hid_stream()  # A rate measurement pauses the stream.
+        window._raw_hid_stream_path = "raw-path"
+        self.assertIsNone(window._read_aim_input())
+
+        # The new stream numbers its reports from 1, so the old cursor is void.
+        self.assertEqual(window.raw_hid_stream.read_samples.call_args.args, (0,))
+        self.assertNotEqual(window._aim_raw_stream_generation, first_key[3])
+
     def test_raw_hid_aim_ignores_a_stream_for_another_collection(self):
         report = (1.0, (0.0, 0.0), (0.5, 0.5), 1, 0x3F, (0.0, 0.0), 0)
         window = self._raw_stream_aim_window([((report,), 1, 0)], stream_path="other-path")
@@ -2715,8 +2728,9 @@ class AimPaneTests(unittest.TestCase):
         pane._shoot(now)
         self.assertEqual(pane.scene.hits, 1)
         self.assertEqual(pane.scene.target_positions(), live[1:])
-        pane._draw_hit_effect(started + 12)
-        pane._advance_point_clock(started + 12)
+        # Just past the end: summing the elapsed parts can round below 12.
+        pane._draw_hit_effect(started + 12.001)
+        pane._advance_point_clock(started + 12.001)
         pane._check_finish()
         record, = pane.history.records
         self.assertEqual(record["basis"]["mode"], "timed-shooting")
