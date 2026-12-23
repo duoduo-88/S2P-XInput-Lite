@@ -397,6 +397,7 @@ class BridgeHidQueryTests(unittest.TestCase):
 
     def make(self):
         import threading
+        import time
         from esp32_bridge import ESP32Bridge
 
         bridge = ESP32Bridge("test")
@@ -407,9 +408,17 @@ class BridgeHidQueryTests(unittest.TestCase):
             sent.append(line)
             replies = self.replies.pop(0) if self.replies else None
             # One reply, None (no reply), or a list delivered in that order.
-            for delay, reply in enumerate(replies if isinstance(replies, list) else [replies]):
-                if reply is not None:
-                    threading.Timer(0.01 * (delay + 1), bridge._handle_text, args=(reply,)).start()
+            if not isinstance(replies, list):
+                replies = [replies]
+
+            def deliver():
+                # One thread, like the serial reader, so the order is certain.
+                for reply in replies:
+                    if reply is not None:
+                        time.sleep(0.01)
+                        bridge._handle_text(reply)
+
+            threading.Thread(target=deliver, daemon=True).start()
             return True
 
         bridge.send = send
