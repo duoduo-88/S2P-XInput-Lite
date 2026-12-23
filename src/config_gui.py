@@ -10132,6 +10132,29 @@ class ConfigGUI:
         except (tk.TclError, AttributeError, OSError, TypeError, ValueError):
             # Without the hook, <Map> still hides the window, only later.
             self._restore_hook = None
+            return
+        self._watch_restore_hook(self._restore_hook)
+
+    def _watch_restore_hook(self, hook, was_hidden=False):
+        """Show the root again if the hook hid it but <Map> never came.
+
+        Windows can still give up a restore after the hook has run. The hook
+        cannot use Tk, so look from here until <Map> removes the hook. Only
+        a window found hidden twice in a row is shown, which leaves a restore
+        that is just starting alone.
+        """
+        if getattr(self, "_restore_hook", None) is not hook:
+            return
+        hidden = self._root_restore_cloaked
+        if hidden and was_hidden:
+            self._reveal_root_if_still_hidden()
+            hidden = False
+        try:
+            self.root.after(
+                1000, lambda: self._watch_restore_hook(hook, hidden)
+            )
+        except (tk.TclError, AttributeError):
+            pass
 
     def _remove_restore_hook(self):
         hook = getattr(self, "_restore_hook", None)

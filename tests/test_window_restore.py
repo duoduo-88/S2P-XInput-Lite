@@ -157,6 +157,37 @@ class WindowRestoreTests(unittest.TestCase):
         gui._remove_restore_hook()
         hook_class.return_value.close.assert_called_once_with()
 
+    def test_a_window_is_shown_again_when_its_restore_never_finishes(self):
+        gui = self.gui(1.0)
+        gui._root_restore_show_job = None
+        gui.root.frame = lambda: "0x1234"
+        gui._set_root_dwm_flag = lambda *arguments: True
+        with (
+            patch.object(config_gui.sys, "platform", "win32"),
+            patch.object(config_gui, "RestoreHook") as hook_class,
+        ):
+            gui._install_restore_hook()
+        before_restore = hook_class.call_args.args[1]
+
+        def next_look():
+            gui.root.after_jobs.pop()[2]()
+
+        for _ in range(2):  # The hook stays, so a second failure is covered.
+            next_look()
+            before_restore()
+            next_look()
+            self.assertTrue(gui._root_restore_cloaked)
+            next_look()
+            self.assertFalse(gui._root_restore_cloaked)
+        self.assertEqual(gui.cloak_calls, [False, False])
+
+        # <Map> takes over from here, so the watch ends with the hook.
+        before_restore()
+        gui._remove_restore_hook()
+        next_look()
+        self.assertEqual(gui.root.after_jobs, [])
+        self.assertTrue(gui._root_restore_cloaked)
+
     def test_a_window_hidden_by_the_hook_is_always_revealed_on_map(self):
         gui = self.gui(1.0)
         gui._root_restore_pending = False
