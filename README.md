@@ -1,6 +1,6 @@
 # S2P-XInput-Lite
 
-[繁體中文](README_zh-TW.md) · [User Guide](manual/USER_GUIDE.md) · [繁體中文使用手冊](manual/USER_GUIDE_zh-TW.md) · [v0.8.7 release notes](RELEASE_NOTES_v0.8.7.md)
+[繁體中文](README_zh-TW.md) · [User Guide](manual/USER_GUIDE.md) · [繁體中文使用手冊](manual/USER_GUIDE_zh-TW.md) · [v0.8.8 release notes](RELEASE_NOTES_v0.8.8.md)
 
 **[Download the latest Windows release](https://github.com/duoduo-88/S2P-XInput-Lite/releases/latest)** · **[Support the project on Ko-fi](https://ko-fi.com/duoduo88)**
 
@@ -12,10 +12,9 @@ bundled Gamepad Tester checks input, rumble, and report rate, and includes a
 2D/3D Aim Test.
 
 > [!IMPORTANT]
-> **v0.8.7 fixes the Apps ▼ list in v0.8.6 not keeping the applications you
-> turned off.** It bundles the same ESP32-S3 firmware as v0.8.6, S2P-FW 1.0.11.
-> If your bridge still runs 1.0.10, open **Flash FW ▼ > Flash bundled
-> firmware** in the main window when convenient; 1.0.10 keeps working.
+> **v0.8.8 bundles new ESP32-S3 firmware, S2P-FW 1.0.12, with connection
+> fixes.** If you use an ESP32, open **Flash FW ▼ > Flash bundled firmware** in
+> the main window to update it; 1.0.10 and 1.0.11 keep working.
 > [Flashing instructions](manual/USER_GUIDE.md#flash-esp32-s3)
 
 ![S2P-XInput-Lite banner](image/S2P-XInput-Lite-banner.jpg)
@@ -237,7 +236,7 @@ switching, gyro mouse, or BLE HID.
 - Connection and **Pin** feedback use two short pulses (LF `225`, HF `481`,
   amplitude `800`) on every transport. HF `481` is only for this cue.
 - Before flashing, the application compares the ESP32 firmware with the bundled
-  `S2P-FW 1.0.11` and checks for a real 16 MB flash chip. Smaller or unknown
+  `S2P-FW 1.0.12` and checks for a real 16 MB flash chip. Smaller or unknown
   sizes are rejected.
 - In Bridge mode, the ESP32 releases BLE after 3 seconds without CDC or 8
   seconds without a host heartbeat. See the

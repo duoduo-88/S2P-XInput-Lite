@@ -30,6 +30,7 @@ import signal
 import threading
 import time
 import tkinter as tk
+import _tkinter
 import uuid
 import webbrowser
 from collections import deque
@@ -100,6 +101,7 @@ from config_utils import (
     rename_profile,
     save_profile,
     select_standalone_calibration_id,
+    set_config_text,
     validate_profile_name,
     config_file_lock,
 )
@@ -1604,6 +1606,9 @@ class StickCurveEditor(ttk.Frame):
             return
 
         default_x, default_y = self.default_curve[index]
+        # A moved neighbor may lie past the default; keep the points in order.
+        min_x, max_x = self.point_x_bounds(index)
+        default_x = round(max(min_x, min(max_x, default_x)), 3)
 
         self.curve_vars[
             index
@@ -1674,7 +1679,8 @@ class StickCurveEditor(ttk.Frame):
         ttk.Label(
             content,
             text=(
-                f"{tr('允許範圍')}：{min_x:.3f} ～ {max_x:.3f}"
+                f"{tr('允許範圍')}{tr('：')}"
+                f"{min_x:.3f}{tr(' ～ ')}{max_x:.3f}"
             ),
         ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 6))
 
@@ -1685,7 +1691,7 @@ class StickCurveEditor(ttk.Frame):
         y_entry.grid(row=3, column=1, sticky="ew", pady=3)
         ttk.Label(
             content,
-            text=f"{tr('允許範圍')}：0.000 ～ 1.000",
+            text=f"{tr('允許範圍')}{tr('：')}0.000{tr(' ～ ')}1.000",
         ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(0, 8))
 
         help_frame = ttk.LabelFrame(
@@ -1760,12 +1766,11 @@ class StickCurveEditor(ttk.Frame):
         width = 440
         height = window.winfo_reqheight()
         owner.update_idletasks()
-        screen_width = window.winfo_screenwidth()
-        screen_height = window.winfo_screenheight()
+        left, top, right, bottom = _get_widget_work_area(owner)
         x = owner.winfo_rootx() + (owner.winfo_width() - width) // 2
         y = owner.winfo_rooty() + (owner.winfo_height() - height) // 2
-        x = max(10, min(x, screen_width - width - 10))
-        y = max(10, min(y, screen_height - height - 45))
+        x = max(left + 10, min(x, right - width - 10))
+        y = max(top + 10, min(y, bottom - height - 45))
         window.geometry(f"{width}x{height}+{x}+{y}")
         window.deiconify()
         x_entry.focus_set()
@@ -1982,8 +1987,8 @@ class ConfigGUI:
         self._root_restore_repaint_retry_job = None
         self._root_restore_show_job = None
         self._root_restore_generation = 0
-        self._root_restore_alpha_hidden = False
-        self._root_restore_original_alpha = 1.0
+        self._root_restore_cloaked = False
+        self._root_restore_animation_off = False
         self._restore_splash = None
         self._restore_splash_generation = None
         self._main_window_positioned = False
@@ -4345,12 +4350,34 @@ class ConfigGUI:
         if tray is not None:
             tray.hide()
         self._root_restore_pending = True
+        # Hide the window before it is shown again.  Windows would otherwise
+        # show the picture it had when it was hidden for a moment, before
+        # <Map> covers it with the restore artwork.  A hidden window is in
+        # neither Alt+Tab nor the taskbar, so nothing is lost here.
+        self._hide_root_until_restore_painted()
         try:
             self.root.deiconify()
             self.root.after(75, lambda: activate_tk_window(self.root))
+            # <Map> normally reveals the window; never leave it hidden.
+            self.root.after(2000, self._reveal_root_if_still_hidden)
             return True
         except (AttributeError, tk.TclError):
+            self._reveal_root_if_still_hidden()
             return False
+
+    def _reveal_root_if_still_hidden(self):
+        """Show a root still hidden after its restore should have finished."""
+        restore_running = any(
+            getattr(self, attribute, None) is not None
+            for attribute in (
+                "_root_restore_repaint_job",
+                "_root_restore_repaint_retry_job",
+                "_root_restore_show_job",
+            )
+        )
+        if self._root_restore_cloaked and not restore_running:
+            self._root_restore_cloaked = False
+            self._set_root_cloaked(False)
 
     def activate_existing_settings(self):
         """Restore the existing root or its active dialog after relaunch."""
@@ -5309,8 +5336,8 @@ class ConfigGUI:
             content,
             text=(
                 self.tr("S2P-XInput-Lite 有新版本可用。")
-                + f"\n\n{self.tr('目前版本')}：v{VERSION}\n"
-                + f"{self.tr('最新版本')}：v{release.version}\n\n"
+                + f"\n\n{self.tr('目前版本')}{self.tr('：')}v{VERSION}\n"
+                + f"{self.tr('最新版本')}{self.tr('：')}v{release.version}\n\n"
                 + self.tr(
                     "按下「開啟下載頁」後，請從官方 GitHub Release "
                     "下載並手動解壓縮更新。"
@@ -5622,8 +5649,8 @@ class ConfigGUI:
                 "starting", "searching", "disconnected", "idle_disconnected"
             ):
                 color = "#D97A00"
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            pass
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            pass  # an unreadable status must not stop the next poll
 
         self.controller_status_label.config(
             text=self.tr(text), fg=color
@@ -5703,8 +5730,15 @@ class ConfigGUI:
         if not messagebox.askokcancel("手把尚未連線", message):
             return
         if not running:
+            old_process = getattr(self, "main_process", None)
             self.restart_main()
-            if not self._connector_running_or_starting():
+            # A connector stopped on an error stays open, so only a new
+            # process or a scheduled start means that the restart went ahead.
+            restarted = (
+                getattr(self, "_main_start_job", None) is not None
+                or self.main_process is not old_process
+            )
+            if not restarted or not self._connector_running_or_starting():
                 return  # restart_main explained why it could not start
         # restart_main() has already let an old connector write its final
         # "stopped"; only a stop reported after this point ends the wait.
@@ -6698,7 +6732,7 @@ class ConfigGUI:
             apply_profile(latest, profile)
             if not latest.has_section("gui"):
                 latest.add_section("gui")
-            latest.set("gui", "active_profile", active)
+            set_config_text(latest, "gui", "active_profile", active)
             atomic_write_config(latest, CONFIG_PATH)
         self.config = latest
         self.active_profile = active
@@ -7076,12 +7110,12 @@ class ConfigGUI:
                         self.active_profile = renamed_name
                         if not self.config.has_section("gui"):
                             self.config.add_section("gui")
-                        self.config.set(
-                            "gui", "active_profile", renamed_name
+                        set_config_text(
+                            self.config, "gui", "active_profile", renamed_name
                         )
                         with config_file_lock():
                             latest = load_config(CONFIG_PATH)
-                            latest.set("gui", "active_profile", renamed_name)
+                            set_config_text(latest, "gui", "active_profile", renamed_name)
                             atomic_write_config(latest, CONFIG_PATH)
                     except (OSError, ValueError, configparser.Error):
                         pass
@@ -7614,7 +7648,7 @@ class ConfigGUI:
                 apply_profile(updated_config, profile)
                 if not updated_config.has_section("gui"):
                     updated_config.add_section("gui")
-                updated_config.set("gui", "active_profile", selected)
+                set_config_text(updated_config, "gui", "active_profile", selected)
                 normalize_config_in_place(updated_config)
                 atomic_write_config(updated_config, CONFIG_PATH)
             self.config = updated_config
@@ -7831,7 +7865,7 @@ class ConfigGUI:
                     apply_profile(latest, profile)
                     if not latest.has_section("gui"):
                         latest.add_section("gui")
-                    latest.set("gui", "active_profile", name)
+                    set_config_text(latest, "gui", "active_profile", name)
                     normalize_config_in_place(latest)
                     atomic_write_config(latest, CONFIG_PATH)
                 except BaseException:
@@ -7975,7 +8009,7 @@ class ConfigGUI:
                 validate_profile_mapping_targets(profile, SWITCH_BUTTONS)
                 latest = load_config(CONFIG_PATH)
                 apply_profile(latest, profile)
-                latest.set("gui", "active_profile", self.active_profile)
+                set_config_text(latest, "gui", "active_profile", self.active_profile)
                 atomic_write_config(latest, CONFIG_PATH)
             self.config = load_config(CONFIG_PATH)
             self.reload_profile_variables()
@@ -8036,7 +8070,7 @@ class ConfigGUI:
                     if not self.save_config(show_confirmation=False, changes=changes):
                         self._restore_failed_settings_save(changes, previous_config)
                         return False
-                    self.config.set("gui", "active_profile", name)
+                    set_config_text(self.config, "gui", "active_profile", name)
                     changes.write_config(self.config, CONFIG_PATH)
                     if self.profile_file_fingerprint(name) != expected_profile_fingerprint:
                         raise ValueError(
@@ -8423,11 +8457,10 @@ class ConfigGUI:
         call("update", "idletasks")
         width = int(call("winfo", "reqwidth", menu))
         height = int(call("winfo", "reqheight", menu))
-        screen_width = int(call("winfo", "screenwidth", menu))
-        screen_height = int(call("winfo", "screenheight", menu))
-        x = max(0, min(x_root, screen_width - width))
-        y = y_root if y_root + height <= screen_height else y_root - height
-        call("wm", "geometry", menu, f"+{x}+{max(0, y)}")
+        left, top, right, bottom = _get_widget_work_area(self.profile_combo)
+        x = max(left, min(x_root, right - width))
+        y = y_root if y_root + height <= bottom else y_root - height
+        call("wm", "geometry", menu, f"+{x}+{max(top, y)}")
         call("wm", "deiconify", menu)
         call("raise", menu)
 
@@ -8498,7 +8531,7 @@ class ConfigGUI:
             except OSError as exc:
                 LOGGER.warning("Profile renamed, but its saved versions were not moved: %s", exc)
             self.refresh_profile_list(self.active_profile)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, configparser.Error) as exc:
             messagebox.showerror(
                 self.tr("無法重新命名方案"),
                 str(exc),
@@ -8511,14 +8544,14 @@ class ConfigGUI:
             rename_profile(selected, name, PROFILE_DIR)
             try:
                 latest = load_config(CONFIG_PATH)
-                latest.set("gui", "active_profile", name)
+                set_config_text(latest, "gui", "active_profile", name)
                 atomic_write_config(latest, CONFIG_PATH)
             except (OSError, ValueError, configparser.Error):
                 rename_profile(name, selected, PROFILE_DIR)
                 atomic_write_bytes(config_snapshot, CONFIG_PATH)
                 raise
         self.active_profile = name
-        self.config.set("gui", "active_profile", name)
+        set_config_text(self.config, "gui", "active_profile", name)
         # Renaming does not load the file's contents into the GUI. Retain the
         # loaded-content baseline so edits made during the name dialog cannot
         # silently become the version that a later Save may overwrite.
@@ -8574,7 +8607,7 @@ class ConfigGUI:
                 latest = load_config(CONFIG_PATH)
                 latest.set("gui", "language", self.language)
                 atomic_write_config(latest, CONFIG_PATH)
-        except OSError as exc:
+        except (OSError, ValueError, configparser.Error) as exc:
             messagebox.showerror(
                 "儲存失敗",
                 f"無法安全寫入 config.ini。\n\n錯誤資訊：{exc}"
@@ -8671,7 +8704,7 @@ class ConfigGUI:
             self.config.set("gui", "idle_disconnect_minutes", str(minutes))
             self.idle_disconnect_minutes = minutes
             enqueue_controller_command("reload_settings")
-        except OSError as exc:
+        except (OSError, ValueError, configparser.Error) as exc:
             messagebox.showerror(
                 self.tr("儲存失敗"),
                 self.tr("無法安全寫入 config.ini。\n\n錯誤資訊：{error}")
@@ -8809,6 +8842,15 @@ class ConfigGUI:
         )
         variable._s2p_custom_mapping_tracked = True
 
+    def _layer_message_name(self, layer, index):
+        """Name one mapping layer in a line that ``tr`` translates afterwards.
+
+        English quotes the user's own name, which keeps it untranslated.
+        """
+        if self.language == "en":
+            return '"{}"'.format(layer.get("name", f"Layer {index}"))
+        return str(layer.get("name", f"映射層 {index}"))
+
     def _find_pending_custom_mappings(self):
         """找出仍停在 CUSTOM_KEYBOARD 選項、尚未完成錄製的欄位。"""
 
@@ -8827,9 +8869,7 @@ class ConfigGUI:
                     )
 
         for layer_index, layer in enumerate(self.mapping_layers, start=1):
-            layer_name = str(
-                layer.get("name", f"映射層 {layer_index}")
-            )
+            layer_name = self._layer_message_name(layer, layer_index)
             for switch_name, value in layer.get("buttons", {}).items():
                 if self._is_pending_custom_mapping(value):
                     pending.append(f"{layer_name} / {switch_name}")
@@ -8908,9 +8948,7 @@ class ConfigGUI:
                     )
 
         for layer_index, layer in enumerate(self.mapping_layers, start=1):
-            layer_name = str(
-                layer.get("name", f"映射層 {layer_index}")
-            )
+            layer_name = self._layer_message_name(layer, layer_index)
             buttons = layer.get("buttons", {})
             if not isinstance(buttons, dict):
                 invalid.append(f"{layer_name} / buttons: 按鍵映射資料類型不正確")
@@ -9524,12 +9562,15 @@ class ConfigGUI:
         entry = ttk.Entry(content, textvariable=input_var, width=18)
         entry.grid(row=0, column=1, sticky="ew", pady=(0, 8))
 
-        range_text = f"{self.tr('設定範圍')}：{minimum:g} ～ {maximum:g}"
+        colon = self.tr("：")
+        range_text = (
+            f"{self.tr('設定範圍')}{colon}{minimum:g}{self.tr(' ～ ')}{maximum:g}"
+        )
         if allowed_values:
             rendered = ", ".join(f"{float(value):g}" for value in allowed_values)
-            range_text += f"\n{self.tr('拉桿可選值')}：{rendered}"
+            range_text += f"\n{self.tr('拉桿可選值')}{colon}{rendered}"
         elif step:
-            range_text += f"\n{self.tr('步進')}：{float(step):g}"
+            range_text += f"\n{self.tr('步進')}{colon}{float(step):g}"
         ttk.Label(
             content,
             text=range_text,
@@ -10001,7 +10042,15 @@ class ConfigGUI:
                 self._root_restore_pending = True
                 self._hide_restore_splash()
                 self._begin_root_restore_cycle()
-                self._hide_root_until_restore_painted()
+                # The window is hidden only once it is restored (<Map>):
+                # a window hidden while minimized can drop out of Alt+Tab
+                # and the taskbar preview.  A restore cut short by this
+                # minimize never shows the window again, so do it here.
+                self._reveal_root_if_still_hidden()
+                # The restore animation is turned off instead, since it
+                # would replay the picture taken at minimize before the
+                # restore artwork covers the window.
+                self._disable_root_restore_animation()
                 release_grab(self.root)
             except (tk.TclError, AttributeError):
                 pass
@@ -10015,10 +10064,10 @@ class ConfigGUI:
 
         restoring = bool(self._root_restore_pending)
         if restoring:
-            # Keep the mapped window fully transparent until its complete Tk
-            # child tree has painted.  DWM can otherwise present the black
-            # backing surface for one or more frames before the large embedded
-            # Canvas/Frame hierarchy finishes its first restore paint.
+            # Keep the mapped window out of the desktop picture until its
+            # complete Tk child tree has painted.  DWM can otherwise present
+            # the black backing surface while the large embedded Canvas/Frame
+            # hierarchy draws its first restore paint.
             self._hide_root_until_restore_painted()
             # Register the artwork before scheduling any idle paint. Creating
             # the Toplevel flushes idle layout work, so reversing these two
@@ -10029,6 +10078,7 @@ class ConfigGUI:
             self._schedule_root_restore_repaint(generation)
             self.root.after(120, self._clear_root_topmost)
         else:
+            self._enable_root_restore_animation()
             self.root.after_idle(self._clear_root_topmost)
 
         # The first size request can run before Tk maps the root.  Retry it
@@ -10039,40 +10089,95 @@ class ConfigGUI:
 
     def _hide_root_until_restore_painted(self):
         """Hide the unpainted DWM backing surface during taskbar restore."""
-        if sys.platform != "win32" or self._root_restore_alpha_hidden:
+        if sys.platform != "win32" or self._root_restore_cloaked:
             return
+        # Cloaking keeps the window's styles. Making it transparent instead
+        # would add WS_EX_LAYERED, and removing that again at full opacity
+        # throws the painted contents away, so the window would still show
+        # black and repaint after it appears.
+        self._root_restore_cloaked = self._set_root_cloaked(True)
+
+    def _set_root_cloaked(self, cloaked):
+        """Leave the root out of DWM composition, or put it back."""
+        return self._set_root_dwm_flag(13, cloaked)  # DWMWA_CLOAK
+
+    def _disable_root_restore_animation(self):
+        """Skip the restore animation of the minimized root."""
+        if sys.platform != "win32" or self._root_restore_animation_off:
+            return
+        # DWMWA_TRANSITIONS_FORCEDISABLED
+        self._root_restore_animation_off = self._set_root_dwm_flag(3, True)
+
+    def _enable_root_restore_animation(self):
+        """Give the root its minimize animation back."""
+        if not self._root_restore_animation_off:
+            return
+        self._root_restore_animation_off = False
+        self._set_root_dwm_flag(3, False)
+
+    def _set_root_dwm_flag(self, attribute, enabled):
+        """Set an on/off DWM window attribute of the root frame."""
         try:
-            current_alpha = float(self.root.attributes("-alpha"))
-            self._root_restore_original_alpha = current_alpha
-            # RedrawWindow below explicitly repaints the mapped child tree, so
-            # the unfinished root can remain completely invisible meanwhile.
-            self.root.attributes("-alpha", 0.0)
-            self._root_restore_alpha_hidden = True
-        except (tk.TclError, TypeError, ValueError):
-            self._root_restore_alpha_hidden = False
+            frame_id = str(self.root.frame()).strip()
+            hwnd = int(frame_id, 0) if frame_id else int(self.root.winfo_id())
+            set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
+            set_attribute.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_uint,
+                ctypes.c_void_p,
+                ctypes.c_uint,
+            )
+            set_attribute.restype = ctypes.c_long
+            value = ctypes.c_int(1 if enabled else 0)
+            result = set_attribute(
+                ctypes.c_void_p(hwnd),
+                attribute,
+                ctypes.byref(value),
+                ctypes.sizeof(value),
+            )
+            return result == 0
+        except (tk.TclError, AttributeError, OSError, TypeError, ValueError):
+            return False
+
+    def _draw_queued_exposes(self):
+        """Draw the parts Windows asked Tk to repaint, before returning.
+
+        update_idletasks alone does not handle the queued Expose events, so
+        the drawing they cause would otherwise only happen once the window
+        is already visible again. Window events and idle drawing take turns
+        until both are done, since drawing can queue more window events.
+        Timers and file events are left for the main loop.
+        """
+        flags = (
+            _tkinter.WINDOW_EVENTS | _tkinter.IDLE_EVENTS | _tkinter.DONT_WAIT
+        )
+        try:
+            for _ in range(20000):
+                if not self.root.tk.dooneevent(flags):
+                    break
+        except (tk.TclError, AttributeError):
+            pass
 
     def _show_root_after_restore_painted(self, generation=None):
-        """Reveal the root only after the final synchronous repaint pass."""
+        """Reveal the root only after its restore paint has been drawn."""
         if (
             generation is not None
             and generation != self._root_restore_generation
         ):
             return
         self._root_restore_show_job = None
-        self._repaint_root_after_restore()
-        if self._root_restore_alpha_hidden:
-            try:
-                self.root.attributes(
-                    "-alpha", self._root_restore_original_alpha
-                )
-            except tk.TclError:
-                pass
-            finally:
-                self._root_restore_alpha_hidden = False
-        try:
-            self.root.update_idletasks()
-        except (tk.TclError, AttributeError):
-            pass
+        self._draw_queued_exposes()
+        # An event handled above may have started a newer restore, which
+        # then reveals the window itself.
+        if (
+            generation is not None
+            and generation != self._root_restore_generation
+        ):
+            return
+        if self._root_restore_cloaked:
+            self._root_restore_cloaked = False
+            self._set_root_cloaked(False)
+        self._enable_root_restore_animation()
         self._flush_dwm_composition()
         # The completed root is now composed behind the topmost artwork.
         # Only the matching restore generation may remove that artwork.
@@ -13123,6 +13228,19 @@ class ConfigGUI:
                 except (tk.TclError, AttributeError):
                     pass
 
+    def _refuse_close_while_flashing(self):
+        """Keep the window that reports the result while esptool is writing."""
+        flash_process = getattr(self, "flash_process", None)
+        if flash_process is None or flash_process.poll() is not None:
+            return False
+        self._close_in_progress = False
+        messagebox.showinfo(
+            self.tr("韌體刷寫中"),
+            self.tr("韌體刷寫完成前無法關閉設定視窗。"),
+            parent=self.root,
+        )
+        return True
+
     def _perform_on_close(self):
         """關閉 GUI 前檢查未儲存設定，並清理所有子程序。"""
 
@@ -13137,14 +13255,7 @@ class ConfigGUI:
             )
             return
 
-        flash_process = getattr(self, "flash_process", None)
-        if flash_process is not None and flash_process.poll() is None:
-            self._close_in_progress = False
-            messagebox.showinfo(
-                self.tr("韌體刷寫中"),
-                self.tr("韌體刷寫完成前無法關閉設定視窗。"),
-                parent=self.root,
-            )
+        if self._refuse_close_while_flashing():
             return
 
         # 先檢查是否有尚未儲存的設定
@@ -13168,6 +13279,9 @@ class ConfigGUI:
             if not confirmed:
                 self._close_in_progress = False
                 return
+        # Flash mode may have been detected while the prompts above were open.
+        if self._refuse_close_while_flashing():
+            return
         if suppress_warning:
             # Persist only after every close confirmation succeeded. The setter
             # reloads the latest config under the shared lock, preserving any

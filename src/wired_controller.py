@@ -647,6 +647,7 @@ class WiredController:
         self.connected = False
         self._application_ready = False
         self.running = False
+        self._closing = False
         self.controller_id = None
         self.polling_rate_hz = None
         self.full_report = None
@@ -717,6 +718,8 @@ class WiredController:
                 "hidapi is missing; wired USB cannot start.",
             ))
         self.polling_rate_hz = None
+        with self._state_lock:
+            self._closing = False
         self.running = True
         self._thread = threading.Thread(
             target=self._manager_loop,
@@ -735,13 +738,17 @@ class WiredController:
         with self._state_lock:
             zero_required = self.connected
             self._application_ready = False
+            # The manager may still be starting a connection up, and running
+            # stays set until the zero frame is out: startup checks this flag
+            # so it cannot bring rumble output back.
+            self._closing = True
         with self._rumble_lock:
             self._rumble_accepting = False
             self._feedback_active = False
             self._rumble_slot = None
-        self._rumble_stop.set()
+            self._rumble_stop.set()
+            rumble_thread = self._rumble_thread
         self._rumble_wake.set()
-        rumble_thread = self._rumble_thread
         manager_thread = self._thread
         if (
             rumble_thread is not None
@@ -961,7 +968,7 @@ class WiredController:
                     or generation != self._connection_generation
                 ):
                     raise RuntimeError("USB connection changed during startup")
-                self._application_ready = True
+                self._application_ready = not self._closing
         except Exception:
             with self._state_lock:
                 self._application_ready = False
@@ -973,7 +980,7 @@ class WiredController:
                     pass
             raise
         with self._rumble_lock:
-            self._rumble_accepting = True
+            self._rumble_accepting = not self._closing
         self._start_rumble_thread()
         print(tr(
             "Switch 2 Pro Controller USB 有線輸入已啟動。",
@@ -1401,15 +1408,20 @@ class WiredController:
         return True
 
     def _start_rumble_thread(self):
-        if self._rumble_thread and self._rumble_thread.is_alive():
-            return
-        self._rumble_stop.clear()
-        self._rumble_thread = threading.Thread(
-            target=self._rumble_loop,
-            daemon=True,
-            name="WiredRumbleWriter",
-        )
-        self._rumble_thread.start()
+        # close() stops the writer under the same lock, so it either sees this
+        # thread or prevents it from starting.
+        with self._rumble_lock:
+            if self._closing:
+                return
+            if self._rumble_thread and self._rumble_thread.is_alive():
+                return
+            self._rumble_stop.clear()
+            self._rumble_thread = threading.Thread(
+                target=self._rumble_loop,
+                daemon=True,
+                name="WiredRumbleWriter",
+            )
+            self._rumble_thread.start()
 
     def _rumble_loop(self):
         # Same 1 ms deadline slices as the ESP32 rumble worker, which also

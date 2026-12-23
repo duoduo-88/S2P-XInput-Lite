@@ -143,7 +143,7 @@ class ESP32Bridge:
 
     def open(self):
         if self._opening_cancelled:
-            raise serial.SerialException("ESP32 host session startup cancelled")
+            raise serial.SerialException("ESP32 host session startup canceled")
         stale_threads = (
             self._read_thread,
             self._heartbeat_thread,
@@ -174,7 +174,7 @@ class ESP32Bridge:
         self._last_foreign_pairing_notice = None
         self.pairing_diagnostics = None
         if self._opening_cancelled:
-            raise serial.SerialException("ESP32 host session startup cancelled")
+            raise serial.SerialException("ESP32 host session startup canceled")
         self.running = True
         # Queue ownership before the reader can initiate any BLE connection.
         self.send(f"host begin {self._host_session}")
@@ -216,7 +216,7 @@ class ESP32Bridge:
         established = (not self._opening_cancelled and
                        self._host_session_event.wait(timeout=14.0))
         if self._opening_cancelled:
-            raise serial.SerialException("ESP32 host session startup cancelled")
+            raise serial.SerialException("ESP32 host session startup canceled")
         if self._bridge_failure_reported:
             raise serial.SerialException("ESP32 disconnected during startup")
         if not established:
@@ -955,6 +955,8 @@ class ESP32Bridge:
                 del tests[:-16]
             elif command in keys:
                 self._diagnostic_snapshot[command] = response
+                if command == "latency_status":
+                    self._diagnostic_snapshot["latency_read_at"] = time.perf_counter()
             elif command in {
                 "latency_reset", "ble_timing_reset", "rumble_reset"
             }:
@@ -962,7 +964,8 @@ class ESP32Bridge:
                 resets.append(command)
             else:
                 return
-            self._diagnostic_snapshot["state"] = "running"
+            # Only start_diagnostics() may set "running": a late reply, or one to
+            # a query outside Diagnostics, must not start the polling again.
             self._diagnostic_snapshot["updated_at"] = time.time()
 
     def _report_bridge_failure(self):
@@ -1636,6 +1639,13 @@ class ESP32Bridge:
 
                 self._report_bridge_failure()
 
+                break
+
+            except (TypeError, AttributeError):
+                # close() drops pyserial's overlapped state; a read caught in
+                # that moment fails like this instead of with SerialException.
+                if self.running and self.serial is port:
+                    raise
                 break
 
             # Parse every complete CDC frame already present before dispatching

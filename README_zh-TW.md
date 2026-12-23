@@ -1,6 +1,6 @@
 # S2P-XInput-Lite
 
-[English](README.md) · [使用手冊](manual/USER_GUIDE_zh-TW.md) · [English Guide](manual/USER_GUIDE.md) · [v0.8.7 更新說明](RELEASE_NOTES_v0.8.7.md)
+[English](README.md) · [使用手冊](manual/USER_GUIDE_zh-TW.md) · [English Guide](manual/USER_GUIDE.md) · [v0.8.8 更新說明](RELEASE_NOTES_v0.8.8.md)
 
 **[下載最新 Windows 版本](https://github.com/duoduo-88/S2P-XInput-Lite/releases/latest)** · **[在 Ko-fi 贊助本專案](https://ko-fi.com/duoduo88)**
 
@@ -10,8 +10,8 @@ S2P-XInput-Lite 讓 Windows 遊戲把 Switch 2 Pro Controller 當成 XInput 相�
 瞄準測試。
 
 > [!IMPORTANT]
-> **v0.8.7 修正 v0.8.6 的來源 ▼ 清單無法保留取消勾選的程式。** 隨附的 ESP32-S3 韌體與 v0.8.6 相同，都是 S2P-FW 1.0.11。
-> 橋接器仍是 1.0.10 時，方便時在主視窗按 **刷入韌體 ▼ → 刷入內建韌體** 更新即可；1.0.10 仍可正常使用。
+> **v0.8.8 隨附新版 ESP32-S3 韌體 S2P-FW 1.0.12，修正連線問題。** 使用 ESP32 時，請在主視窗按
+> **刷入韌體 ▼ → 刷入內建韌體** 更新；1.0.10 與 1.0.11 仍可使用。
 > [刷寫步驟](manual/USER_GUIDE_zh-TW.md#flash-esp32-s3)
 
 ![S2P-XInput-Lite 橫幅](image/S2P-XInput-Lite-banner.jpg)
@@ -175,7 +175,7 @@ Windows 鍵盤／滑鼠輸出、音訊震動、依程式自動切換方案、陀
 - 振幅 `0`～`1023` 是協議欄位範圍，不是經認證的連續輸出安全上限。預設最大振幅為 `500`
   （約欄位上限的 49%），因為振幅越高，震動快速變化時越容易出現輕微撞擊聲；出現撞擊聲或異音時請調低。
 - 連線與 **Pin** 提示在所有連線方式都使用兩次短震動（LF `225`、HF `481`、振幅 `800`）；HF `481` 只用於這個提示。
-- 刷寫前會比對 ESP32 韌體與隨附的 `S2P-FW 1.0.11`，並確認實際 Flash 容量為 16 MB；容量不足或無法確認時不會刷寫。
+- 刷寫前會比對 ESP32 韌體與隨附的 `S2P-FW 1.0.12`，並確認實際 Flash 容量為 16 MB；容量不足或無法確認時不會刷寫。
 - Bridge 模式下，CDC 連續消失 3 秒或主機心跳逾時 8 秒，ESP32 會解除 BLE。詳見[關閉流程調查](docs/bridge-host-shutdown.md)。
 - 持續收到磁力計資料時狀態列顯示 9 軸，只有陀螺儀與加速度計時顯示 6 軸。USB 有線一律要求完整的感測報告。
 

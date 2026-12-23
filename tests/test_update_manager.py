@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import sys
@@ -88,6 +89,18 @@ class UpdateManagerTests(unittest.TestCase):
 
         with self.assertRaises(update_manager.UpdateCheckError):
             update_manager.check_latest_release("0.7.2", opener=opener)
+
+    def test_an_interrupted_response_is_a_normal_check_failure(self):
+        for error in (
+            http.client.IncompleteRead(b"{"), http.client.BadStatusLine("")
+        ):
+            with self.subTest(error=type(error).__name__):
+                response = FakeResponse(b"")
+                response.read = Mock(side_effect=error)
+                with self.assertRaises(update_manager.UpdateCheckError):
+                    update_manager.check_latest_release(
+                        "0.7.2", opener=Mock(return_value=response)
+                    )
 
     def test_update_preferences_preserve_unrelated_config(self):
         with tempfile.TemporaryDirectory() as directory:

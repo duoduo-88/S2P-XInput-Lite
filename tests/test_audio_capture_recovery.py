@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 import audio_haptics  # noqa: E402
+import console_i18n  # noqa: E402
 from audio_haptics import AudioHaptics  # noqa: E402
 
 
@@ -235,6 +236,90 @@ class AudioCaptureRecoveryTests(unittest.TestCase):
             )
         restart.assert_not_called()
 
+    def test_closing_while_a_failed_capture_is_torn_down_does_not_restart(self):
+        audio = self._audio()
+        audio.excluded_sources = ("spotify.exe",)
+        tearing_down, resume = threading.Event(), threading.Event()
+        opened = []
+
+        class FailingMixer:
+            sample_rate = 48000
+            channels = 2
+
+            def get_read_available(self):
+                raise OSError("device invalidated")
+
+            def stop_stream(self):
+                tearing_down.set()
+                resume.wait(5)
+
+            def close(self):
+                pass
+
+        def open_mixer(_excluded):
+            opened.append(1)
+            return FailingMixer()
+
+        with patch.object(
+            audio_haptics.ProcessLoopbackMixer, "open", side_effect=open_mixer
+        ), patch.object(
+            audio_haptics, "process_loopback_supported", return_value=True
+        ), patch.object(
+            audio_haptics, "_default_render_endpoint_id", return_value=None
+        ), patch.object(AudioHaptics, "CAPTURE_RETRY_SECONDS", 0.0), patch(
+            "builtins.print"
+        ):
+            self.assertTrue(audio.start())
+            capture = audio._thread
+            self.assertTrue(tearing_down.wait(5))
+            # The retry is already decided; only the teardown is left.
+            closing = threading.Event()
+            audio._level_callback = lambda *_levels: closing.set()
+            closed = []
+            closer = threading.Thread(target=lambda: closed.append(audio.close()))
+            closer.start()
+            self.assertTrue(closing.wait(5))
+            resume.set()
+            closer.join(5)
+            capture.join(5)
+            self.assertEqual(closed, [True])
+            self.assertEqual(len(opened), 1)
+            self.assertIsNone(audio._thread)
+            self.assertFalse(audio._running)
+
+    def test_starting_again_after_close_restarts_once_teardown_ends(self):
+        audio = self._audio()
+        worker = Mock()
+        worker.is_alive.return_value = True
+        audio._thread = worker
+        self.assertFalse(audio.close())
+        self.assertFalse(audio._restart_after_exit)
+        self.assertFalse(audio.start())
+        self.assertTrue(audio._restart_after_exit)
+
+    def test_english_start_message_keeps_source_names(self):
+        audio = self._audio()
+        audio.excluded_sources = ("關閉.exe", "spotify.exe")
+        mixer = Mock(sample_rate=48000, channels=2)
+        mixer.get_read_available.return_value = 0
+        previous = console_i18n.current_language()
+        self.addCleanup(console_i18n.set_current_language, previous)
+        console_i18n.set_current_language("en")
+        with patch.object(
+            audio_haptics.ProcessLoopbackMixer, "open", return_value=mixer
+        ), patch.object(
+            audio_haptics, "process_loopback_supported", return_value=True
+        ), patch.object(
+            audio_haptics, "_default_render_endpoint_id", return_value=None
+        ), patch.object(
+            AudioHaptics, "_process_stream", return_value="stopped"
+        ), patch("builtins.print") as printed:
+            self._run_capture_once(audio, _fake_pyaudio())
+        lines = [" ".join(map(str, call.args)) for call in printed.call_args_list]
+        self.assertIn(
+            'Audio haptics started: excluding "關閉.exe", "spotify.exe"', lines
+        )
+
     def test_process_stream_reports_a_stale_capture(self):
         audio = self._audio()
         audio._running = True
@@ -260,6 +345,45 @@ class AudioCaptureRecoveryTests(unittest.TestCase):
             )
         self.assertEqual(result, "restart")
         self.assertEqual(len(calls), 3)
+
+    def _levels_for(self, hops):
+        """Levels reported while a stream delivers ``hops`` in turn."""
+        audio = self._audio()
+        audio._running = True
+        audio.low_cut_hz = 60.0
+        levels, stop_event = [], threading.Event()
+        audio._level_callback = lambda *values: levels.append(values)
+        pending = [hop.astype(np.float32).tobytes() for hop in hops]
+
+        class Stream:
+            def get_read_available(self):
+                return 240
+
+            def read(self, *_args, **_kwargs):
+                data = pending.pop(0)
+                if not pending:
+                    stop_event.set()
+                return data
+
+        audio._process_stream(
+            48000, 1, 240, 960, stream=Stream(), stop_event=stop_event,
+        )
+        return levels
+
+    def test_one_invalid_sample_does_not_silence_the_rest_of_the_stream(self):
+        tone = 0.5 * np.sin(2 * np.pi * 80.0 * np.arange(240 * 60) / 48000)
+        hops = list(tone.reshape(60, 240, 1))
+        expected = self._levels_for(hops)
+        self.assertTrue(expected)
+        for value in (np.nan, np.inf):
+            with self.subTest(value=value):
+                broken = [hop.copy() for hop in hops]
+                broken[2][10] = value
+                levels = self._levels_for(broken)
+                self.assertEqual(len(levels), len(expected))
+                for actual, wanted in zip(levels[-1][:2], expected[-1][:2]):
+                    self.assertGreater(wanted, 0)
+                    self.assertAlmostEqual(actual, wanted, delta=0.05 * wanted)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows Core Audio")
     def test_default_playback_device_id_is_readable(self):

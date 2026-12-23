@@ -6,21 +6,38 @@ the settings window wider than the left.  A registered row instead takes its
 label width from the current language and gives the extra width back by
 shortening its slider, so every row keeps the width of a base row:
 ``base_chars`` characters of label plus a ``base_length`` pixel slider.
+
+The character counts fit Microsoft JhengHei UI.  An English Windows uses Segoe
+UI, whose narrower "0" makes the same count too small for the text, so a row
+grows to the text it really shows.
 """
+import math
 import tkinter as tk
 import tkinter.font as tkfont
 
 
 def _char_width():
     try:
-        return tkfont.nametofont("TkDefaultFont").measure("0")
+        return max(1, tkfont.nametofont("TkDefaultFont").measure("0"))
     except (tk.TclError, RuntimeError):
         return 7
 
 
+def _chars_for_text(label_widget, char_width):
+    try:
+        text = str(label_widget.cget("text"))
+        width = tkfont.nametofont("TkDefaultFont").measure(text)
+        return math.ceil(width / char_width)
+    except (tk.TclError, RuntimeError, TypeError):
+        return 0
+
+
 def _apply_row(language, char_width, row):
     label_widget, scale, label_chars, base_chars, base_length = row
-    chars = label_chars.get(language, label_chars["zh"])
+    chars = max(
+        label_chars.get(language, label_chars["zh"]),
+        _chars_for_text(label_widget, char_width),
+    )
     length = max(100, base_length - (chars - base_chars) * char_width)
     try:
         label_widget.configure(width=chars)

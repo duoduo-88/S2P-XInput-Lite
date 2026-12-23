@@ -27,6 +27,7 @@ from extension_bridge import (
     store_extension_settings,
 )
 from config_utils import load_stick_calibration
+from localization import translate_text
 from switch2_input import SWITCH_BUTTONS
 from xinput_controller import XB_BUTTONS, XInputController
 
@@ -377,6 +378,18 @@ class SettingsTests(unittest.TestCase):
         store_extension_settings(config, ExtensionSettings(settings.tools[:1]))
         self.assertEqual(len(load_extension_settings(config).tools), 1)
 
+    def test_tool_path_may_contain_percent_signs(self):
+        for path in (r"C:\100% tools\a.exe", r"C:\%TEMP%\a.exe", r"C:\a%%b\a.exe"):
+            with self.subTest(path=path):
+                config = configparser.ConfigParser()
+                settings = ExtensionSettings((_tool("a", path),))
+                store_extension_settings(config, settings)
+                self.assertEqual(load_extension_settings(config), settings)
+        # Typed into config.ini by hand, without doubling the sign.
+        config = configparser.ConfigParser()
+        config.read_string("[extensions]\n[extensions.tool.a]\npath = C:\\100% t\\a.exe\n")
+        self.assertEqual(load_extension_settings(config).tools[0].path, r"C:\100% t\a.exe")
+
     def test_the_list_alone_decides_whether_extensions_run(self):
         self.assertFalse(ExtensionSettings().enabled)
         self.assertFalse(ExtensionSettings((_tool("a", r"C:\a.exe", enabled=False),)).enabled)
@@ -541,6 +554,44 @@ class ManagerTests(unittest.TestCase):
         # Enabling it again lets it in at once.
         self.enable(_tool("m", MACRO), _tool("x", MULTI))
         self.assertEqual(self.open(MULTI).tool_id, "x")
+
+    def test_a_launch_token_removed_during_the_lookup_is_not_an_error(self):
+        class Tokens(dict):
+            def __contains__(self, _token):
+                return True  # apply() replaced the tokens right after the check
+
+        self.enable(_tool("m", MACRO))
+        self.manager._launch_tokens = Tokens()
+        self.assertEqual(self.open(MACRO, token="gone").tool_id, "m")
+
+    def test_permissions_changed_while_connecting_are_the_ones_granted(self):
+        self.enable(_tool("m", MACRO, allow_input=True, allow_read=True))
+        identify = self.manager._identify
+        changes = [_tool("m", MACRO, allow_input=False, allow_read=True)]
+
+        def change_after_reading(*args):
+            tool = identify(*args)
+            if changes:
+                self.enable(changes.pop())
+            return tool
+
+        self.manager._identify = change_after_reading
+        session = self.open(MACRO, capabilities=["input", "read"])
+        self.assertEqual((session.granted, session.denied), (("read",), ("input",)))
+        self.assertIs(self.manager._sessions["m"], session)
+
+    def test_ending_a_session_marks_it_for_an_unfinished_handshake(self):
+        self.enable(_tool("m", MACRO), _tool("x", MULTI))
+        macro, multi = self.open(MACRO), self.open(MULTI)
+        self.enable(_tool("m", MACRO, allow_read=True), _tool("x", MULTI))
+        self.assertEqual((macro.drop_code, multi.drop_code), ("settings_changed", ""))
+        self.manager.disconnect("x")
+        self.assertEqual(multi.drop_code, "user_disconnected")
+
+    def test_tool_names_are_kept_to_one_printable_line(self):
+        self.enable(_tool("m", MACRO), _tool("x", MULTI))
+        self.assertEqual(self.open(MACRO, name=" My\ud800\n  巨集 ").name, "My 巨集")
+        self.assertEqual(self.open(MULTI, name="\ud800\r\n").name, "Multi")
 
     def test_two_tools_merge_and_a_second_copy_is_refused(self):
         self.enable(_tool("m", MACRO), _tool("x", MULTI))
@@ -802,6 +853,73 @@ class NamedPipeServerTests(unittest.TestCase):
         again.close()
         self.assertTrue(self.wait_for(lambda: self.merged().wButtons == 0))
 
+    def test_a_change_during_the_handshake_still_ends_the_session(self):
+        for label, change, code in (
+            ("disconnected", lambda: self.manager.disconnect("m"), "user_disconnected"),
+            ("permission removed", lambda: self.enable(
+                _tool("m", MACRO, allow_input=False, allow_read=True)), "settings_changed"),
+        ):
+            with self.subTest(label):
+                self.manager._paused.clear()
+                self.enable(_tool("m", MACRO, allow_input=True, allow_read=True))
+                open_session, sessions = ExtensionManager.open_session, []
+
+                def open_then_change(*args):
+                    sessions.append(open_session(self.manager, *args))
+                    if len(sessions) == 1:
+                        change()
+                    return sessions[-1]
+
+                self.manager.open_session = open_then_change
+                client = self.client(capabilities=("input", "read"))
+                self._connect_quietly(client)
+                self.assertTrue(self.wait_for(lambda: sessions and not self.manager._sessions))
+                self.assertEqual(self.tool_state("m")["code"], code)
+                self.assertEqual(self.hub.mixers, ())
+                if client._pipe is not None:
+                    self.abort(client)
+                del self.manager.open_session
+
+    def test_deeply_nested_messages_do_not_stop_the_pipe_threads(self):
+        self.enable(_tool("m", MACRO))
+        threads = [instance.thread for instance in self.manager._server.instances]
+        self.assertEqual(len(threads), bridge.MAX_TOOLS)
+        for _ in range(bridge.MAX_TOOLS):
+            client = self.client()
+            self.assertTrue(self.wait_for(lambda: self._send_raw(client, b"[" * 4000)))
+        self.assertTrue(all(thread.is_alive() for thread in threads))
+        working = self.client()
+        self.assertTrue(self.wait_for(lambda: self._connect_quietly(working)))
+        working.close()
+
+    def test_an_unexpected_error_ends_only_that_client(self):
+        self.enable(_tool("m", MACRO))
+        threads = [instance.thread for instance in self.manager._server.instances]
+        client = self.client()
+        client.connect()
+        with patch.object(bridge, "decode_state", side_effect=RuntimeError("broken")), \
+                self.assertLogs("extension_bridge", "ERROR"):
+            client.state(["A"])
+            self.assertTrue(self.wait_for(
+                lambda: self.tool_state("m").get("code") == "pipe_failed"))
+        self.abort(client)
+        self.assertTrue(all(thread.is_alive() for thread in threads))
+        self.assertEqual(self.manager._sessions, {})
+
+    @staticmethod
+    def _send_raw(client, data):
+        """Send one raw message as an unknown program; False while the pipe is busy."""
+        try:
+            with open(client.pipe_name, "r+b", buffering=0) as pipe:
+                pipe.write(data)
+                try:
+                    pipe.read(4096)  # the refusal, or the end of the connection
+                except OSError:
+                    pass
+            return True
+        except OSError:
+            return False
+
     def test_welcome_names_the_s2p_window_process(self):
         self.enable(_tool("m", MACRO))
         plain = self.client()
@@ -974,6 +1092,67 @@ class NamedPipeServerTests(unittest.TestCase):
         )
         client.close()
 
+    def flood(self):
+        """Keep the pipe full from a second thread, like a runaway tool."""
+        client = self.client()
+        client.connect()
+
+        def send():
+            try:
+                while True:
+                    client.state(["A"])
+            except (OSError, ValueError, AttributeError):
+                pass
+
+        thread = threading.Thread(target=send, daemon=True)
+        thread.start()
+        self.addCleanup(client._pipe.close)
+        self.addCleanup(thread.join, 2.0)
+        self.assertTrue(self.wait_for(
+            lambda: self.manager._server.messages_received > 2 * bridge.FLOOD_WINDOW_MESSAGES
+        ))
+
+    def test_flooding_client_can_be_disconnected(self):
+        self.enable(_tool("m", MACRO))
+        self.flood()
+        self.manager.disconnect("m")
+        self.assertTrue(self.wait_for(
+            lambda: self.tool_state("m").get("state") == "disconnected", timeout=1.0
+        ))
+        self.assertEqual(self.tool_state("m")["code"], "user_disconnected")
+        self.assertTrue(self.wait_for(lambda: self.hub.mixers == (), timeout=1.0))
+        self.assertEqual(self.merged().wButtons, 0)
+
+    def test_flooding_client_cannot_block_disabling_and_enabling(self):
+        self.enable(_tool("m", MACRO))
+        self.flood()
+        server = self.manager._server
+        self.manager.apply(ExtensionSettings(()))
+        self.assertFalse(server.running)
+        self.enable(_tool("m", MACRO))
+        self.assertEqual(self.manager.status()["state"], bridge.STATE_WAITING)
+
+    def test_released_tool_may_stay_silent(self):
+        self.enable(_tool("m", MACRO))
+        with patch.object(bridge, "INPUT_TIMEOUT_MS", 100):
+            client = self.client(sticks=("left",))
+            client.connect()
+            for state in ({}, {"lt": 0, "rt": 0}, {"lx": 0, "ly": 0}):
+                with self.subTest(state=state):
+                    client.state(["A"])
+                    self.assertTrue(self.wait_for(lambda: self.merged().wButtons == A))
+                    client.state([], **state)
+                    self.assertTrue(self.wait_for(lambda: self.merged().wButtons == 0))
+                    time.sleep(0.3)
+                    self.assertEqual(self.tool_state("m")["code"], "")
+            # A tap nobody read is dropped quietly instead of firing later.
+            client.state(["A"])
+            client.state([])
+            time.sleep(0.3)
+            self.assertEqual(self.tool_state("m")["code"], "")
+            self.assertEqual(self.merged().wButtons, 0)
+            client.close()
+
     def test_short_burst_is_not_throttled(self):
         self.enable(_tool("m", MACRO))
         client = self.client()
@@ -994,8 +1173,10 @@ class ConsoleMessageTests(unittest.TestCase):
         lines = bridge.describe_tool_changes({}, connected)
         self.assertEqual(lines, [(
             "擴充工具已連線：Macro（權限：輸入、讀取；控制左搖桿）",
-            "Extension connected: Macro (permissions: input, read; controls the left stick)",
+            "Extension connected: \"Macro\" (permissions: input, read; controls the left stick)",
         )])
+        both = {"m": {**connected["m"], "sticks": ["left", "right"]}}
+        self.assertIn("controls the left and right sticks)", bridge.describe_tool_changes({}, both)[0][1])
         # The same state on the next heartbeat prints nothing.
         self.assertEqual(bridge.describe_tool_changes(connected, connected), [])
         closed = {"m": {"state": "disconnected", "code": "tool_closed", "name": "Macro"}}
@@ -1008,6 +1189,23 @@ class ConsoleMessageTests(unittest.TestCase):
         self.assertIn("輸入逾時", bridge.describe_tool_changes(connected, timeout)[0][0])
         # Recovering from the timeout is not announced as a new connection.
         self.assertEqual(bridge.describe_tool_changes(timeout, connected), [])
+
+    def test_english_lines_keep_a_chinese_tool_name(self):
+        name = "左搖桿工具"
+        entries = (
+            {"state": "connected"},
+            {"state": "connected", "code": "input_timeout"},
+            {"state": "disconnected"},
+            {"state": "disconnected", "code": "tool_closed"},
+            {"state": "error"},
+            {"state": "error", "code": "conflict"},
+            {"state": "waiting", "code": "settings_changed"},
+        )
+        for entry in entries:
+            with self.subTest(entry=entry):
+                current = {"m": {**entry, "name": name}}
+                _zh, en = bridge.describe_tool_changes({}, current)[0]
+                self.assertIn(f'"{name}"', translate_text(en, "en"))
 
     def test_name_falls_back_to_the_listed_exe(self):
         settings = ExtensionSettings((_tool("m", MACRO),))

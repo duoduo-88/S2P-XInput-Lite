@@ -18,6 +18,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import logging
 import math
 import os
 import secrets
@@ -28,6 +29,7 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from config_utils import get_config_text, set_config_text
 from desktop_output import VK_KEYS
 from hardware_desktop_output import HardwareOutputError
 from switch2_input import SWITCH_BUTTONS
@@ -37,6 +39,8 @@ try:
 except (ImportError, ValueError):  # pragma: no cover - non-Windows
     wintypes = None
 
+
+LOGGER = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = 1
 PIPE_NAME = r"\\.\pipe\S2P-XInput-Lite.Extensions"
@@ -158,6 +162,12 @@ class ExtensionSettings:
         return None
 
 
+def _clean_tool_name(value):
+    """One printable line: the name is shown in S2P and saved in its status."""
+    text = "".join(char if char.isprintable() else " " for char in str(value or ""))
+    return " ".join(text.split())[:TOOL_NAME_LIMIT].strip()
+
+
 def new_tool_id():
     return secrets.token_hex(4)
 
@@ -242,7 +252,7 @@ def load_extension_settings(config) -> ExtensionSettings:
         if not section.startswith(TOOL_SECTION_PREFIX):
             continue
         tool_id = section[len(TOOL_SECTION_PREFIX):].strip()
-        path = str(config.get(section, "path", fallback="")).strip()
+        path = get_config_text(config, section, "path").strip()
         if not tool_id or not path:
             continue
         try:
@@ -261,7 +271,7 @@ def load_extension_settings(config) -> ExtensionSettings:
             declined=_capability_list(config.get(section, "declined", fallback="")),
         )))
     entries.sort(key=lambda item: item[0])
-    legacy_path = str(config.get(SETTINGS_SECTION, "tool_path", fallback="")).strip()
+    legacy_path = get_config_text(config, SETTINGS_SECTION, "tool_path").strip()
     if legacy_path and not entries:
         # Single-tool settings from an earlier development build.
         entries.append((0, ToolSettings(
@@ -303,7 +313,7 @@ def store_extension_settings(config, settings: ExtensionSettings):
         section = TOOL_SECTION_PREFIX + tool.tool_id
         config.add_section(section)
         config.set(section, "order", str(order))
-        config.set(section, "path", tool.path)
+        set_config_text(config, section, "path", tool.path)
         for key in ("enabled", "auto_launch", "allow_input", "allow_read", "allow_hardware",
                     "allow_desktop"):
             config.set(section, key, "true" if getattr(tool, key) else "false")
@@ -332,6 +342,14 @@ class ExternalState:
 
 
 EMPTY_STATE = ExternalState()
+
+
+def _holds_input(state):
+    """Whether ``state`` presses or deflects anything a hung tool could leave on."""
+    return bool(
+        state.buttons or state.left_trigger or state.right_trigger
+        or any(state.left_stick or ()) or any(state.right_stick or ())
+    )
 
 
 def decode_buttons(value) -> int:
@@ -425,7 +443,7 @@ def decode_message(raw: bytes) -> list[dict]:
             continue
         try:
             message = json.loads(line)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:  # bad syntax or nested too deep
             raise ProtocolError("bad_message", "message is not JSON") from exc
         if not isinstance(message, dict):
             raise ProtocolError("bad_message", "message must be an object")
@@ -473,12 +491,23 @@ class ExtensionInputMixer:
     @property
     def has_input(self):
         with self._lock:
-            return self._state is not EMPTY_STATE or bool(self._latched)
+            return _holds_input(self._state)
+
+    @property
+    def tap_pending(self):
+        with self._lock:
+            return bool(self._latched)
+
+    def drop_stale_tap(self):
+        """Forget a finished press that no physical report has picked up."""
+        with self._lock:
+            self._latched = 0
 
     def submit(self, state: ExternalState):
         with self._lock:
             self._latched |= state.buttons & ~self._state.buttons
-            self._state = state
+            # merge_into() recognizes "nothing driven" by identity.
+            self._state = EMPTY_STATE if state == EMPTY_STATE else state
 
     def clear(self):
         with self._lock:
@@ -823,6 +852,8 @@ class ExtensionSession:
     mixer: ExtensionInputMixer = field(default_factory=ExtensionInputMixer)
     # Keyboard keys and mouse buttons this tool holds through S2P's output.
     desktop: tuple = EMPTY_DESKTOP
+    # Why S2P ended this session, also while its handshake is still running.
+    drop_code: str = ""
 
     @property
     def desktop_holding(self):
@@ -849,6 +880,8 @@ class _PipeInstance:
         self.buffer = ctypes.create_string_buffer(MAX_MESSAGE_BYTES)
         self.session = None
         self.drop_code = "user_disconnected"
+        # A drop must reach the client it was meant for, never the next one.
+        self._drop_lock = threading.Lock()
         self.thread = threading.Thread(
             target=self._run, name="S2P-Extensions-IPC", daemon=True
         )
@@ -860,6 +893,20 @@ class _PipeInstance:
             if handle:
                 api["CloseHandle"](handle)
             setattr(self, name, None)
+
+    def drop(self, tool_id, code):
+        """End the current session when it belongs to ``tool_id``."""
+        with self._drop_lock:
+            if self.session is not None and self.session.tool_id == tool_id:
+                self.drop_code = code
+                _win32()["SetEvent"](self.drop_event)
+
+    def _take_session(self):
+        """Detach the session together with any drop aimed at it."""
+        with self._drop_lock:
+            session, self.session = self.session, None
+            _win32()["ResetEvent"](self.drop_event)
+        return session
 
     # -- overlapped helpers -------------------------------------------------
 
@@ -940,7 +987,22 @@ class _PipeInstance:
             raise ctypes.WinError(error)
         self._complete(overlapped, False, INFINITE, droppable=False)
 
+    def _raise_if_interrupted(self):
+        """Honor a stop or drop even while the tool keeps data waiting.
+
+        A read that completes at once never reaches the wait that watches
+        these events, so a flooding tool could otherwise never be ended.
+        """
+        api = _win32()
+        handles = (wintypes.HANDLE * 2)(self.server.stop_event, self.drop_event)
+        result = api["WaitForMultipleObjects"](2, handles, False, 0)
+        if result == WAIT_OBJECT_0:
+            raise _Stopping()
+        if result == WAIT_OBJECT_0 + 1:
+            raise _Dropped()
+
     def _read(self, timeout_ms=INFINITE) -> bytes:
+        self._raise_if_interrupted()
         api = _win32()
         overlapped = self._new_overlapped()
         ok = api["ReadFile"](
@@ -987,6 +1049,10 @@ class _PipeInstance:
         image = process_image_path(pid) if pid else None
         # Raises ProtocolError (unauthorized, conflict, ...) when refused.
         self.session = self.server.open_session(pid, image, hello)
+        if self.session.drop_code:
+            # Dropped before this instance knew its session: no event was set.
+            self.drop_code = self.session.drop_code
+            raise _Dropped()
         welcome = {
             "type": "welcome",
             "protocol": PROTOCOL_VERSION,
@@ -1077,10 +1143,14 @@ class _PipeInstance:
             # INPUT_TIMEOUT_MS (a hung tool) clears that input.  An idle tool
             # may stay connected without sending anything.
             holding = mixer.has_input or self.session.desktop_holding
-            timeout = INPUT_TIMEOUT_MS if holding else INFINITE
+            timeout = INPUT_TIMEOUT_MS if holding or mixer.tap_pending else INFINITE
             try:
                 raw = self._read(timeout)
             except _Timeout:
+                if not holding:
+                    # Already released, and no controller report took the tap.
+                    mixer.drop_stale_tap()
+                    continue
                 mixer.clear()
                 self.server.owner.set_desktop_state(self.session, *EMPTY_DESKTOP)
                 timed_out = True
@@ -1123,14 +1193,18 @@ class _PipeInstance:
                         self._read(ERROR_LINGER_MS)
                     except (_ClientGone, _Timeout, _Dropped, ProtocolError, OSError, ValueError):
                         pass
-                except OSError:
+                except _Stopping:
+                    raise
+                except Exception as exc:
+                    # One client's failure must not end this listening thread.
                     state, code = STATE_ERROR, "pipe_failed"
+                    if not isinstance(exc, OSError):
+                        LOGGER.exception("Extension session failed")
                 finally:
-                    session, self.session = self.session, None
+                    session = self._take_session()
                     if session is not None:
                         # Stop using the tool's input before anything else.
                         self.server.close_session(session, state, code)
-                    api["ResetEvent"](self.drop_event)
                     api["DisconnectNamedPipe"](self.pipe)
         except _Stopping:
             pass
@@ -1247,10 +1321,7 @@ class ExtensionPipeServer:
     def drop(self, tool_id, code="user_disconnected"):
         """End one tool's session; its instance keeps listening."""
         for instance in self.instances:
-            session = instance.session
-            if session is not None and session.tool_id == tool_id:
-                instance.drop_code = code
-                _win32()["SetEvent"](instance.drop_event)
+            instance.drop(tool_id, code)
 
     def stop(self, timeout=1.0):
         api = _win32()
@@ -1333,21 +1404,24 @@ def describe_tool_changes(previous, current, settings=None):
             if sticks:
                 side = {"left": ("左", "left"), "right": ("右", "right")}
                 zh += "；控制" + "、".join(side[item][0] + "搖桿" for item in sticks)
-                en += "; controls the " + " and ".join(side[item][1] for item in sticks) + " stick"
+                en += "; controls the " + " and ".join(side[item][1] for item in sticks) + (
+                    " sticks" if len(sticks) > 1 else " stick"
+                )
             lines.append((
                 f"擴充工具已連線：{name}（權限：{zh or '無'}）",
-                f"Extension connected: {name} (permissions: {en or 'none'})",
+                f"Extension connected: \"{name}\" (permissions: {en or 'none'})",
             ))
         elif state == STATE_DISCONNECTED:
             lines.append((
                 f"擴充工具已中斷：{name}（{reason_zh}）" if code else f"擴充工具已中斷：{name}",
-                f"Extension disconnected: {name} ({reason_en})" if code else f"Extension disconnected: {name}",
+                f"Extension disconnected: \"{name}\" ({reason_en})" if code
+                else f"Extension disconnected: \"{name}\"",
             ))
         elif state == STATE_ERROR:
             lines.append((
                 f"擴充工具連線失敗：{name}（{reason_zh}）" if code else f"擴充工具連線失敗：{name}",
-                f"Extension connection failed: {name} ({reason_en})" if code
-                else f"Extension connection failed: {name}",
+                f"Extension connection failed: \"{name}\" ({reason_en})" if code
+                else f"Extension connection failed: \"{name}\"",
             ))
         elif state == STATE_WAITING and code == "settings_changed":
             lines.append((
@@ -1478,8 +1552,9 @@ class ExtensionManager:
     def _identify(self, image_path, hello):
         token = hello.get("token")
         active = self._settings.active_tools
-        if isinstance(token, str) and token in self._launch_tokens:
-            tool_id = self._launch_tokens[token]
+        # One lookup: apply() may replace the tokens from another thread.
+        tool_id = self._launch_tokens.get(token) if isinstance(token, str) else None
+        if tool_id is not None:
             for tool in active:
                 if tool.tool_id == tool_id:
                     return tool
@@ -1510,7 +1585,7 @@ class ExtensionManager:
             with self._lock:
                 self._code = "unauthorized"
             raise ProtocolError("unauthorized")
-        name = str(hello.get("name") or "").strip()[:TOOL_NAME_LIMIT] or Path(tool.path).stem
+        name = _clean_tool_name(hello.get("name")) or Path(tool.path).stem
 
         def refuse(code, detail="", **extra):
             self._set_tool(tool.tool_id, STATE_ERROR, code, name=name, **extra)
@@ -1534,7 +1609,11 @@ class ExtensionManager:
             refuse("permission_denied", denied=list(denied))
         sticks = tuple(side for side in STICKS if side in sticks) if CAPABILITY_INPUT in granted else ()
         with self._lock:
-            if tool.tool_id in self._paused:
+            # Permissions changed (or the tool was disabled) since it was read.
+            outdated = tool not in self._settings.active_tools
+            if outdated:
+                pass
+            elif tool.tool_id in self._paused:
                 paused = True
             else:
                 paused = False
@@ -1552,6 +1631,8 @@ class ExtensionManager:
                         self._sessions[tool.tool_id] = session
                         for side in sticks:
                             self._stick_owner[side] = tool.tool_id
+        if outdated:
+            return self.open_session(pid, image_path, hello)
         if paused:
             # Keep the "disconnected by user" status; refuse quietly.
             raise ProtocolError("user_disconnected")
@@ -1614,8 +1695,7 @@ class ExtensionManager:
         """Hold exactly ``keys`` and ``mouse`` for this tool through S2P's output.
 
         Pressing is repeated on every state (it is a no-op while still held),
-        so keys come back by themselves after a live settings reload replaced
-        S2P's output manager and released everything.
+        so a key that S2P released in the meantime comes back by itself.
         """
         apply = getattr(self._xinput, "apply_extension_desktop", None)
         previous, session.desktop = session.desktop, (frozenset(keys), frozenset(mouse))
@@ -1674,6 +1754,15 @@ class ExtensionManager:
 
     # lifecycle ----------------------------------------------------------------
 
+    def _drop(self, tool_id, code="user_disconnected"):
+        """End one tool's session, including one still shaking hands."""
+        with self._lock:
+            session = self._sessions.get(tool_id)
+            if session is not None:
+                session.drop_code = code
+        if self._server is not None:
+            self._server.drop(tool_id, code)
+
     def apply(self, settings: ExtensionSettings, *, startup=False):
         previous = self._settings
         self._settings = settings
@@ -1718,16 +1807,15 @@ class ExtensionManager:
                 # A refusal (for example a missing permission) may no longer
                 # apply; the tool's next attempt decides.
                 self._set_tool(tool.tool_id, STATE_WAITING, "settings_changed")
-        server = self._server
-        if server is not None:
+        if self._server is not None:
             # The server always has MAX_TOOLS instances, so enabling or
             # disabling one tool never disconnects the others; only tools
             # whose path or permissions changed (or that were disabled) drop.
             for tool in active:
                 if before.get(tool.tool_id) not in (None, tool):
-                    server.drop(tool.tool_id, "settings_changed")
+                    self._drop(tool.tool_id, "settings_changed")
             for tool_id in before.keys() - active_ids:
-                server.drop(tool_id, "settings_changed")
+                self._drop(tool_id, "settings_changed")
         self._start_server()
         previously_enabled = {tool.tool_id for tool in previous.active_tools}
         for tool in active:
@@ -1769,8 +1857,7 @@ class ExtensionManager:
             if tool_id is not None and tool.tool_id != tool_id:
                 continue
             self._paused.add(tool.tool_id)
-            if self._server is not None:
-                self._server.drop(tool.tool_id)
+            self._drop(tool.tool_id)
             self._set_tool(tool.tool_id, STATE_DISCONNECTED, "user_disconnected")
 
     def close(self):

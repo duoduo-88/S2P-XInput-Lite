@@ -33,7 +33,7 @@ def get_language():
         config.read(CONFIG, encoding="utf-8")
         language = config.get("gui", "language", fallback="zh").strip().lower()
         return "en" if language == "en" else "zh"
-    except (OSError, configparser.Error):
+    except (OSError, UnicodeError, configparser.Error):
         return "zh"
 
 

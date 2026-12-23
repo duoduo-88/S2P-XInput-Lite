@@ -191,18 +191,23 @@ class DiagnosticSession:
 
         latency = firmware.get("latency_status") or {}
         raw_reports = _finite_number(latency.get("ble_input_reports"))
+        # The counter is read less often than samples are taken, so its rate
+        # uses the time of the reading; a repeated reading adds nothing.
+        read_at = _finite_number(firmware.get("latency_read_at"))
+        if read_at is None:
+            read_at = now
         if raw_reports is not None and raw_reports >= 0:
             previous_reports = self._last_ble_input_reports
             previous_at = self._last_ble_input_sample_at
             elapsed = (
-                now - previous_at
+                read_at - previous_at
                 if previous_at is not None else 0.0
             )
             delta = raw_reports - previous_reports if previous_reports is not None else 0
             if elapsed > 0.0 and delta >= 0:
                 self.ble_raw_report_rates_hz.append(delta / elapsed)
             self._last_ble_input_reports = raw_reports
-            self._last_ble_input_sample_at = now
+            self._last_ble_input_sample_at = read_at
 
         rumble = {}
         for source in (
@@ -540,7 +545,13 @@ class ESP32DiagnosticReader:
             if self.active:
                 return False
             self._stop_event.clear()
-            self._set_snapshot(state="opening", error=None)
+            with self._lock:  # no values from the previous run
+                self._snapshot = {
+                    "state": "opening",
+                    "port": None,
+                    "error": None,
+                    "updated_at": time.time(),
+                }
             thread = threading.Thread(
                 target=self._run,
                 daemon=True,
@@ -671,6 +682,8 @@ class ESP32DiagnosticReader:
                             )
                         except TimeoutError:
                             continue
+                        if expected == "latency_status":
+                            updates["latency_read_at"] = time.perf_counter()
                     if updates:
                         self._set_snapshot(**updates)
         except (

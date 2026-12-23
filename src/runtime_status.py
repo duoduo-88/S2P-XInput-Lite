@@ -125,7 +125,9 @@ class ControllerStatusPublisher:
 
             temp_path = self.path.with_suffix(".json.tmp")
             try:
-                temp_path.write_text(serialized, encoding="utf-8")
+                # A name from outside S2P may hold text UTF-8 cannot store; one
+                # such character must not stop every later update.
+                temp_path.write_text(serialized, encoding="utf-8", errors="replace")
                 temp_path.replace(self.path)
             except OSError:
                 try:

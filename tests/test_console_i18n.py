@@ -56,6 +56,17 @@ class ConsoleI18nTests(unittest.TestCase):
         self.assertEqual(console_i18n.set_current_language("not-a-language"), "zh")
         self.assertEqual(console_i18n.current_language(), "zh")
 
+    def test_connection_messages_are_fully_english(self):
+        for source, english in (
+            ("找不到 Switch 2 BLE Service。", "Switch 2 BLE service not found."),
+            ("無法呼叫手把：\nbusy", "Could not call the controller:\nbusy"),
+            ("ESP32 BLE MAC：AA:BB", "ESP32 BLE MAC: AA:BB"),
+            ("BLE 通知訂閱失敗，正在重試 (1/2)：busy",
+             "BLE notification subscription failed; retrying (1/2): busy"),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(translate_text(source, "en"), english)
+
     def test_localized_input_delivers_translated_prompt_before_reading(self):
         console_i18n.set_current_language("en")
         with (

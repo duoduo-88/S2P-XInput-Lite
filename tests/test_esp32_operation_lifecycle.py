@@ -235,6 +235,27 @@ class ESP32OperationLifecycleTests(unittest.TestCase):
                     else:
                         self.assertRegex(text, r"[\u4e00-\u9fff]")
 
+    def test_flash_started_during_the_close_prompts_keeps_the_window_open(self):
+        gui = self.make_gui()
+        gui.active_profile = "Alpha"
+        gui.has_unsaved_changes = Mock(return_value=False)
+        gui._close_mode_warning_is_suppressed = Mock(return_value=False)
+        gui._set_close_mode_warning_suppressed = Mock()
+        gui.close_stick_zoom_window = Mock()
+
+        def confirm_while_flash_mode_is_detected():
+            gui.flash_process = _AliveProcess()
+            return True, True
+
+        gui._prompt_close_mode_warning = Mock(side_effect=confirm_while_flash_mode_is_detected)
+        gui._close_in_progress = True
+        with patch.object(config_gui.messagebox, "showinfo") as notice:
+            gui._perform_on_close()
+        notice.assert_called_once()
+        self.assertFalse(gui._close_in_progress)
+        gui.close_stick_zoom_window.assert_not_called()
+        gui._set_close_mode_warning_suppressed.assert_not_called()
+
     def test_completion_during_rejected_close_keeps_required_restart(self):
         for owner in ("esp32", "firmware"):
             with self.subTest(owner=owner):

@@ -72,6 +72,16 @@ class RuntimeStatusTests(unittest.TestCase):
             self.assertEqual(status["updated_at"], 3.0)
             self.assertFalse(path.with_suffix(".json.tmp").exists())
 
+    def test_text_utf8_cannot_store_does_not_stop_later_updates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "controller_status.json"
+            publisher = ControllerStatusPublisher(path)
+            self.assertTrue(publisher.publish(extensions={"program": "bad\ud800.exe"}))
+            self.assertTrue(publisher.publish(battery_percent=75))
+            status = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(status["extensions"], {"program": "bad?.exe"})
+            self.assertEqual(status["battery_percent"], 75)
+
     def test_snapshot_cannot_mutate_internal_state(self):
         publisher = ControllerStatusPublisher(clock=lambda: 1.0)
         snapshot = publisher.snapshot()

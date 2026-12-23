@@ -421,6 +421,21 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertIsNotNone(self.gui._gyro_calibration_wait_job)
         self.assertEqual(self.gui.gyro_calibration_button.cget("text"), "Waiting for controller...")
 
+    def test_sensor_calibration_does_not_wait_when_the_restart_is_cancelled(self):
+        gui = self.gui
+        config_gui.STATUS_PATH.write_text(json.dumps({
+            "state": "stopped", "updated_at": time.time() - 30,
+        }), encoding="utf-8")
+        gui.main_process = self._RunningConnector()
+        with (
+            patch.object(config_gui.messagebox, "askokcancel", return_value=True),
+            patch.object(gui, "has_unsaved_changes", return_value=True),
+            patch.object(gui, "prompt_unsaved_changes", return_value="cancel"),
+        ):
+            gui.calibrate_gyro()
+        self.assertIsNone(getattr(gui, "_gyro_calibration_wait_job", None))
+        self.assertNotIn("disabled", gui.gyro_calibration_button.state())
+
     def test_sensor_calibration_wait_ends_when_the_connector_exits(self):
         gui = self.gui
         with patch.object(config_gui.messagebox, "showwarning") as warning:
@@ -958,6 +973,21 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertFalse(self.gui.has_unsaved_changes())
         self.pump()
 
+    def test_unreadable_config_still_reports_and_finishes_the_language_switch(self):
+        broken = config_gui.configparser.ParsingError("config.ini")
+        language = self.gui.language
+        with (
+            patch.object(config_gui, "load_config", side_effect=broken),
+            patch.object(config_gui.messagebox, "showerror") as error,
+        ):
+            self.gui.toggle_language()
+            self.gui.set_idle_disconnect_minutes(15)
+        self.assertEqual(error.call_count, 2)
+        self.assertNotEqual(self.gui.language, language)
+        self.assertEqual(
+            self.gui.write_esp32_button.cget("text"), self.gui.tr("寫入 ESP32")
+        )
+
     def test_language_toggle_and_invalid_input_recovery(self):
         self.gui.lf_strength_var.set("0.39")
         self.gui.button_vars["A"].set("KEYBOARD:CTRL+A")
@@ -1333,6 +1363,31 @@ class GUIUserWorkflowTests(unittest.TestCase):
                     )
         self.assertEqual(widths["en"], widths["zh"])
         self.pump()
+
+    def test_slider_labels_fit_the_font_of_an_english_windows(self):
+        import tkinter.font as tkfont
+        from gui_sections.language_rows import apply_language_sized_rows
+
+        font = tkfont.nametofont("TkDefaultFont")
+        # The font belongs to this test's own Tk root and goes away with it.
+        # The sizes of 100% and 125% display scaling.
+        for size in (-12, -15):
+            font.configure(family="Segoe UI", size=size)
+            char_width = font.measure("0")
+            for language in ("en", "zh"):
+                if self.gui.language != language:
+                    self.gui.toggle_language()
+                apply_language_sized_rows(self.gui)
+                for label_widget, scale, _chars, base_chars, base_length in self.gui._language_sized_rows:
+                    with self.subTest(size=size, language=language, label=label_widget.cget("text")):
+                        chars = int(label_widget.cget("width"))
+                        self.assertLessEqual(
+                            font.measure(label_widget.cget("text")), chars * char_width
+                        )
+                        self.assertEqual(
+                            chars * char_width + int(scale.cget("length")),
+                            base_chars * char_width + base_length,
+                        )
 
     def test_scrollbar_goes_away_when_the_screen_grows_back(self):
         # A full-screen game lowered the desktop resolution during a layout.

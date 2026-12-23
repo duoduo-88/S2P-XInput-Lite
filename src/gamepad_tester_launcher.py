@@ -44,7 +44,7 @@ def get_language():
             "gui", "language", fallback="zh"
         ).strip().lower()
         return "en" if language == "en" else "zh"
-    except (OSError, configparser.Error):
+    except (OSError, UnicodeError, configparser.Error):
         return "zh"
 
 

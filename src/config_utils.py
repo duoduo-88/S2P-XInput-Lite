@@ -637,6 +637,19 @@ def is_protected_profile(name):
     )
 
 
+def set_config_text(config, section, option, value):
+    """Store free text; a bare "%" would be rejected as interpolation syntax."""
+    config.set(section, option, str(value).replace("%", "%%"))
+
+
+def get_config_text(config, section, option, fallback=""):
+    """Read free text, also when "%" was typed into the file by hand."""
+    try:
+        return str(config.get(section, option, fallback=fallback))
+    except configparser.InterpolationError:
+        return str(config.get(section, option, raw=True, fallback=fallback))
+
+
 def profile_path(name, profile_dir=PROFILE_DIR, allow_legacy=False):
     """Resolve one validated profile name inside the configured directory."""
     safe_name = validate_profile_name(name, allow_legacy=allow_legacy)
@@ -894,7 +907,7 @@ def migrate_legacy_profile_names(config, profile_dir=PROFILE_DIR):
         if config.has_section("gui"):
             active = config.get("gui", "active_profile", fallback="").strip()
             if active.casefold() == old_name.casefold():
-                config.set("gui", "active_profile", migrated_name)
+                set_config_text(config, "gui", "active_profile", migrated_name)
 
 
 def ensure_bundled_profiles(config, profile_dir=PROFILE_DIR):

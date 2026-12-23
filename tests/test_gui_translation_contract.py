@@ -1,7 +1,8 @@
 import ast
+import configparser
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,36 @@ class GUITranslationContractTests(unittest.TestCase):
                 else:
                     self.assertEqual(title, "映射層已變更")
                     self.assertIn("已被變更或刪除", message)
+
+    def test_mapping_errors_keep_the_users_layer_name(self):
+        from config_gui import ConfigGUI
+
+        for language, shown in (("en", '"左搖桿"'), ("zh", "左搖桿")):
+            with self.subTest(language=language):
+                gui = object.__new__(ConfigGUI)
+                gui.language = language
+                gui.config = configparser.ConfigParser()
+                gui.button_vars = {}
+                gui.stick_direction_vars = {"LEFT": {}, "RIGHT": {}}
+                gui.stick_direction_mode_vars = {
+                    side: Mock(get=lambda: "4WAY") for side in ("LEFT", "RIGHT")
+                }
+                gui.stick_analog_direction_vars = {
+                    side: Mock(get=lambda: "UP") for side in ("LEFT", "RIGHT")
+                }
+                gui.mapping_layers = [{
+                    "name": "左搖桿", "buttons": {"a": "CUSTOM_KEYBOARD"},
+                }]
+                pending = [gui.tr(item) for item in gui._find_pending_custom_mappings()]
+                self.assertEqual(pending, [f"{shown} / a"])
+                gui.mapping_layers[0]["buttons"] = {"a": "NOT_A_TARGET"}
+                invalid = [gui.tr(item) for item in gui._find_invalid_mapping_targets()]
+                self.assertEqual(len(invalid), 1)
+                self.assertTrue(invalid[0].startswith(f"{shown} / A: "), invalid)
+                if language == "en":
+                    self.assertNotRegex(
+                        invalid[0].removeprefix(shown), r"[\u4e00-\u9fff]"
+                    )
 
     def test_identity_and_reconnect_errors_have_english_translations(self):
         from localization import translate_text
@@ -216,6 +247,67 @@ class GUITranslationContractTests(unittest.TestCase):
         # Outside quotes the phrases still apply.
         self.assertEqual(translate_text("<空白>", "en"), "<blank>")
 
+    def test_both_magnetometer_prompts_translate_fully(self):
+        # The prompt starts with one of two sentences, depending on whether
+        # the accelerometer step ran; both forms need complete English.
+        import re
+
+        from localization import translate_text
+
+        source = (ROOT / "src" / "config_gui.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        prompt = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "start_magnetometer_stage"
+        )
+        heads = (
+            "陀螺儀與加速度計校正已完成並儲存。",
+            "陀螺儀校正已完成；加速度計沿用原有資料。",
+        )
+        texts = {
+            node.value for node in ast.walk(prompt)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        }
+        # The instructions that follow the opening sentence.
+        rest = next(
+            text for text in texts if text.startswith("\n\n請先遠離喇叭")
+        )
+        for head in heads:
+            with self.subTest(head=head):
+                self.assertIn(head, texts)
+                english = translate_text(head + rest, "en")
+                self.assertIsNone(re.search(r"[一-鿿]", english), english)
+                self.assertNotRegex(english, r"\.[A-Z]")
+
+    def test_console_prints_in_the_settings_window_translate_fully(self):
+        import re
+
+        from localization import translate_text
+
+        cjk = re.compile(r"[一-鿿]")
+        tree = ast.parse((ROOT / "src" / "config_gui.py").read_text(encoding="utf-8"))
+        untranslated = []
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and getattr(node.func, "id", "") == "print"
+            ):
+                continue
+            for arg in node.args:
+                if isinstance(arg, ast.JoinedStr):
+                    text = "".join(
+                        part.value if isinstance(part, ast.Constant) else "error"
+                        for part in arg.values
+                    )
+                elif isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    text = arg.value
+                else:
+                    continue
+                if cjk.search(text) and cjk.search(translate_text(text, "en")):
+                    untranslated.append(f"{node.lineno} {text!r}")
+        self.assertEqual(untranslated, [])
+
     def test_audio_source_errors_print_in_the_selected_language(self):
         # audio_haptics prints these after a prefix chosen by language.
         import audio_sources
@@ -255,6 +347,43 @@ class GUITranslationContractTests(unittest.TestCase):
         for label in labels:
             with self.subTest(label=label):
                 self.assertNotRegex(translate_text(label, "en"), re.compile("[\u4e00-\u9fff]"))
+
+    def test_punctuation_between_translated_parts_follows_the_language(self):
+        """A bare "：" beside tr(...) would stay full-width in English."""
+        from localization import translate_text
+
+        for mark, english in (("：", ": "), ("；", "; "), (" ～ ", " – ")):
+            self.assertEqual(translate_text(mark, "en"), english)
+            self.assertEqual(translate_text(mark, "zh"), mark)
+
+        translators = {"tr", "text"}
+        for name in ("config_gui.py", "gamepad_test_window.py"):
+            tree = ast.parse((ROOT / "src" / name).read_text(encoding="utf-8-sig"))
+            for statement in ast.walk(tree):
+                if not isinstance(
+                    statement, (ast.Assign, ast.AugAssign, ast.Expr, ast.Return)
+                ):
+                    continue
+                chosen = set()  # constants already picked by language
+                translated = False
+                for node in ast.walk(statement):
+                    if isinstance(node, ast.Call):
+                        called = getattr(node.func, "attr", getattr(node.func, "id", ""))
+                        if called in translators:
+                            translated = True
+                            chosen.update(node.args)
+                    elif isinstance(node, ast.IfExp):
+                        chosen.update((node.body, node.orelse))
+                if not translated:
+                    continue  # one language only, for example inside "if en:"
+                for node in ast.walk(statement):
+                    if (
+                        isinstance(node, ast.Constant) and isinstance(node.value, str)
+                        and node not in chosen
+                        and any(mark in node.value for mark in "：；～")
+                        and not any("\u4e00" <= char <= "\u9fff" for char in node.value)
+                    ):
+                        self.fail(f"{name}:{node.lineno}: {node.value!r} is never translated")
 
     def test_esp32_compatibility_lines_use_the_selected_language(self):
         from config_gui import ConfigGUI

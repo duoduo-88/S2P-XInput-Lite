@@ -200,6 +200,91 @@ class InputMonitorResetTests(unittest.TestCase):
             self.assertFalse(history.covered_bins)
         tester._sync_raw_hid_stream.assert_called_once_with()
 
+    def _build(self):
+        tester = self.tester
+        with (
+            patch("gamepad_test_window.AimHistory"),
+            patch("gamepad_test_window.AimTestPane"),
+        ):
+            tester._build_content(tester.root)
+        return tester
+
+    def test_position_dot_returns_after_the_radar_is_redrawn(self):
+        tester = self._build()
+        plot = tester.plots["left"]
+        history = tester.histories["left"]
+        plot.draw(history, 0.0, 0.0, {}, False)
+        before = plot.canvas.coords(plot._dot_item)
+        # A new view setting rebuilds the canvas while the stick stays still.
+        tester.shape_enabled_var.set(True)
+        plot.draw(history, 0.0, 0.0, {}, False)
+        self.assertEqual(plot.canvas.coords(plot._dot_item), before)
+        self.assertAlmostEqual((before[0] + before[2]) / 2, PLOT_CENTER)
+
+    def test_language_switch_renders_every_status_again(self):
+        tester = self.tester
+        gui = tester.gui
+        gui.tr = lambda text: translate_text(text, gui.language)
+        gui.set_tester_language = lambda language: setattr(gui, "language", language)
+        self._build()
+        tester.window = tester.root
+        tester._refresh_devices = Mock()
+        tester.aim_pane.test_open = False
+        tester.latest_telemetry = {}
+        tester._raw_hid_pending_start = ("hid-path", 5.0)
+        tester._stop_raw_hid_measurement()
+        tester._set_status_text(
+            tester.update_check_status_var, "已有新版本：v{version}", version="9.9"
+        )
+        tester._update_triggers(None, False)
+        session = tester.diagnostic_session
+        session.start()
+        session.stop()
+        tester.stop_diagnostic()
+
+        def shown():
+            return (
+                tester.update_check_status_var.get(), tester.diagnostic_state_var.get(),
+                tester.raw_hid_state_var.get(), tester.raw_hid_remaining_var.get(),
+                tester.raw_hid_analysis_var.get(), tester.trail_length_text.get(),
+                tester.diagnostic_event_text.get("1.0", "end").strip(),
+                tester.diagnostic_summary_vars["verdict"].get(),
+            )
+
+        english = shown()
+        with (
+            patch("gamepad_test_window.AimHistory"),
+            patch("gamepad_test_window.AimTestPane") as pane,
+            patch("gamepad_test_window.has_grab", return_value=False),
+        ):
+            pane.return_value.test_open = False
+            tester._toggle_language()
+            chinese = shown()
+            tester._update_triggers(None, False)
+            trigger = tester.trigger_source_vars["LT"].get()
+            tester._toggle_language()
+        self.assertEqual(trigger, "等待輸入")
+        self.assertEqual(chinese[0], "已有新版本：v9.9")
+        for before, during in zip(english, chinese):
+            self.assertTrue(before)
+            self.assertNotRegex(before, r"[\u4e00-\u9fff]")
+            self.assertRegex(during, r"[\u4e00-\u9fff]")
+        self.assertEqual(shown(), english)
+
+    def test_failed_diagnostic_request_is_recorded_instead_of_raised(self):
+        tester = self._build()
+        tester._diagnostic_firmware_source = "bridge"
+        tester.diagnostic_session.start()
+        with patch(
+            "gamepad_test_window.enqueue_controller_command", side_effect=OSError("busy")
+        ):
+            tester.stop_diagnostic()
+        self.assertFalse(tester.diagnostic_session.running)
+        self.assertIn(
+            ("command_queue_failed", "diagnostic_stop"),
+            [(event["type"], event.get("command")) for event in tester.diagnostic_session.events],
+        )
+
     def test_reset_defers_raw_hid_stream_until_rate_measurement_ends(self):
         tester = self.tester
         tester.raw_hid_probe = Mock()
@@ -3407,6 +3492,38 @@ class NativeSamplerTests(unittest.TestCase):
 
         self.assertEqual(len(samples), 3)
         self.assertAlmostEqual(rate, 8000.0)
+
+
+class DiagnosticWindowCloseTests(unittest.TestCase):
+    def _close(self, source, running=True, queue_error=None):
+        import gamepad_test_window
+
+        window = object.__new__(gamepad_test_window.GamepadTestWindow)
+        window.__dict__.update(
+            _trail_raster_worker=None, aim_pane=None, window=None, telemetry=None,
+            native_sampler=None, _parameter_editor_window=None,
+            _diagnostic_firmware_source=source,
+            diagnostic_session=Mock(running=running),
+            diagnostic_reader=Mock(), raw_hid_probe=Mock(),
+            _cancel_raw_hid_countdown=Mock(), _stop_raw_hid_stream=Mock(),
+            stop_rumble=Mock(), _disable_high_resolution_timer=Mock(),
+        )
+        with patch.object(
+            gamepad_test_window, "enqueue_controller_command", side_effect=queue_error
+        ) as enqueue:
+            window.close()
+        window.stop_rumble.assert_called_once_with()
+        return [item.args for item in enqueue.call_args_list]
+
+    def test_closing_during_a_bridge_diagnosis_stops_the_connector_polling(self):
+        self.assertEqual(self._close("bridge"), [("diagnostic_stop",)])
+        self.assertEqual(
+            self._close("bridge", queue_error=OSError("busy")), [("diagnostic_stop",)]
+        )
+
+    def test_closing_otherwise_sends_no_diagnostic_command(self):
+        self.assertEqual(self._close("bridge", running=False), [])
+        self.assertEqual(self._close("standalone"), [])
 
 
 if __name__ == "__main__":

@@ -63,6 +63,27 @@ class BridgeHostShutdownTests(unittest.TestCase):
 
         original_port.read.assert_called_once_with(1)
 
+    def test_read_interrupted_by_close_ends_quietly(self):
+        # pyserial clears its overlapped structure while a read still uses it.
+        error = TypeError("byref() argument must be a ctypes instance, not 'NoneType'")
+        for closing in (True, False):
+            with self.subTest(closing=closing):
+                bridge = self.make_bridge()
+                bridge._report_bridge_failure = Mock()
+
+                def read(_size):
+                    bridge.running = not closing
+                    raise error
+
+                bridge.serial.read.side_effect = read
+                if closing:
+                    bridge._read_loop()
+                else:
+                    # Outside a shutdown it is a real defect and stays visible.
+                    with self.assertRaises(TypeError):
+                        bridge._read_loop()
+                bridge._report_bridge_failure.assert_not_called()
+
     def test_usb_failure_wakes_controller_ack_waiter(self):
         bridge = self.make_bridge()
         bridge.bridge_disconnected_callback = Mock()
@@ -259,7 +280,7 @@ class BridgeHostShutdownTests(unittest.TestCase):
         bridge.request_shutdown()
         self.assertTrue(bridge._host_session_event.is_set())
         with patch("esp32_bridge.serial.Serial") as port:
-            with self.assertRaisesRegex(Exception, "startup cancelled"):
+            with self.assertRaisesRegex(Exception, "startup canceled"):
                 bridge.open()
         port.assert_not_called()
 
