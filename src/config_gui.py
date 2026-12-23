@@ -67,6 +67,7 @@ from custom_firmware import (
     inspect_custom_firmware,
 )
 from gamepad_aim_display import DISPLAY_RESTORE_RETRY_MS
+from restore_hook import RestoreHook
 from standalone_profile import (
     StandaloneTransferError,
     compile_standalone_profile,
@@ -1989,6 +1990,7 @@ class ConfigGUI:
         self._root_restore_generation = 0
         self._root_restore_cloaked = False
         self._root_restore_animation_off = False
+        self._restore_hook = None
         self._restore_splash = None
         self._restore_splash_generation = None
         self._main_window_positioned = False
@@ -4325,6 +4327,7 @@ class ConfigGUI:
             return False
 
         self._hidden_to_system_tray = True
+        self._remove_restore_hook()
         self._root_restore_pending = True
         self._hide_restore_splash()
         self._begin_root_restore_cycle()
@@ -10042,11 +10045,12 @@ class ConfigGUI:
                 self._root_restore_pending = True
                 self._hide_restore_splash()
                 self._begin_root_restore_cycle()
-                # The window is hidden only once it is restored (<Map>):
-                # a window hidden while minimized can drop out of Alt+Tab
-                # and the taskbar preview.  A restore cut short by this
-                # minimize never shows the window again, so do it here.
+                # The window is hidden only when it is restored: a window
+                # hidden while minimized can drop out of Alt+Tab and the
+                # taskbar preview.  A restore cut short by this minimize
+                # never shows the window again, so do it here.
                 self._reveal_root_if_still_hidden()
+                self._install_restore_hook()
                 # The restore animation is turned off instead, since it
                 # would replay the picture taken at minimize before the
                 # restore artwork covers the window.
@@ -10062,7 +10066,9 @@ class ConfigGUI:
         if event is not None and event.widget is not self.root:
             return
 
-        restoring = bool(self._root_restore_pending)
+        self._remove_restore_hook()
+        # A window the restore hook has hidden always needs the reveal below.
+        restoring = bool(self._root_restore_pending or self._root_restore_cloaked)
         if restoring:
             # Keep the mapped window out of the desktop picture until its
             # complete Tk child tree has painted.  DWM can otherwise present
@@ -10101,6 +10107,42 @@ class ConfigGUI:
         """Leave the root out of DWM composition, or put it back."""
         return self._set_root_dwm_flag(13, cloaked)  # DWMWA_CLOAK
 
+    def _install_restore_hook(self):
+        """Hide the minimized root just before Windows shows it again.
+
+        <Map> arrives a few milliseconds after Windows has shown the window
+        with its old picture, which is long enough to be seen as a flash.
+        """
+        if (
+            sys.platform != "win32"
+            or getattr(self, "_restore_hook", None) is not None
+        ):
+            return
+        try:
+            hwnd = self._root_frame_hwnd()
+
+            def hide_before_restore():
+                # Runs inside Windows' restore, so it must not call Tk.
+                if not self._root_restore_cloaked:
+                    self._root_restore_cloaked = self._set_root_dwm_flag(
+                        13, True, hwnd  # DWMWA_CLOAK
+                    )
+
+            self._restore_hook = RestoreHook(hwnd, hide_before_restore)
+        except (tk.TclError, AttributeError, OSError, TypeError, ValueError):
+            # Without the hook, <Map> still hides the window, only later.
+            self._restore_hook = None
+
+    def _remove_restore_hook(self):
+        hook = getattr(self, "_restore_hook", None)
+        self._restore_hook = None
+        if hook is not None:
+            hook.close()
+
+    def _root_frame_hwnd(self):
+        frame_id = str(self.root.frame()).strip()
+        return int(frame_id, 0) if frame_id else int(self.root.winfo_id())
+
     def _disable_root_restore_animation(self):
         """Skip the restore animation of the minimized root."""
         if sys.platform != "win32" or self._root_restore_animation_off:
@@ -10115,11 +10157,11 @@ class ConfigGUI:
         self._root_restore_animation_off = False
         self._set_root_dwm_flag(3, False)
 
-    def _set_root_dwm_flag(self, attribute, enabled):
+    def _set_root_dwm_flag(self, attribute, enabled, hwnd=None):
         """Set an on/off DWM window attribute of the root frame."""
         try:
-            frame_id = str(self.root.frame()).strip()
-            hwnd = int(frame_id, 0) if frame_id else int(self.root.winfo_id())
+            if hwnd is None:
+                hwnd = self._root_frame_hwnd()
             set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
             set_attribute.argtypes = (
                 ctypes.c_void_p,
@@ -13347,6 +13389,7 @@ class ConfigGUI:
                 pass
 
         self._stop_system_tray()
+        self._remove_restore_hook()
         self.root.destroy()
 
     def save_config(self, show_confirmation=True, *, changes=None):

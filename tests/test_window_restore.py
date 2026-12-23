@@ -130,6 +130,51 @@ class WindowRestoreTests(unittest.TestCase):
         self.assertEqual(gui.dwm_calls, [(3, True), (3, False)])
         self.assertFalse(gui._root_restore_animation_off)
 
+    def test_restore_hook_hides_the_window_without_calling_tk(self):
+        gui = self.gui(1.0)
+        gui.root.frame = lambda: "0x1234"
+        cloaked = []
+        gui._set_root_dwm_flag = (
+            lambda *arguments: cloaked.append(arguments) or True
+        )
+        with (
+            patch.object(config_gui.sys, "platform", "win32"),
+            patch.object(config_gui, "RestoreHook") as hook_class,
+        ):
+            gui._install_restore_hook()
+            gui._install_restore_hook()
+        hook_class.assert_called_once()
+        hwnd, before_restore = hook_class.call_args.args
+        self.assertEqual(hwnd, 0x1234)
+
+        gui.root = None  # Windows runs the callback in the middle of a restore.
+        before_restore()
+        before_restore()
+
+        self.assertEqual(cloaked, [(13, True, 0x1234)])
+        self.assertTrue(gui._root_restore_cloaked)
+        gui._remove_restore_hook()
+        gui._remove_restore_hook()
+        hook_class.return_value.close.assert_called_once_with()
+
+    def test_a_window_hidden_by_the_hook_is_always_revealed_on_map(self):
+        gui = self.gui(1.0)
+        gui._root_restore_pending = False
+        gui._root_restore_cloaked = True
+        gui._main_window_positioned = True
+        hook = gui._restore_hook = Mock()
+        gui._show_restore_splash = lambda generation: None
+        gui._clear_root_topmost = lambda: None
+        gui._restore_windows_after_root_map = lambda: None
+
+        gui._on_root_map()
+        for _token, callback in gui.root.idle_jobs:
+            callback()
+
+        hook.close.assert_called_once_with()
+        self.assertEqual(gui.cloak_calls, [False])
+        self.assertFalse(gui._root_restore_cloaked)
+
     def test_a_map_without_a_restore_gives_the_animation_back(self):
         gui = self.gui(1.0)
         gui._root_restore_pending = False
