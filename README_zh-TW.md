@@ -1,6 +1,6 @@
 # S2P-XInput-Lite
 
-[English](README.md) · [使用手冊](manual/USER_GUIDE_zh-TW.md) · [English Guide](manual/USER_GUIDE.md) · [v0.8.7 更新說明](RELEASE_NOTES_v0.8.7.md)
+[English](README.md) · [使用手冊](manual/USER_GUIDE_zh-TW.md) · [English Guide](manual/USER_GUIDE.md) · [v0.8.8 更新說明](RELEASE_NOTES_v0.8.8.md)
 
 **[下載最新 Windows 版本](https://github.com/duoduo-88/S2P-XInput-Lite/releases/latest)** · **[在 Ko-fi 贊助本專案](https://ko-fi.com/duoduo88)**
 
@@ -10,8 +10,8 @@ S2P-XInput-Lite 讓 Windows 遊戲把 Switch 2 Pro Controller 當成 XInput 相�
 瞄準測試。
 
 > [!IMPORTANT]
-> **v0.8.7 修正 v0.8.6 的來源 ▼ 清單無法保留取消勾選的程式。** 隨附的 ESP32-S3 韌體與 v0.8.6 相同，都是 S2P-FW 1.0.11。
-> 橋接器仍是 1.0.10 時，方便時在主視窗按 **刷入韌體 ▼ → 刷入內建韌體** 更新即可；1.0.10 仍可正常使用。
+> **v0.8.8 隨附新版 ESP32-S3 韌體 S2P-FW 1.0.12，修正連線問題。** 使用 ESP32 時，請在主視窗按
+> **刷入韌體 ▼ → 刷入內建韌體** 更新；1.0.10 與 1.0.11 仍可使用。
 > [刷寫步驟](manual/USER_GUIDE_zh-TW.md#flash-esp32-s3)
 
 ![S2P-XInput-Lite 橫幅](image/S2P-XInput-Lite-banner.jpg)

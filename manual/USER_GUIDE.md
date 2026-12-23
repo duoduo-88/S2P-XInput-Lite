@@ -507,7 +507,8 @@ The horizontal axis is stick travel and the vertical axis is output.
 
 - Drag a control point to reshape the curve. The `0.25`, `0.50`, and `0.75`
   points affect small, middle, and near-edge movement.
-- Double-click a control point to restore its default.
+- Double-click a control point to restore its default. If you moved the other
+  points, it stops next to its neighbor so the order stays the same.
 - Right-click a control point to type its X and Y coordinates.
 - **Curve Mode**: `Lin.` connects the points with straight lines and `Smo.`
   uses a smooth curve.
