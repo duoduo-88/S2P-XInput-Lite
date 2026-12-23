@@ -250,12 +250,12 @@ Rumble and gyro stay at their defaults, so most games work as is.
 **FPS-COMP**: the right-stick curve is lowered a lot (`0.18 / 0.42 / 0.70`), so
 small pushes move the crosshair slowly for fine aim while a full push still
 turns at full speed. Rumble is off so the controller does not shake your aim.
-Gyro uses a higher sensitivity (`1.35`), a smaller deadzone (`0.20`) and longer
+Gyro uses a higher sensitivity (`1.4`), a smaller deadzone (`0.20`) and longer
 smoothing, so motion aim is responsive without jitter.
 
 **FPS-IMM**: the right-stick curve is gentler than FPS-COMP for a more natural
 feel. Rumble uses **Mix**, adding audio to the game's rumble so gunfire and
-explosions carry more weight. Gyro sensitivity is `1.25`, with a little
+explosions carry more weight. Gyro sensitivity is `1.2`, with a little
 **Anti-DZ** to offset the game's own stick deadzone so small turns still register.
 
 **Action**: both stick curves are raised for quicker response, with more Stab

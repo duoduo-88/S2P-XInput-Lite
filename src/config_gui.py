@@ -3609,7 +3609,7 @@ class ConfigGUI:
         )
         self.gyro_tilt_smoothing_var = tk.StringVar(
             value=self.config.get(
-                "gyro_mapping", "tilt_smoothing_ms", fallback="8"
+                "gyro_mapping", "tilt_smoothing_ms", fallback="10"
             )
         )
         self.gyro_stick_sensitivity_var = tk.StringVar(

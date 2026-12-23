@@ -1653,5 +1653,57 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.pump()
 
 
+    def test_bundled_profiles_use_values_the_controls_can_reach(self):
+        """A value between two steps is shown rounded and cannot be set again."""
+        controls = []
+        bind = config_gui.ConfigGUI.bind_numeric_scrubber
+
+        def record(gui, widget, variable, minimum, maximum, **options):
+            controls.append((variable, minimum, maximum, options))
+            return bind(gui, widget, variable, minimum, maximum, **options)
+
+        self.close_gui()
+        with patch.object(config_gui.ConfigGUI, "bind_numeric_scrubber", record):
+            self.open_gui()
+
+        def settings():
+            sections = self.gui._current_gui_settings_snapshot(strict=False)["sections"]
+            return {
+                (section, key): value
+                for section, values in dict(sections).items()
+                for key, value in dict(values).items()
+            }
+
+        # Move each control and see which saved setting follows it.
+        steps = {}
+        for variable, minimum, maximum, options in controls:
+            allowed = options.get("allowed_values")
+            original, before = variable.get(), settings()
+            for value in (allowed or (minimum, maximum))[0], (allowed or (minimum, maximum))[-1]:
+                variable.set(f"{value:g}")
+                for setting, saved in settings().items():
+                    if saved != before[setting]:
+                        steps.setdefault(setting, (minimum, maximum, options.get("step"), allowed))
+            variable.set(original)
+        self.assertIn(("audio_haptics", "strength"), steps)
+        self.assertIn(("gyro_mapping", "tilt_smoothing_ms"), steps)
+        self.assertGreater(len(steps), 50)
+
+        unreachable = []
+        for name in (
+            "Action", "Audio", "FPS-COMP", "FPS-IMM", "General", "Movie",
+            "Racing", "Rhythm", "System Default",
+        ):
+            profile = config_utils.read_profile(name, SRC / "profiles")
+            for (section, key), (minimum, maximum, step, allowed) in steps.items():
+                value = profile.getfloat(section, key)
+                nearest = config_gui.normalize_slider_input(
+                    value, minimum, maximum, step=step, allowed_values=allowed
+                )
+                if abs(nearest - value) > 1e-6:
+                    unreachable.append(f"{name}: {section}.{key} = {value:g}")
+        self.assertEqual(unreachable, [])
+
+
 if __name__ == "__main__":
     unittest.main()
