@@ -1,4 +1,7 @@
 import hashlib
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -16,6 +19,49 @@ class ReleaseBaselineTests(unittest.TestCase):
     def test_desktop_release_version_is_089(self):
         source = (ROOT / "src" / "version.py").read_text(encoding="utf-8")
         self.assertRegex(source, r'VERSION\s*=\s*"0\.8\.9"')
+
+    def test_packaging_stops_on_uncommitted_application_files(self):
+        source = (ROOT / "scripts" / "package_release.ps1").read_text(encoding="utf-8")
+        self.assertIn("diff --name-only HEAD -- src", source)
+        self.assertIn("ls-files --others --exclude-standard -- src", source)
+        self.assertLess(
+            source.index("src has uncommitted changes"), source.index("build_runtime.ps1")
+        )
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_package_link_check_reports_only_missing_files(self):
+        self.assertIn(
+            "verify_package_links.ps1",
+            (ROOT / "scripts" / "verify_release.ps1").read_text(encoding="utf-8"),
+        )
+
+        def check(application):
+            return subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                 str(ROOT / "scripts" / "verify_package_links.ps1"), str(application)],
+                capture_output=True, text=True, errors="replace",
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            application = Path(directory)
+            (application / "manual").mkdir()
+            (application / "one image.png").write_bytes(b"")
+            (application / "manual" / "GUIDE.md").write_text(
+                "![a](../one%20image.png) [b](#part) [c](../README.md#part) "
+                "[d](https://example.com/x.png) [e](mailto:a@example.com)\n",
+                encoding="utf-8",
+            )
+            readme = application / "README.md"
+            readme.write_text('<img src="one image.png">\n', encoding="utf-8")
+            result = check(application)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            readme.write_text("[![x](missing.gif)](manual/GUIDE.md)\n", encoding="utf-8")
+            result = check(application)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("README.md -> missing.gif", result.stderr)
+            self.assertNotIn("GUIDE.md ->", result.stderr)
 
     def test_release_manifest_requires_exact_payload_coverage(self):
         source = (ROOT / "scripts" / "verify_release.ps1").read_text(

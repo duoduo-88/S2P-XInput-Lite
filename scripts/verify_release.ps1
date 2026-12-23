@@ -162,6 +162,9 @@ foreach ($relative in $required) {
     }
 }
 
+& (Join-Path $PSScriptRoot "verify_package_links.ps1") `
+    -ApplicationDirectory $ApplicationDirectory
+
 $usbEvidence = Get-Content -LiteralPath (
     Join-Path $ApplicationDirectory "esp32s3\firmware\usb-descriptors.json"
 ) -Raw -Encoding utf8 | ConvertFrom-Json

@@ -44,6 +44,10 @@ native executables, runs lint and tests, verifies firmware, creates a curated
 ZIP in `dist\`, writes SHA-256 manifests, and performs an import smoke test
 against the extracted package.
 
+Packaging stops while `src` has uncommitted changes, because running S2P from
+the checkout saves settings into `src\profiles`. `verify_package_links.ps1`
+then rejects a package whose documents link to or show a file it lacks.
+
 The ZIP root contains only `S2P-XInput-Lite.exe`, `GamepadTester.exe`,
 `START_HERE.txt` and `app/`. The support tree keeps its relative paths under
 `app/`, including firmware, runtime, profiles, licenses and documentation.
