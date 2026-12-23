@@ -988,6 +988,110 @@ class GUIUserWorkflowTests(unittest.TestCase):
             self.gui.write_esp32_button.cget("text"), self.gui.tr("寫入 ESP32")
         )
 
+    def test_startup_uses_another_profile_when_the_active_one_is_unusable(self):
+        path = self.profiles / "Action.ini"
+        original = path.read_text(encoding="utf-8")
+        for data in (
+            original.replace("lf_strength = ", "lf_strength = 9", 1).encode("utf-8"),
+            b"just some text",
+            "[buttons]\na = \u4e2d\u6587\n".encode("cp950"),
+        ):
+            with self.subTest(data=data[:20]):
+                self.close_gui()
+                path.write_bytes(data)
+                config = config_utils.load_config(self.config_path)
+                config.set("gui", "active_profile", "Action")
+                config_utils.atomic_write_config(config, self.config_path)
+                config_gui.messagebox.showwarning.reset_mock()
+                self.open_gui()
+                self.pump()
+                self.assertEqual(self.gui.active_profile, "General")
+                self.assertEqual(self.gui.profile_name_var.get(), "General")
+                self.assertFalse(self.gui.has_unsaved_changes())
+                self.assertEqual(path.read_bytes(), data)
+                message = config_gui.messagebox.showwarning.call_args.args[1]
+                self.assertIn("Action", message)
+                self.assertIn("General", message)
+                self.assertNotRegex(message, r"[\u4e00-\u9fff]")
+
+    def test_trigger_direction_menu_follows_profiles_and_resets(self):
+        profile = config_utils.read_profile("Action", self.profiles)
+        profile.set("stick_direction_left", "mode", "XINPUT_LT_LINEAR")
+        profile.set("stick_direction_left", "analog_direction", "DOWN")
+        config_utils.atomic_write_config(profile, self.profiles / "Action.ini")
+
+        def menus(widget):
+            for child in widget.winfo_children():
+                if isinstance(child, ttk.Combobox) and tuple(child.cget("values")) == (
+                    "UP", "DOWN", "LEFT", "RIGHT",
+                ):
+                    yield child
+                yield from menus(child)
+
+        left, right = menus(self.root)
+        self.assertEqual((left.get(), right.get()), ("UP", "UP"))
+        self.gui.apply_selected_profile("Action")
+        self.assertEqual((left.get(), right.get()), ("DOWN", "UP"))
+        self.gui.reset_stick_direction_mapping("LEFT")
+        self.assertEqual((left.get(), right.get()), ("UP", "UP"))
+
+    def visible_texts(self):
+        texts = {}
+
+        def collect(widget):
+            try:
+                if "text" in widget.keys():
+                    texts[str(widget)] = str(widget.cget("text"))
+            except tk.TclError:
+                pass
+            for child in widget.winfo_children():
+                collect(child)
+
+        collect(self.root)
+        return texts
+
+    def test_switching_language_matches_starting_in_that_language(self):
+        config = config_utils.load_config(self.config_path)
+        config.set("gui", "language", "zh")
+        config_utils.atomic_write_config(config, self.config_path)
+        self.gui.toggle_language()  # the window was created in English
+        switched = self.visible_texts()
+        self.close_gui()
+        self.open_gui()
+        fresh = self.visible_texts()
+        shared = switched.keys() & fresh.keys()
+        self.assertGreater(len(shared), 250)
+        self.assertEqual(
+            {name: switched[name] for name in shared},
+            {name: fresh[name] for name in shared},
+        )
+
+    def test_imported_language_and_idle_timeout_apply_at_once(self):
+        source = self.directory / "old"
+        (source / "src" / "profiles").mkdir(parents=True)
+        (source / "src" / "layers").mkdir()
+        config = config_utils.load_config(source / "src" / "config.ini")
+        config.set("gui", "language", "zh")
+        config.set("gui", "idle_disconnect_minutes", "30")
+        config_utils.atomic_write_config(config, source / "src" / "config.ini")
+        paths = {
+            "config_path": self.config_path,
+            "profile_dir": self.profiles, "layer_dir": self.layers,
+        }
+        scan, apply = config_gui.scan_settings_import, config_gui.apply_settings_import
+        self.assertEqual((self.gui.language, self.gui.idle_disconnect_minutes), ("en", 15))
+        with (
+            patch.object(config_gui.filedialog, "askdirectory", return_value=str(source)),
+            patch.object(config_gui, "scan_settings_import", lambda root: scan(root, **paths)),
+            patch.object(config_gui, "apply_settings_import",
+                         lambda plan, **options: apply(plan, **options, **paths)),
+            patch.object(config_gui.messagebox, "askokcancel", return_value=True),
+        ):
+            self.gui.import_settings_folder()
+        self.assertEqual((self.gui.language, self.gui.idle_disconnect_minutes), ("zh", 30))
+        self.assertEqual(self.gui.flash_firmware_button.cget("text"), "刷入韌體")
+        self.assertEqual(config_gui.messagebox.showinfo.call_args.args[0], "設定匯入完成")
+
     def test_language_toggle_and_invalid_input_recovery(self):
         self.gui.lf_strength_var.set("0.39")
         self.gui.button_vars["A"].set("KEYBOARD:CTRL+A")

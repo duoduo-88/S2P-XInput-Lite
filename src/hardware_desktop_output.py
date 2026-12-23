@@ -141,6 +141,8 @@ class Esp32HidKeyboardMouse:
         self._clock = clock
         self._lock = threading.Lock()
         self._modifiers = 0
+        # Every held usage in press order. A USB report carries the first
+        # HID_MAX_KEYS; later ones move up when an earlier key is released.
         self._keys = []
         self._buttons = 0
         self._wheel_residual = [0, 0]
@@ -166,14 +168,15 @@ class Esp32HidKeyboardMouse:
                     if usage in keys:
                         keys.remove(usage)
                 elif usage not in keys:
-                    if len(keys) < HID_MAX_KEYS:
-                        keys.append(usage)
-                    else:
+                    keys.append(usage)
+                    if len(keys) > HID_MAX_KEYS:
                         self.dropped_keys += 1
-            if (modifiers, keys) == (self._modifiers, self._keys):
-                return
+            changed = (modifiers, keys[:HID_MAX_KEYS]) != (
+                self._modifiers, self._keys[:HID_MAX_KEYS]
+            )
             self._modifiers, self._keys = modifiers, keys
-            self._send_keyboard_locked()
+            if changed:
+                self._send_keyboard_locked()
 
     def mouse_event(self, flags, dx, dy, data, extra):
         del extra

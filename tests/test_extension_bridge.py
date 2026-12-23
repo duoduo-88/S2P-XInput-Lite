@@ -731,6 +731,16 @@ class ManagerTests(unittest.TestCase):
         entry = self.manager.status()["tools"]["x"]
         self.assertEqual((entry["state"], entry["code"]), (bridge.STATE_WAITING, "settings_changed"))
 
+    def test_a_disabled_tool_is_not_reported_as_waiting_to_reconnect(self):
+        self.enable(_tool("m", MACRO), _tool("x", MULTI))
+        self.open(MACRO)
+        session = self.open(MULTI)
+        self.enable(_tool("m", MACRO), _tool("x", MULTI, enabled=False))
+        self.manager.close_session(session, bridge.STATE_DISCONNECTED, "settings_changed")
+        tools = self.manager.status()["tools"]
+        self.assertNotIn("x", tools)
+        self.assertEqual(tools["m"]["state"], "connected")
+
     def test_enabled_tools_start_in_the_background_with_s2p(self):
         self.manager.apply(ExtensionSettings((
             _tool("m", MACRO), _tool("x", MULTI, enabled=False),

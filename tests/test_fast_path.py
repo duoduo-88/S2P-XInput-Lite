@@ -398,6 +398,17 @@ class LiveReconfigureTests(unittest.TestCase):
             self.assertEqual(controller.consume_magnetometer_calibration_result(), (bias, matrix, {}))
             self.assertEqual(tuple(controller._mag_bias), old_bias)
 
+    def test_orientation_bins_match_binning_one_sample_at_a_time(self):
+        center = (40.0, -20.0, 5.0)
+        offsets = [
+            (x, y, z) for x in (-3, -1, 0, 1, 3) for y in (-3, 0, 1, 3) for z in (-2, 0, 0.5, 3)
+        ]
+        samples = [tuple(a + b for a, b in zip(center, offset)) for offset in offsets]
+        expected = {XInputController._orientation_bin(offset) for offset in offsets} - {None}
+        self.assertGreater(len(expected), 20)
+        self.assertEqual(XInputController._orientation_bins(samples, center), expected)
+        self.assertEqual(XInputController._orientation_bins([center], center), set())
+
     def test_calibration_start_preserves_a_result_waiting_to_save(self):
         config = configparser.ConfigParser()
         config.read(ROOT / "src" / "profiles" / "System Default.ini", encoding="utf-8")

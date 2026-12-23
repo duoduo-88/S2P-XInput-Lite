@@ -147,6 +147,25 @@ class SettingsImportTests(unittest.TestCase):
             )
             self.assertTrue((destination / "src" / "layers" / "mouse.json").exists())
 
+    def test_retired_accelerometer_data_does_not_block_the_import(self):
+        retired = "accel_bias = 1, 2, 3\naccel_matrix = 1, 0, 0, 0, 1, 0, 0, 0, 1\n"
+        for extra, accepted in (
+            (retired, True),
+            ("accel_bias = 1, 2, 3\n", True),
+            ("accel_model = ellipsoid\naccel_bias = 1, 2, 3\n", False),
+        ):
+            with self.subTest(extra=extra):
+                temporary, source, destination = self.make_installations()
+                with temporary:
+                    self.write_source_config(source)
+                    path = source / "src" / "config.ini"
+                    path.write_text(path.read_text(encoding="utf-8") + extra, encoding="utf-8")
+                    if accepted:
+                        self.assertEqual(self.scan(source, destination).calibration_count, 1)
+                    else:
+                        with self.assertRaises(SettingsImportError):
+                            self.scan(source, destination)
+
     def test_same_version_conflicts_are_explicitly_skipped_or_overwritten(self):
         temporary, source, destination = self.make_installations()
         with temporary:

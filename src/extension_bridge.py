@@ -1682,6 +1682,11 @@ class ExtensionManager:
                 if self._stick_owner.get(side) == session.tool_id:
                     del self._stick_owner[side]
             paused = session.tool_id in self._paused
+            if all(tool.tool_id != session.tool_id for tool in self._settings.active_tools):
+                # Disabled or removed: it has no status any more, and nothing
+                # is waiting for it to reconnect.
+                self._tool_status.pop(session.tool_id, None)
+                return
         if paused:
             state, code = STATE_DISCONNECTED, "user_disconnected"
         elif code == "settings_changed":

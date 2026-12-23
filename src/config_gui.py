@@ -2094,11 +2094,7 @@ class ConfigGUI:
 
         self.config = load_config(CONFIG_PATH)
 
-        self.language = self.config.get(
-            "gui", "language", fallback="zh"
-        ).strip().lower()
-        if self.language not in ("zh", "en"):
-            self.language = "zh"
+        self.language = self._configured_language()
         self.idle_disconnect_minutes = load_idle_disconnect_minutes(
             self.config
         )
@@ -2117,6 +2113,8 @@ class ConfigGUI:
         self.bind_parameter_reset_context_menus()
         self.apply_language()
         pulse_startup_overlay(self.root)
+        if self._unusable_startup_profile:
+            self.root.after_idle(self._report_unusable_startup_profile)
         if self._mapping_layer_load_error:
             error_text = self._mapping_layer_load_error
             self.root.after_idle(
@@ -6729,10 +6727,29 @@ class ConfigGUI:
         # The selected profile is authoritative on every GUI startup.  Merge
         # it into the latest disk config while holding the shared writer lock,
         # so a calibration result cannot be overwritten by stale GUI state.
+        # An unusable file (edited by hand, or not a profile at all) must not
+        # keep S2P from opening: use another profile and say so once it is open.
+        self._unusable_startup_profile = None
+        candidates = [active]
+        for name in (fallback_profile, "System Default", *self.profile_names):
+            if name in self.profile_names and name not in candidates:
+                candidates.append(name)
         with config_file_lock():
-            latest = load_config(CONFIG_PATH)
-            profile, fingerprint = read_profile(active, PROFILE_DIR, return_fingerprint=True)
-            apply_profile(latest, profile)
+            failure = None
+            for name in candidates:
+                try:
+                    latest = load_config(CONFIG_PATH)
+                    profile, fingerprint = read_profile(name, PROFILE_DIR, return_fingerprint=True)
+                    apply_profile(latest, profile)
+                    break
+                except (OSError, ValueError, configparser.Error) as error:
+                    LOGGER.warning("Could not load profile %s: %s", name, error)
+                    failure = failure or error
+            else:
+                raise failure
+            if name != active:
+                self._unusable_startup_profile = (active, failure)
+                active = name
             if not latest.has_section("gui"):
                 latest.add_section("gui")
             set_config_text(latest, "gui", "active_profile", active)
@@ -6742,6 +6759,18 @@ class ConfigGUI:
         self._active_profile_content_baseline = fingerprint
         self._active_profile_settings_baseline = profile
         self.profile_name_var = tk.StringVar(value=active)
+
+    def _report_unusable_startup_profile(self):
+        name, error = self._unusable_startup_profile
+        messagebox.showwarning(
+            self.tr("方案無法使用"),
+            self.tr(
+                "無法載入方案「{name}」，已改用「{fallback}」。\n\n"
+                "原本的檔案已保留，修正後可再次選擇。"
+            ).format(name=name, fallback=self.active_profile)
+            + "\n\n" + self._settings_error_text(error),
+            parent=self.root,
+        )
 
     @staticmethod
     def collect_tk_variables(value, path=(), result=None):
@@ -7245,6 +7274,10 @@ class ConfigGUI:
             )
             self._active_profile_settings_baseline = build_profile(self.config)
             self._external_active_profile_changed = False
+            self.idle_disconnect_minutes = load_idle_disconnect_minutes(self.config)
+            if self._configured_language() != self.language:
+                self._set_language(self._configured_language())
+                self._show_current_language()
             self.request_adaptive_window_update()
             reload_request = self.request_live_settings_reload()
             completed = self.tr(
@@ -8566,6 +8599,10 @@ class ConfigGUI:
     def _settings_error_text(self, error):
         if isinstance(error, SettingValidationError):
             return error.localized(self.language)
+        if isinstance(error, UnicodeError):
+            return self.tr("檔案不是 UTF-8 文字檔，請以 UTF-8 重新儲存。")
+        if isinstance(error, configparser.Error):
+            return self.tr("檔案內容不是有效的設定格式：") + f"\n{error}"
         return self.tr(str(error))
 
     def tr(self, text):
@@ -8590,17 +8627,13 @@ class ConfigGUI:
     def mapping_target_label(self, value):
         return mapping_target_label(value, self.tr)
 
+    def _configured_language(self):
+        language = self.config.get("gui", "language", fallback="zh").strip().lower()
+        return language if language in ("zh", "en") else "zh"
+
     def toggle_language(self):
         """切換中英文並立即保存 GUI 語言偏好。"""
-        gamepad_test_process = self.gamepad_test_process
-        restart_gamepad_test = bool(
-            gamepad_test_process is not None
-            and gamepad_test_process.poll() is None
-        )
-        self.language = "en" if self.language == "zh" else "zh"
-        global _GUI_LANGUAGE
-        _GUI_LANGUAGE = self.language
-        set_current_language(self.language)
+        self._set_language("en" if self.language == "zh" else "zh")
 
         if not self.config.has_section("gui"):
             self.config.add_section("gui")
@@ -8616,6 +8649,22 @@ class ConfigGUI:
                 f"無法安全寫入 config.ini。\n\n錯誤資訊：{exc}"
             )
 
+        self._show_current_language()
+
+    def _set_language(self, language):
+        """Use ``language`` for text created from now on."""
+        self.language = language
+        global _GUI_LANGUAGE
+        _GUI_LANGUAGE = language
+        set_current_language(language)
+
+    def _show_current_language(self):
+        """Retranslate the window, tray menu and an open Gamepad Tester."""
+        gamepad_test_process = self.gamepad_test_process
+        restart_gamepad_test = bool(
+            gamepad_test_process is not None
+            and gamepad_test_process.poll() is None
+        )
         self.apply_language()
         tray = getattr(self, "_system_tray", None)
         if tray is not None:
@@ -8753,6 +8802,7 @@ class ConfigGUI:
             getattr(self, "import_button", None),
             getattr(self, "calibration_button", None),
             getattr(self, "restore_button", None),
+            getattr(self, "flash_firmware_button", None),
         ):
             # A running sensor calibration owns the button text for progress.
             if button is None or button.instate(["disabled"]):

@@ -4,6 +4,7 @@ import ctypes
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -16,6 +17,7 @@ from settings_schema import (
 )
 
 
+LOGGER = logging.getLogger(__name__)
 CONFIG_PATH = Path(__file__).with_name("config.ini")
 PROFILE_DIR = Path(__file__).with_name("profiles")
 DEFAULT_CONFIG_PATH = PROFILE_DIR / "System Default.ini"
@@ -792,16 +794,27 @@ def reset_bundled_profile_mappings(profile_dir=PROFILE_DIR):
         atomic_write_config(profile, path)
 
 
+def _update_profile_files(profile_dir, update):
+    """Rewrite each profile that ``update`` changed, skipping unusable files.
+
+    Startup maintains every file in the folder, so one that S2P cannot parse
+    (or write) must not keep it from opening. Choosing that profile later
+    still reports what is wrong with it.
+    """
+    for path in Path(profile_dir).glob("*.ini"):
+        profile = configparser.ConfigParser()
+        try:
+            if profile.read(path, encoding="utf-8-sig") and update(profile):
+                atomic_write_config(profile, path)
+        except (OSError, UnicodeError, configparser.Error) as error:
+            LOGGER.warning("Skipped maintenance of profile %s: %s", path.name, error)
+
+
 def migrate_profile_sections(profile_dir=PROFILE_DIR):
     """Fill missing gameplay sections and options from System Default."""
     defaults = load_config(DEFAULT_CONFIG_PATH)
-    directory = Path(profile_dir)
-    if not directory.is_dir():
-        return
-    for path in directory.glob("*.ini"):
-        profile = configparser.ConfigParser()
-        if not profile.read(path, encoding="utf-8"):
-            continue
+
+    def fill_missing(profile):
         changed = False
         for section in PROFILE_SECTIONS:
             if not defaults.has_section(section):
@@ -813,21 +826,16 @@ def migrate_profile_sections(profile_dir=PROFILE_DIR):
                 if not profile.has_option(section, option):
                     profile.set(section, option, value)
                     changed = True
-        if changed:
-            atomic_write_config(profile, path)
+        return changed
+
+    _update_profile_files(profile_dir, fill_missing)
 
 
 def remove_global_sections_from_profiles(profile_dir=PROFILE_DIR):
     """Remove obsolete per-profile copies of settings that are now global."""
-    directory = Path(profile_dir)
-    if not directory.is_dir():
-        return
-    for path in directory.glob("*.ini"):
-        profile = configparser.ConfigParser()
-        if not profile.read(path, encoding="utf-8"):
-            continue
-        if profile.remove_section("mapping_layers"):
-            atomic_write_config(profile, path)
+    _update_profile_files(
+        profile_dir, lambda profile: profile.remove_section("mapping_layers")
+    )
 
 
 def migrate_bundled_profiles(config, profile_dir=PROFILE_DIR):
@@ -936,7 +944,7 @@ def read_profile(name, profile_dir=PROFILE_DIR, *, return_fingerprint=False):
     path = profile_path(name, profile_dir)
     data = path.read_bytes()
     profile = configparser.ConfigParser()
-    profile.read_file(io.StringIO(data.decode("utf-8"), newline=None), source=str(path))
+    profile.read_file(io.StringIO(data.decode("utf-8-sig"), newline=None), source=str(path))
     defaults = configparser.ConfigParser()
     if not defaults.read(DEFAULT_CONFIG_PATH, encoding="utf-8"):
         raise FileNotFoundError(DEFAULT_CONFIG_PATH)
@@ -994,7 +1002,8 @@ def load_config(path=CONFIG_PATH, *, persist=True):
             raise ValueError(f"System Default.ini 缺少方案區段：{section}")
 
     config = configparser.ConfigParser()
-    existed = bool(config.read(path, encoding="utf-8"))
+    # Notepad can save this file with a byte order mark.
+    existed = bool(config.read(path, encoding="utf-8-sig"))
     changed = not existed
     for section in defaults.sections():
         if not config.has_section(section):

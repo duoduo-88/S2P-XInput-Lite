@@ -2609,6 +2609,25 @@ class XInputController:
             for value in unit
         )
         return direction if direction != (0, 0, 0) else None
+
+    @staticmethod
+    def _orientation_bins(samples, center, threshold=0.35):
+        """Every direction of ``_orientation_bin`` that ``samples`` cover.
+
+        Binning them together keeps this off the input thread's report budget
+        while a calibration collects thousands of samples.
+        """
+        vectors = np.asarray(samples, dtype=np.float64) - center
+        magnitudes = np.linalg.norm(vectors, axis=1)
+        usable = np.isfinite(magnitudes) & (magnitudes > 1e-9)
+        units = vectors[usable] / magnitudes[usable, None]
+        directions = (units >= threshold).astype(int) - (units <= -threshold)
+        codes = np.unique((directions + 1) @ (9, 3, 1))
+        return {
+            (int(code) // 9 - 1, int(code) // 3 % 3 - 1, int(code) % 3 - 1)
+            for code in codes if code != 13  # 13: no clear direction
+        }
+
     @staticmethod
     def _gyro_accel_is_plausible(accelerometer):
         accel_magnitude = math.sqrt(
@@ -3097,14 +3116,9 @@ class XInputController:
                          + self._mag_calibration_max[index]) * 0.5
                         for index in range(3)
                     )
-                    bins = set()
-                    for previous in self._mag_calibration_samples:
-                        orientation_bin = self._orientation_bin(tuple(
-                            previous[index] - center[index] for index in range(3)
-                        ))
-                        if orientation_bin is not None:
-                            bins.add(orientation_bin)
-                    self._mag_orientation_bins = bins
+                    self._mag_orientation_bins = self._orientation_bins(
+                        self._mag_calibration_samples, center
+                    )
 
             spans = tuple(
                 self._mag_calibration_max[index]

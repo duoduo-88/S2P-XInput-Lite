@@ -233,6 +233,35 @@ class ProfileTests(unittest.TestCase):
                 "global-global-layers",
             )
 
+    def test_unusable_profile_files_do_not_stop_startup_maintenance(self):
+        unusable = {
+            "Notes.ini": b"just some text",
+            "Twice.ini": b"[rumble]\n[rumble]\n",
+            "Big5.ini": "[buttons]\na = b\n; \u4e2d\u6587\n".encode("cp950"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for name, data in unusable.items():
+                (Path(directory) / name).write_bytes(data)
+            # Sorted after the unusable ones, so it is only reached past them.
+            (Path(directory) / "Usable.ini").write_text("[buttons]\na = b\n", encoding="utf-8")
+            with self.assertLogs("config_utils", "WARNING") as logs:
+                ensure_bundled_profiles(make_config("global"), directory)
+            self.assertEqual(len(logs.output), 2 * len(unusable))
+            for name, data in unusable.items():
+                self.assertEqual((Path(directory) / name).read_bytes(), data)
+            usable = configparser.ConfigParser()
+            usable.read(Path(directory) / "Usable.ini", encoding="utf-8")
+            self.assertTrue(usable.has_section("rumble"))
+
+    def test_byte_order_mark_from_notepad_is_accepted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("Marked.ini", "config.ini"):
+                (Path(directory) / name).write_text("[buttons]\na = b\n", encoding="utf-8-sig")
+            ensure_bundled_profiles(make_config("global"), directory)
+            self.assertEqual(read_profile("Marked", directory).get("buttons", "a"), "b")
+            config = load_config(Path(directory) / "config.ini", persist=False)
+            self.assertEqual(config.get("buttons", "a"), "b")
+
     def test_invalid_or_reserved_names_are_rejected(self):
         for name in ("", "../escape", "bad:name", "CON", "name.", "通用"):
             with self.subTest(name=name):
