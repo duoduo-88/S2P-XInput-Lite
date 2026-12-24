@@ -122,6 +122,61 @@ class GUIUserWorkflowTests(unittest.TestCase):
             self.root.update_idletasks()
             self.assertEqual(scale.instate(["disabled"]), disabled, mode)
 
+    def test_failed_profile_switch_keeps_the_layer_list_in_step(self):
+        gui = self.gui
+        with patch.object(gui, "_ask_mapping_layer_name", return_value="Extra"):
+            gui.add_mapping_layer()
+        (self.profiles / "Action.ini").write_text("not a profile", encoding="utf-8")
+        with patch.object(gui, "prompt_unsaved_changes", return_value="revert"):
+            gui.apply_selected_profile("Action")
+        self.assertEqual(len(self.errors), 1)
+        self.errors.clear()
+        self.assertEqual(gui.active_profile, "General")
+        cards = gui.mapping_layers_list_frame.winfo_children()
+        self.assertEqual(len(cards), len(gui.mapping_layers))
+        self.assertEqual(gui.mapping_layers[-1]["name"], "Extra")
+        enabled = next(
+            widget for row in cards[-1].winfo_children()
+            for widget in row.winfo_children()
+            if isinstance(widget, ttk.Checkbutton)
+        )
+        enabled.invoke()
+        self.assertFalse(gui.mapping_layers[-1]["enabled"])
+
+    def test_profile_switch_with_revert_drops_unsaved_layers(self):
+        gui = self.gui
+        saved = [layer["name"] for layer in gui.mapping_layers]
+        with patch.object(gui, "_ask_mapping_layer_name", return_value="Extra"):
+            gui.add_mapping_layer()
+        with patch.object(gui, "prompt_unsaved_changes", return_value="revert"):
+            gui.apply_selected_profile("Action")
+        self.assertEqual(gui.active_profile, "Action")
+        self.assertEqual([layer["name"] for layer in gui.mapping_layers], saved)
+        self.assertEqual(
+            len(gui.mapping_layers_list_frame.winfo_children()), len(saved)
+        )
+        self.assertFalse(gui.has_unsaved_changes())
+
+    def test_profile_with_three_decimal_values_can_be_loaded_and_saved(self):
+        for name in ("Action", "General"):
+            path = self.profiles / f"{name}.ini"
+            profile = config_utils.read_config_file(path)
+            profile.set("stick_direction_left", "trigger_threshold", "0.125")
+            profile.set("stick_direction_left", "release_threshold", "0.095")
+            profile.set("stick_curve_left", "deadzone", "0.888")
+            profile.set("stick_curve_left", "outer_deadzone", "0.111")
+            config_utils.atomic_write_config(profile, path)
+        self.close_gui()
+        self.open_gui()  # General at startup, then a switch to Action.
+        for name in ("General", "Action"):
+            with self.subTest(profile=name):
+                if name != self.gui.active_profile:
+                    self.gui.apply_selected_profile(name)
+                self.assertEqual(self.gui.active_profile, name)
+                self.assertFalse(self.gui.has_unsaved_changes())
+                self.assertTrue(self.gui.save_current_profile(show_message=False))
+                self.assertFalse(self.gui.has_unsaved_changes())
+
     def test_footer_buttons(self):
         gui = self.gui
         calibration = gui.calibration_button

@@ -2630,6 +2630,13 @@ class ConfigGUI:
         if resume and not getattr(self, "_close_in_progress", False):
             self._resume_connector_after_firmware_check()
 
+    def _abandon_flash_with_error(self, title, message):
+        """End a flash that wrote nothing, say why, then resume the connector."""
+        resume = self._finish_flash_operation_before_resume()
+        messagebox.showerror(title, message)
+        # Resume after the message, so the connector window does not cover it.
+        self._resume_connector_after_abandoned_flash(resume)
+
     def _run_while_flash_progress_animates(self, work):
         """Run blocking serial work off the Tk thread and keep the progress window live.
 
@@ -2718,8 +2725,7 @@ class ConfigGUI:
         self.flash_detect_attempts += 1
 
         if self.flash_detect_attempts >= 60:
-            resume = self._finish_flash_operation_before_resume()
-            messagebox.showerror(
+            self._abandon_flash_with_error(
                 self.tr("未偵測到刷機連接埠"),
                 self.tr(
                     "30 秒內未偵測到新的 COM Port。\n\n"
@@ -2727,8 +2733,6 @@ class ConfigGUI:
                     "然後重新嘗試。"
                 ),
             )
-            # Resume after the message, so the connector window does not cover it.
-            self._resume_connector_after_abandoned_flash(resume)
             return
 
         seconds_left = max(1, (60 - self.flash_detect_attempts + 1) // 2)
@@ -2755,8 +2759,7 @@ class ConfigGUI:
         operation_generation = getattr(self, "_flash_operation_generation", 0)
         port_identity = self._flash_port_identity(port)
         if port_identity is None:
-            self._finish_flash_operation()
-            messagebox.showerror(
+            self._abandon_flash_with_error(
                 self.tr("韌體刷寫已取消"),
                 "The flash port is no longer available; flashing canceled."
                 if getattr(self, "language", "zh") == "en"
@@ -2812,7 +2815,6 @@ class ConfigGUI:
             or self._flash_port_identity(port)
             != getattr(self, "_flash_preflight_port_identity", None)
         ):
-            self._finish_flash_operation()
             if error:
                 zh = "無法驗證 ESP32-S3 的 Flash 容量，已取消刷寫：\n" + error
                 en = "Cannot verify ESP32-S3 flash capacity. Flashing canceled:\n" + error
@@ -2823,7 +2825,7 @@ class ConfigGUI:
                 size_mb = size_bytes / (1024 * 1024)
                 zh = f"偵測到 {size_mb:g} MB Flash，僅支援 16 MB，已取消刷寫。"
                 en = f"Detected {size_mb:g} MB flash. Only 16 MB is supported; flashing canceled."
-            messagebox.showerror(
+            self._abandon_flash_with_error(
                 self.tr("韌體刷寫已取消"),
                 en if getattr(self, "language", "zh") == "en" else zh,
             )
@@ -2841,8 +2843,7 @@ class ConfigGUI:
             or self._flash_port_identity(port)
             != getattr(self, "_flash_preflight_port_identity", None)
         ):
-            self._finish_flash_operation()
-            messagebox.showerror(
+            self._abandon_flash_with_error(
                 self.tr("韌體刷寫已取消"),
                 "Chip/flash validation is required before flashing."
                 if getattr(self, "language", "zh") == "en"
@@ -2860,8 +2861,7 @@ class ConfigGUI:
             except OSError:
                 unchanged = False
             if not unchanged:
-                self._finish_flash_operation()
-                messagebox.showerror(
+                self._abandon_flash_with_error(
                     self.tr("韌體刷寫已取消"),
                     self.tr("選擇的自訂韌體檔案在確認後已變更或無法讀取，已取消刷寫。"),
                 )
@@ -2921,8 +2921,7 @@ class ConfigGUI:
 
         except Exception as exc:
             self.flash_process = None
-            self._finish_flash_operation()
-            messagebox.showerror(
+            self._abandon_flash_with_error(
                 self.tr("刷機失敗"),
                 self.tr("無法啟動韌體刷入程序：\n") + str(exc)
             )
@@ -6743,6 +6742,7 @@ class ConfigGUI:
                 try:
                     profile, fingerprint = read_profile(name, PROFILE_DIR, return_fingerprint=True)
                     apply_profile(latest, profile)
+                    normalize_config_in_place(latest)
                     break
                 except (OSError, ValueError, configparser.Error) as error:
                     LOGGER.warning("Could not load profile %s: %s", name, error)
@@ -7620,11 +7620,9 @@ class ConfigGUI:
             return False
         if choice == "save":
             return self._save_after_unsaved_prompt()
-        # Revert: the next profile replaces every setting, but the layer list
-        # is carried over, so drop unsaved layer edits before continuing.
-        self.mapping_layers = json.loads(
-            json.dumps(getattr(self, "_layer_disk_baseline", []))
-        )
+        # Revert: loading the next profile replaces every setting and reads the
+        # layers from disk again. Dropping the edits here already would leave
+        # the layer list on screen out of step if that profile cannot be read.
         return True
 
     def on_profile_selected(self, event=None):

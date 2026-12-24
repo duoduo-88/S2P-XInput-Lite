@@ -165,6 +165,67 @@ class GuiOperationSerializationTests(unittest.TestCase):
     def test_flash_port_timeout_leaves_a_stopped_connector_stopped(self):
         self._wait_for_flash_port_then_cancel(connector_running=False, time_out=True)
 
+    def _abandon_flash_after_the_port_was_found(self, reason, connector_running=True):
+        """Run the real flash flow until a check stops it before any write."""
+        gui = self.make_gui()
+        gui.main_process = _AliveProcess() if connector_running else None
+        gui.inspect_esp32_firmware = Mock(return_value=({"version": "1.0.0"}, False))
+        gui.confirm_firmware_flash = Mock(return_value=True)
+        gui.stop_main_process = Mock(
+            side_effect=lambda: setattr(gui, "main_process", None)
+        )
+        gui._close_flash_progress = Mock()
+        events = Mock()
+        gui._resume_connector_after_firmware_check = events.resume
+        port = SimpleNamespace(device="COM4", vid=0x303A, pid=0x1001)
+        gui.get_serial_port_infos = Mock(return_value=(port,))
+        size = Mock(return_value=16 * 1024 * 1024)
+        popen = Mock(side_effect=AssertionError("Nothing may be written"))
+        if reason == "probe failed":
+            size.side_effect = OSError("no answer")
+        elif reason == "wrong size":
+            size.return_value = 8 * 1024 * 1024
+        elif reason == "port changed":
+            gui._flash_port_identity = Mock(side_effect=["first", "second"])
+        elif reason == "port gone":
+            gui._flash_port_identity = Mock(return_value=None)
+        elif reason == "esptool missing":
+            popen.side_effect = OSError("cannot start")
+        present = Path(config_gui.__file__)
+        with (
+            patch.object(config_gui, "ESPTOOL_PATH", present),
+            patch.object(config_gui, "BOOTLOADER_PATH", present),
+            patch.object(config_gui, "PARTITION_PATH", present),
+            patch.object(config_gui, "APP_FIRMWARE_PATH", present),
+            patch.object(config_gui, "probe_esp32_flash_size", size),
+            patch.object(config_gui.subprocess, "Popen", popen),
+            patch.object(config_gui.threading, "Thread", _ImmediateThread),
+            patch.object(config_gui.messagebox, "showinfo"),
+            patch.object(config_gui.messagebox, "showerror", events.showerror),
+        ):
+            gui.flash_firmware()
+            gui.root.run_all()
+        gui.stop_main_process.assert_called_once_with()
+        self.assertFalse(gui._flash_operation_active)
+        return [name for name, _args, _kwargs in events.mock_calls]
+
+    def test_flash_stopped_before_writing_resumes_the_connector(self):
+        for reason in (
+            "probe failed", "wrong size", "port changed", "port gone",
+            "esptool missing",
+        ):
+            with self.subTest(reason=reason):
+                self.assertEqual(
+                    self._abandon_flash_after_the_port_was_found(reason),
+                    ["showerror", "resume"],
+                )
+                self.assertEqual(
+                    self._abandon_flash_after_the_port_was_found(
+                        reason, connector_running=False
+                    ),
+                    ["showerror"],
+                )
+
     def test_flash_steps_after_the_port_wait_cannot_be_cancelled(self):
         gui = self.make_gui()
         gui._flash_operation_active = True
