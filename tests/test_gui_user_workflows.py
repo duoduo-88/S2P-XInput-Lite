@@ -1014,6 +1014,41 @@ class GUIUserWorkflowTests(unittest.TestCase):
                 self.assertIn("General", message)
                 self.assertNotRegex(message, r"[\u4e00-\u9fff]")
 
+    def test_startup_keeps_the_active_profile_while_its_file_is_locked(self):
+        path = self.profiles / "Action.ini"
+        self.gui.apply_selected_profile("Action")
+        self.gui.lf_strength_var.set("0.39")
+        self.assertTrue(self.gui.save_current_profile(show_message=False))
+        read_bytes = Path.read_bytes
+        for failures, warned in ((2, False), (1000, True)):
+            with self.subTest(failures=failures):
+                self.close_gui()
+                config_gui.messagebox.showwarning.reset_mock()
+                left = [failures]
+
+                def locked(target, left=left):
+                    if target == path and left[0] > 0:
+                        left[0] -= 1
+                        raise PermissionError(13, "Permission denied", str(target))
+                    return read_bytes(target)
+
+                with (
+                    patch.object(Path, "read_bytes", locked),
+                    patch.object(config_utils.time, "sleep"),
+                ):
+                    self.open_gui()
+                    self.pump()
+                self.assertEqual(self.gui.active_profile, "Action")
+                self.assertEqual(float(self.gui.lf_strength_var.get()), 0.39)
+                config = config_utils.load_config(self.config_path, persist=False)
+                self.assertEqual(config.get("gui", "active_profile"), "Action")
+                self.assertEqual(config_gui.messagebox.showwarning.called, warned)
+                # The file is unchanged, so saving asks about no outside edit.
+                self.assertTrue(self.gui.save_current_profile(show_message=False))
+        message = config_gui.messagebox.showwarning.call_args.args[1]
+        self.assertIn("Action", message)
+        self.assertNotRegex(message, r"[\u4e00-\u9fff]")
+
     def test_trigger_direction_menu_follows_profiles_and_resets(self):
         profile = config_utils.read_profile("Action", self.profiles)
         profile.set("stick_direction_left", "mode", "XINPUT_LT_LINEAR")
@@ -1065,6 +1100,32 @@ class GUIUserWorkflowTests(unittest.TestCase):
             {name: switched[name] for name in shared},
             {name: fresh[name] for name in shared},
         )
+
+    def test_switching_language_keeps_the_current_values_on_screen(self):
+        gui = self.gui
+        for language in ("zh", "en"):  # each switch follows new values
+            changed = "0.80" if language == "zh" else "0.90"
+            for side, mode in (("LEFT", "MOUSE_WHEEL_LINEAR"), ("RIGHT", "8WAY")):
+                gui.stick_direction_mode_vars[side].set(mode)
+                gui.stick_direction_trigger_vars[side].set(changed)
+                gui.stick_mouse_speed_vars[side].set("1500")
+            gui.lf_strength_var.set(changed)
+            gui.left_output_shape_var.set("3")
+            self.pump()
+            before = self.visible_texts()
+            gui.toggle_language()
+            self.pump()
+            self.assertEqual(gui.language, language)
+            after = self.visible_texts()
+            values = {
+                name: text for name, text in before.items()
+                if name in after and any(character.isdigit() for character in text)
+                and not any(character.isalpha() for character in text)
+            }
+            self.assertGreater(len(values), 30)
+            self.assertIn(f"{float(changed) * 100:.0f}%", values.values())
+            self.assertEqual({name: after[name] for name in values}, values)
+            self.assertIn({"zh": "滾輪速度", "en": "Wheel Speed"}[language], after.values())
 
     def test_imported_language_and_idle_timeout_apply_at_once(self):
         source = self.directory / "old"

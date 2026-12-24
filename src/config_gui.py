@@ -6729,25 +6729,32 @@ class ConfigGUI:
         # so a calibration result cannot be overwritten by stale GUI state.
         # An unusable file (edited by hand, or not a profile at all) must not
         # keep S2P from opening: use another profile and say so once it is open.
+        # One that another program keeps locked is not broken: config.ini holds
+        # the values last applied from it, so stay on it with those.
         self._unusable_startup_profile = None
         candidates = [active]
         for name in (fallback_profile, "System Default", *self.profile_names):
             if name in self.profile_names and name not in candidates:
                 candidates.append(name)
         with config_file_lock():
+            latest = load_config(CONFIG_PATH)
             failure = None
             for name in candidates:
                 try:
-                    latest = load_config(CONFIG_PATH)
                     profile, fingerprint = read_profile(name, PROFILE_DIR, return_fingerprint=True)
                     apply_profile(latest, profile)
                     break
                 except (OSError, ValueError, configparser.Error) as error:
                     LOGGER.warning("Could not load profile %s: %s", name, error)
                     failure = failure or error
+                    if isinstance(error, OSError) and name.casefold() == configured.casefold():
+                        profile = build_profile(latest)
+                        # What the file holds if S2P saved it last.
+                        fingerprint = hashlib.sha256(profile_bytes(latest)).hexdigest()
+                        break
             else:
                 raise failure
-            if name != active:
+            if failure is not None:
                 self._unusable_startup_profile = (active, failure)
                 active = name
             if not latest.has_section("gui"):
@@ -6762,12 +6769,18 @@ class ConfigGUI:
 
     def _report_unusable_startup_profile(self):
         name, error = self._unusable_startup_profile
-        messagebox.showwarning(
-            self.tr("方案無法使用"),
-            self.tr(
+        if name == self.active_profile:
+            message = self.tr(
+                "暫時無法讀取方案「{name}」的檔案，已沿用上次套用的設定。"
+            )
+        else:
+            message = self.tr(
                 "無法載入方案「{name}」，已改用「{fallback}」。\n\n"
                 "原本的檔案已保留，修正後可再次選擇。"
-            ).format(name=name, fallback=self.active_profile)
+            )
+        messagebox.showwarning(
+            self.tr("方案無法使用"),
+            message.format(name=name, fallback=self.active_profile)
             + "\n\n" + self._settings_error_text(error),
             parent=self.root,
         )
@@ -8770,9 +8783,20 @@ class ConfigGUI:
                 widget.refresh()
             try:
                 if "text" in widget.keys():
-                    if not hasattr(widget, "_s2p_zh_text"):
-                        widget._s2p_zh_text = widget.cget("text")
-                    widget.configure(text=self.tr(widget._s2p_zh_text))
+                    current = str(widget.cget("text"))
+                    source = getattr(widget, "_s2p_zh_text", current)
+                    # Text that is no longer what the last pass showed (a
+                    # slider's value, for example) replaces the source, unless
+                    # that code has also set a new source itself.
+                    if (
+                        getattr(widget, "_s2p_translated_source", None) == source
+                        and current not in (source, translate_text(source, "en"), self.tr(source))
+                        and current != widget._s2p_translated_text
+                    ):
+                        source = current
+                    widget._s2p_zh_text = widget._s2p_translated_source = source
+                    widget._s2p_translated_text = self.tr(source)
+                    widget.configure(text=widget._s2p_translated_text)
             except (tk.TclError, AttributeError, TypeError):
                 pass
 
@@ -11572,12 +11596,13 @@ class ConfigGUI:
                         x=0, rely=0.5, relwidth=1.0, anchor="w"
                     )
                 elif selected in ("映射為滑鼠", "MOUSE_WHEEL_LINEAR"):
-                    current_mouse_speed_label.configure(
-                        text=self.tr(
-                            "滾輪速度" if selected == "MOUSE_WHEEL_LINEAR"
-                            else "滑鼠速度"
-                        )
+                    speed_text = (
+                        "滾輪速度" if selected == "MOUSE_WHEEL_LINEAR"
+                        else "滑鼠速度"
                     )
+                    current_mouse_speed_label.configure(text=self.tr(speed_text))
+                    # apply_language() translates from this key.
+                    current_mouse_speed_label._s2p_zh_text = speed_text
                     current_mouse_settings.place(
                         x=0, rely=0.5, relwidth=1.0, anchor="w"
                     )

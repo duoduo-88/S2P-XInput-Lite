@@ -687,12 +687,12 @@ def build_stick_mapping_section(gui, mapping_notebook):
                     x=0, rely=0.5, relwidth=1.0, anchor="w"
                 )
             elif mode in ("映射為滑鼠", "MOUSE_WHEEL_LINEAR"):
-                mouse_speed_label.configure(
-                    text=gui.tr(
-                        "滾輪速度" if mode == "MOUSE_WHEEL_LINEAR"
-                        else "游標速度"
-                    )
+                speed_text = (
+                    "滾輪速度" if mode == "MOUSE_WHEEL_LINEAR" else "游標速度"
                 )
+                mouse_speed_label.configure(text=gui.tr(speed_text))
+                # apply_language() translates from this key.
+                mouse_speed_label._s2p_zh_text = speed_text
                 mouse_settings_frame.place(
                     x=0, rely=0.5, relwidth=1.0, anchor="w"
                 )

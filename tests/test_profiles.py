@@ -4,12 +4,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from config_utils import (
+    atomic_write_config,
     BUNDLED_PROFILE_NAMES,
     DEFAULT_CONFIG_PATH,
     PROFILE_MAPPING_SECTIONS,
@@ -261,6 +263,35 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(read_profile("Marked", directory).get("buttons", "a"), "b")
             config = load_config(Path(directory) / "config.ini", persist=False)
             self.assertEqual(config.get("buttons", "a"), "b")
+
+    def test_a_locked_config_is_not_replaced_with_defaults(self):
+        read_bytes = Path.read_bytes
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.ini"
+            config = load_config(path)
+            config.set("gui", "active_profile", "Mine")
+            atomic_write_config(config, path)
+            original = path.read_bytes()
+            for failures in (2, 1000):
+                left = [failures]
+
+                def locked(target, left=left):
+                    if target == path and left[0] > 0:
+                        left[0] -= 1
+                        raise PermissionError(13, "Permission denied", str(target))
+                    return read_bytes(target)
+
+                with (
+                    self.subTest(failures=failures),
+                    patch.object(Path, "read_bytes", locked),
+                    patch("config_utils.time.sleep"),
+                ):
+                    if failures == 2:
+                        self.assertEqual(load_config(path).get("gui", "active_profile"), "Mine")
+                    else:
+                        with self.assertRaises(PermissionError):
+                            load_config(path)
+                self.assertEqual(path.read_bytes(), original)
 
     def test_invalid_or_reserved_names_are_rejected(self):
         for name in ("", "../escape", "bad:name", "CON", "name.", "通用"):

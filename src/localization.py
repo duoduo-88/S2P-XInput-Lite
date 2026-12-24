@@ -1484,6 +1484,10 @@ EN_TEXT = {
         "Could not load the profile \"{name}\"; using \"{fallback}\" instead.\n\n"
         "The file was kept. Fix it, then select it again."
     ),
+    "暫時無法讀取方案「{name}」的檔案，已沿用上次套用的設定。": (
+        "The file of the profile \"{name}\" cannot be read right now; "
+        "using the settings last applied from it."
+    ),
     "檔案不是 UTF-8 文字檔，請以 UTF-8 重新儲存。": "The file is not UTF-8 text. Save it again as UTF-8.",
     "檔案內容不是有效的設定格式：": "The file does not have a valid settings format:",
     "方案切換成功": "Profile Switched",

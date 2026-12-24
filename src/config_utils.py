@@ -10,6 +10,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from pathlib import Path
 from settings_schema import (
     normalize_config_in_place,
@@ -935,6 +936,22 @@ def ensure_bundled_profiles(config, profile_dir=PROFILE_DIR):
     return []
 
 
+def _read_settings_bytes(path, attempts=6, delay=0.1):
+    """Read a settings file, waiting briefly while another program locks it.
+
+    Antivirus scanners and sync clients can hold a file for a moment.
+    """
+    for remaining in range(attempts - 1, -1, -1):
+        try:
+            return Path(path).read_bytes()
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if not remaining:
+                raise
+            time.sleep(delay)
+
+
 def read_profile(name, profile_dir=PROFILE_DIR, *, return_fingerprint=False):
     """Read one snapshot and fill absent gameplay keys from System Default.
 
@@ -942,7 +959,7 @@ def read_profile(name, profile_dir=PROFILE_DIR, *, return_fingerprint=False):
     writer replaces the profile before the caller finishes applying it.
     """
     path = profile_path(name, profile_dir)
-    data = path.read_bytes()
+    data = _read_settings_bytes(path)
     profile = configparser.ConfigParser()
     profile.read_file(io.StringIO(data.decode("utf-8-sig"), newline=None), source=str(path))
     defaults = configparser.ConfigParser()
@@ -1002,9 +1019,17 @@ def load_config(path=CONFIG_PATH, *, persist=True):
             raise ValueError(f"System Default.ini 缺少方案區段：{section}")
 
     config = configparser.ConfigParser()
-    # Notepad can save this file with a byte order mark.
-    existed = bool(config.read(path, encoding="utf-8-sig"))
-    changed = not existed
+    # ConfigParser.read() skips a file it cannot open, so a locked one would
+    # look missing and be replaced with the defaults.
+    try:
+        data = _read_settings_bytes(path)
+    except FileNotFoundError:
+        changed = True
+    else:
+        # Notepad can save this file with a byte order mark.
+        text = io.StringIO(data.decode("utf-8-sig"), newline=None)
+        config.read_file(text, source=str(path))
+        changed = False
     for section in defaults.sections():
         if not config.has_section(section):
             config.add_section(section)
