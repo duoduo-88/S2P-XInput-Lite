@@ -1,8 +1,11 @@
+import ctypes
 import hashlib
 import io
+from contextlib import contextmanager
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -13,6 +16,62 @@ import config_gui
 import config_utils
 from config_gui import ConfigGUI
 from config_utils import DEFAULT_CONFIG_PATH, atomic_write_config, load_config, read_profile, save_profile
+
+
+@contextmanager
+def locked_briefly(path, seconds=0.2):
+    """Open a file without sharing, as a scanner does, and let go shortly after."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.CreateFileW.argtypes = (
+        ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+    )
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    handle = kernel32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    release = threading.Timer(seconds, kernel32.CloseHandle, (handle,))
+    release.start()
+    try:
+        yield
+    finally:
+        release.join()
+
+
+class ConfigFileAccessTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name) / "config.ini"
+        self.path.write_bytes(b"[gyro.AABBCCDDEEFF]\nbias = 1, 2, 3\n")
+
+    def bias(self):
+        return config_utils.read_config_file(self.path).get("gyro.AABBCCDDEEFF", "bias")
+
+    def test_a_byte_order_mark_does_not_hide_the_calibration(self):
+        self.path.write_bytes(b"\xef\xbb\xbf" + self.path.read_bytes())
+        self.assertEqual(self.bias(), "1, 2, 3")
+
+    def test_a_briefly_locked_file_is_read_and_replaced_after_the_lock(self):
+        with locked_briefly(self.path):
+            self.assertEqual(self.bias(), "1, 2, 3")
+        config = config_utils.read_config_file(self.path)
+        config.set("gyro.AABBCCDDEEFF", "bias", "4, 5, 6")
+        with locked_briefly(self.path):
+            atomic_write_config(config, self.path)
+        self.assertEqual(self.bias(), "4, 5, 6")
+        self.assertEqual(list(self.path.parent.glob("*.tmp")), [])
+
+    def test_reading_adds_nothing_and_a_missing_file_is_reported(self):
+        before = self.path.read_bytes()
+        self.assertEqual(
+            config_utils.read_config_file(self.path).sections(), ["gyro.AABBCCDDEEFF"],
+        )
+        self.assertEqual(self.path.read_bytes(), before)
+        self.path.unlink()
+        with self.assertRaises(FileNotFoundError):
+            config_utils.read_config_file(self.path)
 
 
 class ProfileLoadSnapshotTests(unittest.TestCase):

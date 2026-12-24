@@ -942,10 +942,18 @@ class XInputController:
             }
             replacement_state = dict(snapshot.__dict__)
             replacement_state.update(preserved)
+            if any(self._game_rumble):
+                # The release above cleared this, so the game has started a
+                # newer rumble that must keep playing.
+                for name in ("_game_rumble", "_game_frequency", "_game_drive"):
+                    replacement_state[name] = getattr(self, name)
             # One dict update keeps native vibration callbacks from observing
             # the inactive snapshot's pad/condition between two assignments.
             self.__dict__.update(replacement_state)
-            condition.notify_all()
+            # The audio thread may have queued another level since the release
+            # above.  GAME mode ignores its later silence, so rebuild the
+            # output from the new settings instead of refreshing that level.
+            self._publish_rumble_mix_locked(priority=False, force_zero=True)
 
     def set_extension_input(self, source):
         """Attach or detach the optional Extensions input mixer.

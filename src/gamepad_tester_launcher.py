@@ -39,7 +39,7 @@ CONFIG = BASE_DIR / "src" / "config.ini"
 def get_language():
     config = configparser.ConfigParser()
     try:
-        config.read(CONFIG, encoding="utf-8")
+        config.read(CONFIG, encoding="utf-8-sig")
         language = config.get(
             "gui", "language", fallback="zh"
         ).strip().lower()

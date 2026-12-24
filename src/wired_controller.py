@@ -16,7 +16,7 @@ from collections import deque
 
 from console_i18n import current_language
 from console_i18n import localized_print as print
-from config_utils import CONFIG_PATH, resolve_wired_calibration_id
+from config_utils import CONFIG_PATH, read_config_file, resolve_wired_calibration_id
 from conflict_detection import (
     conflict_warning,
     detect_conflicting_programs,
@@ -926,11 +926,14 @@ class WiredController:
             derived_identity = True
             path_text = path.decode("utf-8", "ignore") if isinstance(path, bytes) else str(path)
             self.controller_id = "USB" + hashlib.sha256(path_text.encode("utf-8")).hexdigest()[:12].upper()
-        identity_config = configparser.ConfigParser()
-        if derived_identity and identity_config.read(CONFIG_PATH, encoding="utf-8"):
-            self.controller_id = resolve_wired_calibration_id(
-                identity_config, self.controller_id
-            )
+        if derived_identity:
+            try:
+                self.controller_id = resolve_wired_calibration_id(
+                    read_config_file(CONFIG_PATH), self.controller_id
+                )
+            except (OSError, ValueError, configparser.Error):
+                # An unreadable config.ini must not stop the controller itself.
+                pass
 
         try:
             probe = device.read(64, 50)

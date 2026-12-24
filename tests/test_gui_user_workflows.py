@@ -1152,6 +1152,35 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertEqual((self.gui.language, self.gui.idle_disconnect_minutes), ("zh", 30))
         self.assertEqual(self.gui.flash_firmware_button.cget("text"), "刷入韌體")
         self.assertEqual(config_gui.messagebox.showinfo.call_args.args[0], "設定匯入完成")
+        self.assertFalse(self.gui.has_unsaved_changes(), self.gui.describe_unsaved_changes())
+
+    def test_esp32_write_uses_calibration_saved_while_the_window_is_open(self):
+        controller_id = "AABBCCDDEEFF"
+
+        def calibrate(bias, center):
+            config = config_utils.load_config(self.config_path)
+            sticks = config_utils.load_stick_calibration(config, controller_id)
+            sticks["left"]["center"] = center
+            config_utils.store_stick_calibration(config, sticks, controller_id)
+            config_utils.store_gyro_bias(config, bias, controller_id)
+            config_utils.atomic_write_config(config, self.config_path)
+
+        calibrate((1.0, 2.0, 3.0), (2000, 2001))
+        self.close_gui()
+        self.open_gui()
+        calibrate((9.0, 8.0, 7.0), (2100, 2101))  # The connector saves a new one.
+        self.assertFalse(self.gui.has_unsaved_changes())
+        with (
+            patch.object(config_gui, "compile_standalone_profile",
+                         side_effect=ValueError("stop here")) as compiled,
+            patch.object(self.gui, "_confirm_esp32_usb_mode_change", return_value=True),
+            patch.object(config_gui.messagebox, "showerror"),
+        ):
+            self.gui.write_current_profile_to_esp32()
+        settings = compiled.call_args.args[1]
+        self.assertEqual(settings["sensor_calibration"]["controller_id"], controller_id)
+        self.assertEqual(tuple(settings["sensor_calibration"]["gyro_bias"]), (9.0, 8.0, 7.0))
+        self.assertEqual(tuple(settings["calibration"]["left"]["center"]), (2100, 2101))
 
     def test_language_toggle_and_invalid_input_recovery(self):
         self.gui.lf_strength_var.set("0.39")

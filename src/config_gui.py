@@ -7282,6 +7282,8 @@ class ConfigGUI:
             self.profile_name_var.set(self.active_profile)
             self.reload_profile_variables()
             self.refresh_saved_settings_baseline()
+            # The imported layers are on screen and reloaded below.
+            self._external_layers_pending_apply = False
             self._active_profile_content_baseline = self.profile_file_fingerprint(
                 self.active_profile
             )
@@ -10990,16 +10992,17 @@ class ConfigGUI:
         # behind a parent that is blocked by its modal grab.
 
         def bind_editor_parameter_reset(
-            widget, variable, default_value, after_reset=None
+            widget, variable, default_value, after_reset=None, setter=None
         ):
             """Give a layer-editor control the same one-value reset menu."""
+            apply_value = variable.set if setter is None else setter
             saved_value = variable.get()
 
             def show_menu(event):
                 menu = tk.Menu(dialog, tearoff=False)
 
                 def reset_value(value):
-                    variable.set(value)
+                    apply_value(value)
                     if after_reset is not None:
                         after_reset()
 
@@ -11133,6 +11136,7 @@ class ConfigGUI:
         stick_vars = {}
         stick_mode_display_vars = {}
         stick_mode_updaters = {}
+        stick_value_snappers = {}
         direction_layout = (
             ("UP_LEFT", "↖", 0, 0, True),
             ("UP", "↑", 0, 1, False),
@@ -11275,6 +11279,8 @@ class ConfigGUI:
                         round(max(0.0, min(0.30, numeric)) * 100) / 100
                     )
 
+            stick_value_snappers[side] = snap_layer_value
+
             # Match the primary stick-direction layout: a fixed-height host
             # swaps between direction controls and the mouse-only speed row.
             settings_host = ttk.Frame(page, height=96)
@@ -11344,10 +11350,19 @@ class ConfigGUI:
                         0.60 if key == "trigger_threshold" else 0.50
                     )
                 )
+
+                reset_slider = None
+                if key != "direction_deadzone":
+                    # Through the snap, so a restored threshold keeps the gap
+                    # between trigger and release.
+                    def reset_slider(value, current_key=key, snap=snap_layer_value):
+                        snap(current_key, value)
+
                 bind_editor_parameter_reset(
                     scale,
                     variables[key],
                     float(default_source.get(key, default_fallback)),
+                    setter=reset_slider,
                 )
                 value_label = ttk.Label(
                     direction_controls, width=5, anchor="w"
@@ -11374,6 +11389,7 @@ class ConfigGUI:
                     value_label,
                     variables[key],
                     float(default_source.get(key, default_fallback)),
+                    setter=reset_slider,
                 )
             direction_controls.columnconfigure(1, weight=1)
 
@@ -11512,6 +11528,21 @@ class ConfigGUI:
                 )
 
             analog_combo.bind("<<ComboboxSelected>>", update_analog_direction)
+
+            def show_analog_direction(
+                *_args, current_variables=variables, current_display=analog_display
+            ):
+                current_display.set(
+                    self.tr(current_variables["analog_direction"].get())
+                )
+
+            # Copying or restoring a whole mapping sets the variable directly.
+            editor_traces.append((
+                variables["analog_direction"],
+                variables["analog_direction"].trace_add(
+                    "write", show_analog_direction
+                ),
+            ))
             bind_editor_parameter_reset(
                 analog_combo,
                 analog_display,
@@ -11671,12 +11702,17 @@ class ConfigGUI:
                         0.05 if key == "mouse_deadzone" else (
                         5 if key == "direction_deadzone" else (
                             0.60 if key == "trigger_threshold" else (
-                                0.50 if key == "release_threshold" else "NONE"
+                                0.50 if key == "release_threshold" else (
+                                    "UP" if key == "analog_direction" else "NONE"
+                                )
                             )
                         )
                         )
                     )
                     variable.set(source.get(key, fallback))
+                stick_value_snappers[side](
+                    "release_threshold", variables["release_threshold"].get()
+                )
                 mode = source.get("mode", "4WAY").upper()
                 variables["mode"].set(mode)
                 stick_mode_display_vars[side].set(self.stick_mode_label(mode))
@@ -12940,31 +12976,34 @@ class ConfigGUI:
                 OSError, ValueError, TypeError, json.JSONDecodeError
             ):
                 controller_status = {}
+            # The connector and the calibration tool save to config.ini while
+            # this window is open, so its own copy can hold older values.
+            calibration_config = load_config(CONFIG_PATH, persist=False)
             calibration_id = select_standalone_calibration_id(
-                self.config, controller_status
+                calibration_config, controller_status
             )
             # Standalone output cannot read the desktop's per-controller
             # config.ini after writing, so embed the currently selected
             # controller calibration in the atomic profile document.
             settings["calibration"] = load_stick_calibration(
-                self.config, calibration_id
+                calibration_config, calibration_id
             )
             accel_bias, accel_matrix = load_accelerometer_calibration(
-                self.config, calibration_id
+                calibration_config, calibration_id
             )
             settings["sensor_calibration"] = {
                 "controller_id": calibration_id,
-                "gyro_bias": load_gyro_bias(self.config, calibration_id),
+                "gyro_bias": load_gyro_bias(calibration_config, calibration_id),
                 "accelerometer_bias": accel_bias,
                 "accelerometer_matrix": accel_matrix,
                 "magnetometer_bias": load_magnetometer_bias(
-                    self.config, calibration_id
+                    calibration_config, calibration_id
                 ),
                 "magnetometer_scale": load_magnetometer_scale(
-                    self.config, calibration_id
+                    calibration_config, calibration_id
                 ),
                 "magnetometer_matrix": load_magnetometer_matrix(
-                    self.config, calibration_id
+                    calibration_config, calibration_id
                 ),
             }
             compiled = compile_standalone_profile(
@@ -12975,9 +13014,11 @@ class ConfigGUI:
             )
         except (
             SettingValidationError,
+            OSError,
             ValueError,
             TypeError,
             KeyError,
+            configparser.Error,
             tk.TclError,
         ) as exc:
             messagebox.showerror(

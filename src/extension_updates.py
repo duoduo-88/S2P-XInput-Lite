@@ -71,7 +71,10 @@ def manifest_path(tool_path):
 
 def _https_url(value):
     text = str(value or "").strip()
-    parts = urllib.parse.urlsplit(text)
+    try:
+        parts = urllib.parse.urlsplit(text)
+    except ValueError:  # a malformed address, such as an unclosed "["
+        return ""
     if parts.scheme != "https" or not parts.netloc:
         return ""
     return text

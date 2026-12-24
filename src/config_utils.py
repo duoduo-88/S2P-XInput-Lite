@@ -478,6 +478,21 @@ def atomic_write_config(config, path=CONFIG_PATH, *, return_fingerprint=False):
         return hashlib.sha256(data).hexdigest()
 
 
+def _replace_file(source, target, attempts=6, delay=0.1):
+    """Replace a file, waiting briefly while another program has it open.
+
+    Windows refuses the replacement even while the target is only being read,
+    for example by the settings window as the connector saves a calibration.
+    """
+    for remaining in range(attempts - 1, -1, -1):
+        try:
+            return os.replace(source, target)
+        except PermissionError:
+            if not remaining:
+                raise
+            time.sleep(delay)
+
+
 def atomic_write_bytes(data, path):
     """Atomically replace one file with already serialized bytes."""
     path = Path(path)
@@ -490,7 +505,7 @@ def atomic_write_bytes(data, path):
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_name, path)
+        _replace_file(temp_name, path)
     except Exception:
         try:
             os.unlink(temp_name)
@@ -952,6 +967,19 @@ def _read_settings_bytes(path, attempts=6, delay=0.1):
             time.sleep(delay)
 
 
+def read_config_file(path=CONFIG_PATH):
+    """Read config.ini as it is, without adding or saving defaults.
+
+    ``ConfigParser.read()`` skips a file another program has open and rejects
+    the byte order mark Notepad can add, so calibration looked missing.
+    Raises FileNotFoundError when there is no file.
+    """
+    text = _read_settings_bytes(path).decode("utf-8-sig")
+    config = configparser.ConfigParser()
+    config.read_file(io.StringIO(text, newline=None), source=str(path))
+    return config
+
+
 def read_profile(name, profile_dir=PROFILE_DIR, *, return_fingerprint=False):
     """Read one snapshot and fill absent gameplay keys from System Default.
 
@@ -1018,18 +1046,13 @@ def load_config(path=CONFIG_PATH, *, persist=True):
         if not defaults.has_section(section):
             raise ValueError(f"System Default.ini 缺少方案區段：{section}")
 
-    config = configparser.ConfigParser()
-    # ConfigParser.read() skips a file it cannot open, so a locked one would
-    # look missing and be replaced with the defaults.
+    # A locked file must not look missing and be replaced with the defaults.
     try:
-        data = _read_settings_bytes(path)
-    except FileNotFoundError:
-        changed = True
-    else:
-        # Notepad can save this file with a byte order mark.
-        text = io.StringIO(data.decode("utf-8-sig"), newline=None)
-        config.read_file(text, source=str(path))
+        config = read_config_file(path)
         changed = False
+    except FileNotFoundError:
+        config = configparser.ConfigParser()
+        changed = True
     for section in defaults.sections():
         if not config.has_section(section):
             config.add_section(section)

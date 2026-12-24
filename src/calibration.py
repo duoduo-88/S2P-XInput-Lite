@@ -12,6 +12,7 @@ from config_utils import (
     atomic_write_config,
     config_file_lock,
     load_config,
+    read_config_file,
     store_stick_calibration,
 )
 from console_i18n import current_language, set_language_from_config
@@ -486,15 +487,7 @@ class CalibrationApp:
             tr(f"已自動偵測到 ESP32：{port}", f"ESP32 detected automatically: {port}")
         )
 
-        runtime_config = configparser.ConfigParser()
-
-        if not runtime_config.read(
-            CONFIG_FILE,
-            encoding="utf-8"
-        ):
-            raise FileNotFoundError(
-                "config.ini not found"
-            )
+        runtime_config = read_config_file(CONFIG_FILE)
 
         baudrate = runtime_config.getint(
             "serial",

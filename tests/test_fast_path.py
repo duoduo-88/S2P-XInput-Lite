@@ -474,6 +474,48 @@ class LiveReconfigureTests(unittest.TestCase):
         finally:
             controller.close()
 
+    def _reconfigure_with_a_late_rumble(self, before, after, late_rumble):
+        """Change the mode while ``late_rumble`` arrives during the pad reset."""
+        def settings(mode):
+            config = configparser.ConfigParser()
+            self.assertTrue(config.read(
+                ROOT / "src" / "profiles" / "System Default.ini", encoding="utf-8",
+            ))
+            config.set("audio_haptics", "mode", mode)
+            return config
+
+        calibration = load_stick_calibration(settings(before))
+        pad = _FakePad()
+        controller = XInputController(settings(before), calibration, pad=pad)
+        self.addCleanup(controller.close)
+        controller.set_rumble_sender(lambda *_args, **_options: True, supports_priority=True)
+        with patch.object(pad, "update", side_effect=lambda: late_rumble(controller)):
+            controller.reconfigure(settings(after), calibration)
+        return controller
+
+    def test_audio_level_queued_during_a_switch_to_game_does_not_keep_playing(self):
+        for before in ("AUDIO", "MIX"):
+            with self.subTest(before=before):
+                queued = []
+
+                def late_audio(controller):
+                    controller.set_audio_rumble(0.6, 0.6)
+                    queued.append(controller._rumble_state)
+
+                controller = self._reconfigure_with_a_late_rumble(before, "GAME", late_audio)
+                self.assertGreater(queued[0][1], 0)
+                controller.set_audio_rumble(0.0, 0.0)
+                self.assertEqual((controller._rumble_state[1], controller._rumble_state[3]), (0, 0))
+
+    def test_game_rumble_started_during_a_switch_keeps_playing(self):
+        controller = self._reconfigure_with_a_late_rumble(
+            "AUDIO", "GAME",
+            lambda controller: controller._vibration_callback(None, None, 200, 200, 0, None),
+        )
+        self.assertGreater(controller._rumble_state[1], 0)
+        controller._vibration_callback(None, None, 0, 0, 0, None)
+        self.assertEqual((controller._rumble_state[1], controller._rumble_state[3]), (0, 0))
+
     def test_reconfigure_keeps_one_pad_callback_and_worker(self):
         config = configparser.ConfigParser()
         self.assertTrue(config.read(

@@ -348,11 +348,15 @@ class ConnectorCalibrationTests(unittest.TestCase):
     def test_successful_calibration_write_applies_the_saved_values(self):
         self._run_calibration_cases(expected_connection=None, reconnect=False)
 
+    def test_calibration_is_saved_to_a_config_with_a_byte_order_mark(self):
+        self._run_calibration_cases(expected_connection=None, reconnect=False, encoding="utf-8-sig")
+
     def test_saved_calibration_reports_when_input_worker_cannot_apply_it(self):
         self._run_calibration_cases(expected_connection=None, reconnect=False, apply_timeout=True)
 
     def _run_calibration_cases(
         self, expected_connection, *, reconnect=True, write_error=None, apply_timeout=False,
+        encoding="utf-8",
     ):
         original_id = "001122334455"
         next_id = "AABBCCDDEEFF"
@@ -369,7 +373,7 @@ class ConnectorCalibrationTests(unittest.TestCase):
                 next_section = gyro_calibration_section(next_id)
                 config = configparser.ConfigParser()
                 config.read_dict({"serial": {}, next_section: {config_key: "4, 5, 6"}})
-                with config_path.open("w", encoding="utf-8") as stream:
+                with config_path.open("w", encoding=encoding) as stream:
                     config.write(stream)
 
                 controller = Mock(controller_id=original_id, is_ready=True)

@@ -38,6 +38,7 @@ from config_utils import (
     load_magnetometer_matrix,
     load_magnetometer_scale,
     load_stick_calibration,
+    read_config_file,
     store_gyro_bias,
     store_accelerometer_calibration,
     store_magnetometer_calibration,
@@ -884,9 +885,7 @@ def _run_connector():
         controller_id = getattr(controller, "controller_id", None)
         xinput.set_calibration(load_runtime_stick_calibration(config, controller_id))
         try:
-            gyro_config = configparser.ConfigParser()
-            if not gyro_config.read(CONFIG_PATH, encoding="utf-8"):
-                raise FileNotFoundError("config.ini not found")
+            gyro_config = read_config_file(CONFIG_PATH)
         except (OSError, ValueError, configparser.Error) as exc:
             xinput.set_gyro_bias(None)
             xinput.set_accelerometer_calibration(None)
@@ -1624,9 +1623,7 @@ def _run_connector():
                 connection = calibration_connections.pop("gyro")
                 try:
                     with config_file_lock():
-                        calibration_config = configparser.ConfigParser()
-                        if not calibration_config.read(CONFIG_PATH, encoding="utf-8"):
-                            raise FileNotFoundError("config.ini not found")
+                        calibration_config = read_config_file(CONFIG_PATH)
                         store_gyro_bias(
                             calibration_config,
                             gyro_bias,
@@ -1695,9 +1692,7 @@ def _run_connector():
                 try:
                     mag_bias, mag_matrix, mag_quality = mag_result
                     with config_file_lock():
-                        calibration_config = configparser.ConfigParser()
-                        if not calibration_config.read(CONFIG_PATH, encoding="utf-8"):
-                            raise FileNotFoundError("config.ini not found")
+                        calibration_config = read_config_file(CONFIG_PATH)
                         store_magnetometer_calibration(
                             calibration_config,
                             mag_bias,
@@ -1772,9 +1767,7 @@ def _run_connector():
                 try:
                     accel_bias, accel_matrix, accel_quality = accel_result
                     with config_file_lock():
-                        calibration_config = configparser.ConfigParser()
-                        if not calibration_config.read(CONFIG_PATH, encoding="utf-8"):
-                            raise FileNotFoundError("config.ini not found")
+                        calibration_config = read_config_file(CONFIG_PATH)
                         store_accelerometer_calibration(
                             calibration_config,
                             accel_bias,
