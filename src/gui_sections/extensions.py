@@ -304,13 +304,16 @@ def apply_extension_settings(gui, settings):
     previous = _load_settings()
     save_extension_settings(settings)
     still_active = {normalized_path(tool.path) for tool in settings.active_tools}
-    for tool in previous.active_tools:
-        if normalized_path(tool.path) not in still_active:
-            request_tool_quit(tool.path)
+    quitting = [
+        tool.tool_id for tool in previous.active_tools
+        if normalized_path(tool.path) not in still_active and request_tool_quit(tool.path)
+    ]
     if read_connector_status() is not None:
         # Changed tools are dropped and reconnect with the new permissions.
         try:
-            enqueue_controller_command("extensions_apply")
+            # The connector must know which tools are quitting: one that is
+            # enabled again right away can only start after its old copy is gone.
+            enqueue_controller_command(":".join(["extensions_apply", *quitting]))
         except OSError:
             pass
     refresh_tray = getattr(gui, "refresh_extension_tray_items", None)

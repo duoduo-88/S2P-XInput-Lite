@@ -692,6 +692,15 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertEqual(answered.declined, ("hardware_output", "desktop_input"))
         self.assertEqual(commands[applied:], ["extensions_apply"])
         self.assertIsNone(getattr(self.gui, "_permission_prompt", None))
+        # The connector is told which tools were asked to quit.
+        with patch.object(extensions_window, "request_tool_quit", return_value=True):
+            tree.selection_set(macro_id)
+            self.root.update()
+            buttons["toggle"].invoke()
+            buttons["toggle"].invoke()
+        self.assertEqual(
+            commands[applied + 1:], [f"extensions_apply:{macro_id}", "extensions_apply"],
+        )
         # The open Extensions window follows the answer.
         self.assertTrue(window._s2p_options["allow_read"].instate(["selected"]))
         # Until the tool reconnects the connector still reports the old

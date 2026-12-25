@@ -22,6 +22,151 @@ from runtime_commands import ControllerCommandInbox
 
 
 class ConnectorCalibrationTests(unittest.TestCase):
+    def _run_connector_once(self, folder, controller, xinput, next_command, **overrides):
+        """Run one pass of the main loop and return the published updates."""
+        config_path = Path(folder) / "config.ini"
+        config = configparser.ConfigParser()
+        config.read(DEFAULT_CONFIG_PATH, encoding="utf-8")
+        config.read_dict({"serial": {}})
+        with config_path.open("w", encoding="utf-8") as stream:
+            config.write(stream)
+        controller.open.side_effect = lambda: controller.connected_callback()
+        dispatcher = Mock()
+
+        def run_exclusive(callback, timeout=None):
+            callback()
+            return True
+
+        dispatcher.run_exclusive.side_effect = run_exclusive
+        publisher = Mock()
+        replacements = dict(
+            CONFIG_PATH=config_path,
+            config_file_lock=nullcontext,
+            find_wired_controller=Mock(return_value={}),
+            WiredController=Mock(return_value=controller),
+            XInputController=Mock(return_value=xinput),
+            InputDispatcher=Mock(return_value=dispatcher),
+            AudioHaptics=Mock(),
+            SharedTestTelemetry=Mock(),
+            ControllerCommandInbox=Mock(return_value=Mock(next=Mock(side_effect=next_command))),
+            ControllerStatusPublisher=Mock(return_value=publisher),
+            reconcile_active_hidhide=Mock(return_value={}),
+            watch_parent_process_exit=Mock(),
+            print=Mock(),
+            input=Mock(side_effect=AssertionError("Unexpected startup prompt")),
+        )
+        replacements.update(overrides)
+        with (
+            patch.multiple(connector, **replacements),
+            patch.object(connector.signal, "signal"),
+            patch.object(connector.time, "sleep", side_effect=KeyboardInterrupt),
+        ):
+            connector._run_connector()
+        return [update.kwargs for update in publisher.publish.call_args_list]
+
+    def test_settings_reload_keeps_the_gyro_bias_measured_on_this_connection(self):
+        config = configparser.ConfigParser()
+        config.read(DEFAULT_CONFIG_PATH, encoding="utf-8")
+        for failing in (False, True):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as tmp:
+                xinput = connector.XInputController(
+                    config, load_stick_calibration(config),
+                    pad=Mock(spec=["report", "reset", "update"]),
+                    activate_runtime=False, mapping_layers=[],
+                )
+                xinput.close = Mock(return_value=True)
+                controller = Mock(controller_id="001122334455", is_ready=True)
+                learned = ((5.0, -7.0, 20.0), 64, (5.0, -7.0, 20.0))
+                audio = Mock()
+                samples_after_reconnect = []
+
+                def next_command():
+                    xinput.restore_learned_gyro_bias(learned)
+                    controller.connected_callback()
+                    samples_after_reconnect.append(xinput._gyro_bias_samples)
+                    xinput.restore_learned_gyro_bias(learned)
+                    if failing:
+                        audio.reconfigure.side_effect = [RuntimeError("audio"), None]
+                    return SimpleNamespace(
+                        command="reload_settings", request_id="reload-1", connection_id=None,
+                        compensation_signature=None, clear_legacy=Mock(), finish=Mock(),
+                    )
+
+                updates = self._run_connector_once(
+                    tmp, controller, xinput, next_command, AudioHaptics=Mock(return_value=audio),
+                )
+
+                states = [
+                    update["settings_reload_state"] for update in updates
+                    if update.get("settings_reload_request_id") == "reload-1"
+                ]
+                self.assertEqual(states[-1] == "success", not failing, states)
+                self.assertEqual(samples_after_reconnect, [0])
+                self.assertEqual(xinput.get_learned_gyro_bias(), learned)
+
+    def test_extension_changes_name_the_tools_that_were_asked_to_quit(self):
+        config = configparser.ConfigParser()
+        config.read(DEFAULT_CONFIG_PATH, encoding="utf-8")
+        for command, quitting in (
+            ("extensions_apply", []), ("extensions_apply:a1:b2", ["a1", "b2"]),
+        ):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
+                extensions = Mock(_settings=connector.load_extension_settings(configparser.ConfigParser()))
+                extensions.status.return_value = {}
+                xinput = connector.XInputController(
+                    config, load_stick_calibration(config),
+                    pad=Mock(spec=["report", "reset", "update"]),
+                    activate_runtime=False, mapping_layers=[],
+                )
+                xinput.close = Mock(return_value=True)
+                self._run_connector_once(
+                    tmp, Mock(controller_id="001122334455", is_ready=True), xinput,
+                    lambda command=command: SimpleNamespace(
+                        command=command, request_id="", connection_id=None,
+                        compensation_signature=None, clear_legacy=Mock(), finish=Mock(),
+                    ),
+                    ExtensionManager=Mock(return_value=extensions),
+                )
+                extensions.poll_launches.assert_called()
+                self.assertEqual(extensions.apply.call_args.kwargs["quitting"], quitting)
+
+    def test_controller_leaving_during_a_failed_idle_disconnect_is_shown(self):
+        for leaves in (True, False):
+            with self.subTest(leaves=leaves), tempfile.TemporaryDirectory() as tmp:
+                controller = Mock(controller_id="001122334455", is_ready=True)
+                xinput = Mock(mapping_layers=[])
+                xinput.get_rumble_diagnostics.return_value = {}
+                xinput.get_gyro_initialization_status.return_value = {
+                    "complete": True, "ready": True, "source": "saved",
+                }
+                for sensor in ("gyro", "magnetometer", "accelerometer"):
+                    getattr(xinput, f"get_{sensor}_calibration_status").return_value = {
+                        "state": "idle", "message": "", "progress": 0, "spans": (0, 0, 0),
+                    }
+                    getattr(xinput, f"consume_{sensor}_calibration_result").return_value = None
+
+                def disconnect_for_idle():
+                    if leaves:
+                        controller.is_ready = False
+                        controller.disconnected_callback()
+                    return False
+
+                controller.disconnect_for_idle.side_effect = disconnect_for_idle
+                updates = self._run_connector_once(
+                    tmp, controller, xinput, lambda: None,
+                    find_wired_controller=Mock(return_value=None),
+                    find_esp32_port=Mock(return_value=None),
+                    BluetoothController=Mock(return_value=controller),
+                    IdleActivityTracker=Mock(return_value=Mock(expired=Mock(return_value=True))),
+                )
+
+                controller.disconnect_for_idle.assert_called_once_with()
+                states = [
+                    update["state"] for update in updates
+                    if update.get("state") not in (None, "stopped")
+                ]
+                self.assertEqual(states[-1], "disconnected" if leaves else "connected")
+
     def test_compensation_reload_requires_the_same_connection_and_compensation_settings(self):
         cases = ("before dequeue", "before apply", "profile", "multiplier", "target", "unrelated", None)
         for change in cases:

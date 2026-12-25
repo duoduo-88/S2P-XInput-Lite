@@ -4,7 +4,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC_DIR))
@@ -77,6 +77,59 @@ if _injected_modules:
 
 
 class ControllerProfileLoadingTests(unittest.TestCase):
+    def test_saved_gyro_bias_wins_over_the_measured_one(self):
+        config = configparser.ConfigParser()
+        self.assertTrue(config.read(SRC_DIR / "profiles" / "System Default.ini", encoding="utf-8"))
+        calibration = dict.fromkeys(
+            ("left", "right"), ((2048, 2048), (4095, 4095), (0, 0))
+        )
+        controller = XInputController(config, calibration, activate_runtime=False, mapping_layers=[])
+        self.assertIsNone(controller.get_learned_gyro_bias())
+        partial = ((1.0, 2.0, 3.0), 20, None)
+        controller.restore_learned_gyro_bias(partial)
+        self.assertEqual(controller.get_learned_gyro_bias(), partial)
+
+        controller.set_gyro_bias((9, 9, 9))
+        controller.restore_learned_gyro_bias(partial)
+        self.assertEqual(controller._gyro_bias, [9.0, 9.0, 9.0])
+        self.assertIsNone(controller.get_learned_gyro_bias())
+
+    def test_stick_direction_change_keeps_the_shared_key_down(self):
+        config = configparser.ConfigParser()
+        self.assertTrue(config.read(SRC_DIR / "profiles" / "System Default.ini", encoding="utf-8"))
+        config["stick_direction_left"].update(
+            mode="8WAY", up="KEYBOARD:W", up_right="KEYBOARD:W+D", right="KEYBOARD:D",
+        )
+        calibration = {
+            side: {"center": (2048, 2048), "max": (1500, 1500), "min": (1500, 1500)}
+            for side in ("left", "right")
+        }
+        events = []
+        backend = types.SimpleNamespace(
+            keybd_event=lambda vk, _scan, flags, _extra: events.append(
+                (chr(vk), "up" if flags & 2 else "down")
+            ),
+            mouse_event=lambda *_args: None,
+        )
+        controller = XInputController(
+            config, calibration, pad=Mock(), activate_runtime=False,
+            mapping_layers=[], desktop_output_backend=backend,
+        )
+        for offset, expected in (
+            ((0, 1500), [("W", "down")]),
+            ((1100, 1100), [("D", "down")]),
+            ((1500, 0), [("W", "up")]),
+            ((0, 0), [("D", "up")]),
+        ):
+            with self.subTest(offset=offset):
+                events.clear()
+                controller.update(types.SimpleNamespace(
+                    buttons=0, left_stick=(2048 + offset[0], 2048 + offset[1]),
+                    right_stick=(2048, 2048), gyroscope=(0, 0, 0),
+                    accelerometer=(0, 0, 4096), magnetometer=(0, 0, 0), report_time=None,
+                ))
+                self.assertEqual(events, expected)
+
     def test_button_spike_guard_keeps_tracking_through_zr_edges(self):
         config = configparser.ConfigParser()
         self.assertTrue(config.read(SRC_DIR / "profiles" / "FPS-COMP.ini", encoding="utf-8"))

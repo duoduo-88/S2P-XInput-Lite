@@ -93,6 +93,9 @@ VK_KEYS = {
     **{chr(code): code for code in range(ord("A"), ord("Z") + 1)},
 }
 
+# Pressing one of these makes a held key part of another shortcut.
+SHORTCUT_MODIFIER_VKS = frozenset(VK_KEYS[name] for name in ("CTRL", "ALT", "WIN"))
+
 EXTENDED_VK_KEYS = (
     set(range(0x21, 0x29))
     | {0x2D, 0x2E, 0x5B, 0x5C}
@@ -251,6 +254,31 @@ class DesktopOutputManager:
         sources.discard(source)
         if not sources:
             self.keyboard_combo_sources.pop(combo_text, None)
+
+    @_locked
+    def replace_keyboard_combo(self, previous, current, source):
+        """Move one source to another combo without lifting the shared keys.
+
+        W to W+D must not lift W: games read that as a pause or a double tap.
+        A change of Ctrl, Alt or Win starts another shortcut instead, so
+        there only shared modifiers stay down and C to CTRL+C still copies.
+        """
+        previous = str(previous or "").strip().upper()
+        current = str(current or "").strip().upper()
+        if previous == current:
+            return
+        old_token, new_token = (previous, source), (current, source)
+        old_keys = set(parse_keyboard_combo(previous))
+        new_keys = set(parse_keyboard_combo(current))
+        shared = old_keys & new_keys
+        if (old_keys ^ new_keys) & SHORTCUT_MODIFIER_VKS:
+            shared &= SHORTCUT_MODIFIER_VKS | {VK_KEYS["SHIFT"]}
+        for vk_code in shared:
+            key_sources = self.keyboard_key_sources.get(vk_code, ())
+            if old_token in key_sources:
+                key_sources.add(new_token)
+        self.release_keyboard_combo_source(previous, source)
+        self.acquire_keyboard_combo(current, source)
 
     @_locked
     def release_all_keyboard_buttons(self):

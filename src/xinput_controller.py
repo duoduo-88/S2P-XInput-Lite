@@ -2671,6 +2671,29 @@ class XInputController:
         self._gyro_bias_anchor = list(values)
         self._gyro_last_raw = None
 
+    def get_learned_gyro_bias(self):
+        """Return the zero bias measured so far on this connection, or None."""
+        if self._gyro_bias_source != "automatic" or self._gyro_bias_samples <= 0:
+            return None
+        anchor = self._gyro_bias_anchor
+        return (
+            tuple(self._gyro_bias),
+            self._gyro_bias_samples,
+            None if anchor is None else tuple(anchor),
+        )
+
+    def restore_learned_gyro_bias(self, learned):
+        """Keep a measured bias across a settings reload.
+
+        A saved calibration that the reload just applied wins.
+        """
+        if learned is None or self._gyro_bias_source != "automatic":
+            return
+        bias, samples, anchor = learned
+        self._gyro_bias = list(bias)
+        self._gyro_bias_samples = samples
+        self._gyro_bias_anchor = None if anchor is None else list(anchor)
+
     def get_gyro_initialization_status(self):
         """Return the live automatic gyro-bias startup state for console/UI use."""
         samples = max(0, int(self._gyro_bias_samples))
@@ -4829,37 +4852,13 @@ class XInputController:
                 ].strip()
 
             # =========================
-            # 如果鍵盤組合改變：
-            # 先放開舊的
-            # =========================
-            # 每支搖桿都有自己的唯一來源
-            source = "STICK:" + side
-
-            # =========================
             # 鍵盤組合改變：
-            # 先釋放舊映射的來源
+            # 只放開新組合沒有的鍵，再按下新增的鍵
             # =========================
-            if (
-                previous_keyboard
-                and previous_keyboard
-                != current_keyboard
-            ):
-                self._release_keyboard_combo_source(
-                    previous_keyboard,
-                    source
-                )
-
-            # =========================
-            # 再取得新映射
-            # =========================
-            if (
-                current_keyboard
-                and current_keyboard
-                != previous_keyboard
-            ):
-                self._acquire_keyboard_combo(
-                    current_keyboard,
-                    source
+            # source 是每支搖桿自己的唯一來源
+            if current_keyboard != previous_keyboard:
+                self._desktop_output.replace_keyboard_combo(
+                    previous_keyboard, current_keyboard, source
                 )
 
             # 保存目前鍵盤狀態

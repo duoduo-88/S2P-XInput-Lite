@@ -1,5 +1,6 @@
 import configparser
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -784,6 +785,95 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(list(manager._launch_tokens), newest)
         manager.apply(ExtensionSettings(()))
         self.assertEqual(manager._launch_tokens, {})
+
+
+class QuittingToolTests(unittest.TestCase):
+    """A tool enabled again while its old copy still quits starts afterwards."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "Macro.exe"
+        self.path.write_bytes(b"")
+        self.running = True
+        self.launched = []  # one entry per start: True when hidden
+        self.now = 1000.0
+        for patcher in (
+            patch.object(bridge, "_image_is_running", lambda _path: self.running),
+            patch.object(bridge.subprocess, "Popen", self._start),
+            patch.object(bridge, "time", SimpleNamespace(
+                monotonic=lambda: self.now, time=lambda: self.now,
+            )),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.manager = ExtensionManager(
+            SimpleNamespace(set_extension_input=lambda hub: None), server_factory=_FakeServer,
+        )
+        self.manager.apply(self.settings(True), startup=True)  # already running
+        self.assertEqual(self.launched, [])
+
+    def _start(self, _command, env, **_options):
+        self.launched.append(bridge.BACKGROUND_ENV in env)
+        self.running = True
+        return SimpleNamespace(poll=lambda: None if self.running else 0)
+
+    def settings(self, enabled, tool_id="m"):
+        return ExtensionSettings((_tool(tool_id, str(self.path), enabled=enabled),))
+
+    def test_enabling_again_waits_for_the_old_copy(self):
+        self.manager.apply(self.settings(False), quitting=("m",))
+        self.manager.apply(self.settings(True))
+        self.manager.poll_launches()
+        self.assertEqual(self.launched, [])
+        self.running = False
+        self.manager.poll_launches()
+        self.manager.poll_launches()
+        self.assertEqual(self.launched, [True])
+
+    def test_both_changes_read_at_once_still_start_it(self):
+        self.manager.apply(self.settings(True), quitting=("m",))
+        self.manager.apply(self.settings(True))
+        self.running = False
+        self.manager.poll_launches()
+        self.assertEqual(self.launched, [True])
+
+    def test_removed_and_added_again_starts_it(self):
+        self.manager.apply(self.settings(True, tool_id="new"), quitting=("m",))
+        self.running = False
+        self.manager.poll_launches()
+        self.assertEqual(self.launched, [True])
+
+    def test_open_while_it_quits_shows_the_window(self):
+        self.manager.apply(self.settings(False), quitting=("m",))
+        self.manager.apply(self.settings(True))
+        self.manager.connect("m")
+        self.assertEqual(self.launched, [])
+        self.running = False
+        self.manager.poll_launches()
+        self.assertEqual(self.launched, [False])
+
+    def test_disabling_or_disconnecting_cancels_the_start(self):
+        for cancel in (
+            lambda: self.manager.apply(self.settings(False), quitting=("m",)),
+            lambda: self.manager.disconnect("m"),
+        ):
+            self.running = True
+            self.manager.apply(self.settings(False), quitting=("m",))
+            self.manager.apply(self.settings(True))
+            cancel()
+            self.running = False
+            self.manager.poll_launches()
+            self.assertEqual(self.launched, [])
+
+    def test_a_copy_that_stays_is_not_started_again(self):
+        self.manager.apply(self.settings(False), quitting=("m",))
+        self.manager.apply(self.settings(True))
+        self.now += bridge.QUIT_WAIT_SECONDS + 1
+        self.manager.poll_launches()
+        self.running = False  # closed by the user later on
+        self.manager.poll_launches()
+        self.assertEqual(self.launched, [])
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows named pipes")

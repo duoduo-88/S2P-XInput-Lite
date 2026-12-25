@@ -42,12 +42,18 @@ class CalibrationTracker:
     MIN_MOVE_DISTANCE = 3.0
     REQUIRED_MOVEMENT_SECONDS = 10.0
     MIN_REASONABLE_RANGE = 500
+    # Raw units (about a tenth of the travel) a released stick never moves.
+    MAX_CENTER_SPREAD = 150
+    # A released stick rests near the middle of its travel: the two directions
+    # of an axis differ by at most this share of the whole travel.
+    MAX_CENTER_IMBALANCE = 0.2
 
     def __init__(self, controller_id=None):
         self.controller_id = controller_id
         self.phase = "wait_button"
         self.start = None
         self.samples = []
+        self._center_limits = None
         self.last_countdown = None
 
         self.waiting_button_release = False
@@ -121,7 +127,15 @@ class CalibrationTracker:
 
         # 擷取搖桿中心點 3 秒
         elif self.phase == "center":
-            self.samples.append((lx, ly, rx, ry))
+            sample = (lx, ly, rx, ry)
+            low, high = self._center_limits or (sample, sample)
+            low = tuple(map(min, low, sample))
+            high = tuple(map(max, high, sample))
+            if any(b - a > self.MAX_CENTER_SPREAD for a, b in zip(low, high)):
+                self._restart_center_capture()
+                return
+            self._center_limits = (low, high)
+            self.samples.append(sample)
 
             elapsed = time.time() - self.start
             remaining = max(0, 3 - int(elapsed))
@@ -224,11 +238,26 @@ class CalibrationTracker:
                 else:
                     self._reset_for_retry()
 
+    def _restart_center_capture(self):
+        """A stick moved while its center was captured: wait and start over."""
+        self.phase = "prepare"
+        self.start = time.time()
+        self.samples = []
+        self._center_limits = None
+        self.last_countdown = None
+        print()
+        print(tr(
+            "偵測到搖桿移動。請放開左右搖桿並保持不動，3 秒後重新擷取中心點。",
+            "A stick moved. Release both sticks and keep them still. "
+            "Center capture restarts in 3 seconds.",
+        ))
+
     def _reset_for_retry(self):
         """Discard a rejected capture and allow another calibration in-place."""
         self.phase = "wait_button"
         self.start = None
         self.samples = []
+        self._center_limits = None
         self.last_countdown = None
         self.waiting_button_release = False
         self.lx_min = self.ly_min = self.rx_min = self.ry_min = 99999
@@ -312,6 +341,22 @@ class CalibrationTracker:
             print(tr(
                 f"每個方向至少需要 {self.MIN_REASONABLE_RANGE} 個原始單位，請重新完整旋轉左右搖桿。",
                 f"Each direction needs at least {self.MIN_REASONABLE_RANGE} raw units. Rotate both sticks fully and retry.",
+            ))
+            return False
+
+        # 中心點應接近行程中央；偏離太多代表擷取時搖桿沒有放開，或某一側沒有推到底
+        if any(
+            abs(positive - negative) > self.MAX_CENTER_IMBALANCE * (positive + negative)
+            for positive, negative in zip(left_max + right_max, left_min + right_min)
+        ):
+            print()
+            print(tr(
+                "校正失敗：中心點偏離搖桿行程的中央。",
+                "Calibration failed: a center is too far from the middle of the stick's travel.",
+            ))
+            print(tr(
+                "擷取中心點時請放開左右搖桿，之後沿外圈完整旋轉。",
+                "Release both sticks during center capture, then rotate them fully around their outer edges.",
             ))
             return False
 

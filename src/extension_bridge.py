@@ -118,6 +118,8 @@ RECENT_CONFLICT_SECONDS = 30.0
 # A tool the user just disabled or removed may reconnect once before it quits;
 # for this long it is refused quietly instead of listed as an unknown program.
 RETIRED_TOOL_SECONDS = 10.0
+# How long a tool that S2P asked to quit may take before it counts as staying.
+QUIT_WAIT_SECONDS = 10.0
 # Launch tokens kept per tool (each start of a tool adds one).
 LAUNCH_TOKENS_PER_TOOL = 4
 
@@ -1467,6 +1469,8 @@ class ExtensionManager:
         self._launch_tokens = {}  # token -> tool_id
         self._retired = {}        # normalized path or launch token -> monotonic time
         self._processes = {}      # tool_id -> Popen
+        self._quitting = {}       # normalized path -> monotonic time of the quit request
+        self._pending_launches = {}  # tool_id -> launch_tool() options, see poll_launches()
         # Refused connections, kept so the Extensions window can explain them
         # after the tool has moved on (a macro gives up the stick and plays
         # without it; a rejected tool retries every few seconds).
@@ -1768,10 +1772,22 @@ class ExtensionManager:
         if self._server is not None:
             self._server.drop(tool_id, code)
 
-    def apply(self, settings: ExtensionSettings, *, startup=False):
+    def apply(self, settings: ExtensionSettings, *, startup=False, quitting=()):
+        """Use ``settings``. ``quitting``: ids of the tools that were just asked
+        to quit; one that is enabled again by now is started once it is gone."""
         previous = self._settings
         self._settings = settings
         now = time.monotonic()
+        asked_to_quit = {
+            normalized_path(tool.path) for tool in previous.tools + settings.tools
+            if tool.tool_id in quitting
+        }
+        for key in asked_to_quit:
+            self._quitting[key] = now
+        for tool_id in self._pending_launches.keys() - {
+            tool.tool_id for tool in settings.active_tools
+        }:
+            del self._pending_launches[tool_id]
         kept = {tool.tool_id for tool in settings.active_tools}
         still_active = {normalized_path(tool.path) for tool in settings.active_tools}
         with self._lock:
@@ -1826,7 +1842,10 @@ class ExtensionManager:
         for tool in active:
             # Enabled tools follow S2P: they start with the connection (or when
             # enabled) in the background; "Open" is what shows their window.
-            if startup or tool.tool_id not in previously_enabled:
+            if (
+                startup or tool.tool_id not in previously_enabled
+                or normalized_path(tool.path) in asked_to_quit
+            ):
                 self.launch_tool(tool.tool_id, background=True)
 
     def connect(self, tool_id=None):
@@ -1862,10 +1881,12 @@ class ExtensionManager:
             if tool_id is not None and tool.tool_id != tool_id:
                 continue
             self._paused.add(tool.tool_id)
+            self._pending_launches.pop(tool.tool_id, None)
             self._drop(tool.tool_id)
             self._set_tool(tool.tool_id, STATE_DISCONNECTED, "user_disconnected")
 
     def close(self):
+        self._pending_launches.clear()
         self._stop_server()
 
     def _start_server(self, instances=MAX_TOOLS):
@@ -1923,19 +1944,27 @@ class ExtensionManager:
         """Start a tool.  ``reopen`` (the Open button) starts it even when it is
         already running: a single-instance tool then brings its existing window
         back (for example from the notification area) instead of doing nothing.
+
+        A copy that was asked to quit is neither of those: it still runs, but
+        not for long. The start then waits for poll_launches().
         """
         tool = self._settings.tool(tool_id)
         path = Path(tool.path) if tool is not None and tool.path else None
         if path is None or not path.is_file():
             self._set_tool(tool_id, STATE_ERROR, "tool_not_found")
             return False
-        if not reopen:
-            process = self._processes.get(tool_id)
-            if process is not None and process.poll() is None:
+        if self._is_quitting(path):
+            if self._tool_is_running(tool_id, path):
+                waiting = self._pending_launches.get(tool_id, {})
+                self._pending_launches[tool_id] = {
+                    "reopen": reopen or waiting.get("reopen", False),
+                    "background": background and waiting.get("background", True),
+                }
                 return True
-            if path.suffix.lower() == ".exe" and _image_is_running(path):
-                # A manually started copy will connect by itself.
-                return True
+            del self._quitting[normalized_path(path)]
+        elif not reopen and self._tool_is_running(tool_id, path):
+            # A manually started copy will connect by itself.
+            return True
         token = secrets.token_hex(16)
         # A tool reconnects with the token it was started with, so tokens stay
         # valid while it runs; only the newest few per tool are kept.
@@ -1968,6 +1997,29 @@ class ExtensionManager:
             self._set_tool(tool_id, STATE_ERROR, "launch_failed")
             return False
         return True
+
+    def _tool_is_running(self, tool_id, path):
+        process = self._processes.get(tool_id)
+        if process is not None and process.poll() is None:
+            return True
+        return path.suffix.lower() == ".exe" and _image_is_running(path)
+
+    def _is_quitting(self, path):
+        key = normalized_path(path)
+        since = self._quitting.get(key)
+        if since is not None and time.monotonic() - since > QUIT_WAIT_SECONDS:
+            del self._quitting[key]  # it stayed
+            return False
+        return since is not None
+
+    def poll_launches(self):
+        """Start the tools whose previous copy has quit since launch_tool().
+
+        Called regularly by the connector's main loop, the thread that also
+        calls apply() and connect()."""
+        for tool_id, options in list(self._pending_launches.items()):
+            del self._pending_launches[tool_id]
+            self.launch_tool(tool_id, **options)  # waits again while it must
 
 
 def _image_is_running(path) -> bool:
