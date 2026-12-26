@@ -56,6 +56,7 @@ from desktop_output import (
     DesktopOutputManager,
     MOUSE_BUTTON_FLAGS,
     accumulate_wheel_detents,
+    parse_keyboard_combo,
     _resolve_user32,
 )
 from hardware_desktop_output import SwitchableDesktopBackend
@@ -4527,6 +4528,58 @@ class XInputController:
             runtime.stick_direction_mapping_enabled
         )
 
+    def _carry_held_outputs(self, runtime, buttons):
+        """Release only the held keys that the next mapping does not hold.
+
+        Lifting and pressing an unchanged W or left mouse button again would
+        reach games as a double tap or a second shot.
+        """
+        output = self._desktop_output
+        held_combos = {
+            name: value
+            for name, _mask, kind, value, _source in self._compiled_mapping
+            if kind == MAP_KEYBOARD and name in output.active_keyboard_buttons
+        }
+        combo_changes = []
+        for name, mask, kind, value, source in runtime.compiled_mapping:
+            pressed = bool(mask and buttons & mask)
+            held_mouse = output.active_mouse_buttons.get(name)
+            if held_mouse and not (
+                pressed and kind == MAP_MOUSE and value == held_mouse
+            ):
+                self._release_mouse_button(held_mouse, source)
+                output.active_mouse_buttons.pop(name)
+            if name in held_combos:
+                combo = value if pressed and kind == MAP_KEYBOARD else None
+                combo_changes.append((held_combos[name], combo, source))
+                if combo is None:
+                    output.active_keyboard_buttons.discard(name)
+
+        for side in ("LEFT", "RIGHT"):
+            settings = runtime.stick_direction_config[side]
+            directions = (
+                self._active_stick_direction_names(settings["mode"])
+                if runtime.stick_direction_mapping_enabled[side] else ()
+            )
+            if self._active_stick_directions[side] not in directions:
+                # For example a diagonal, which 4WAY does not have.
+                self._active_stick_directions[side] = None
+            held = output.active_stick_keyboard[side]
+            if held is None:
+                continue
+            # This report's stick position decides the new keys later on. Keys
+            # that no direction of the new layer uses go up here, together
+            # with the buttons.
+            reachable = set()
+            for direction in directions:
+                target = settings["mappings"].get(direction, "NONE")
+                if target.startswith("KEYBOARD:"):
+                    reachable.update(parse_keyboard_combo(target[len("KEYBOARD:"):]))
+            if not reachable & set(parse_keyboard_combo(held)):
+                combo_changes.append((held, None, "STICK:" + side))
+                output.active_stick_keyboard[side] = None
+        output.replace_keyboard_combos(combo_changes)
+
     def _select_mapping_layer(self, state):
         """Apply a precompiled layer runtime only when its selection changes."""
         transition = self._mapping_runtime.update(state.buttons)
@@ -4543,11 +4596,9 @@ class XInputController:
             return
 
         # A mapping can change while its old keyboard/mouse action is held.
-        # Release tracked external outputs before processing this same report
-        # with the new layer, preventing stuck keys without adding a frame gap.
-        self.release_all_keyboard_buttons()
-        self.release_all_mouse_buttons()
-        self._active_stick_directions = {"LEFT": None, "RIGHT": None}
+        # Move held outputs to the new layer before processing this same
+        # report, preventing stuck keys without adding a frame gap.
+        self._carry_held_outputs(transition.runtime, state.buttons)
         self._desktop_output.reset_motion_residuals()
         self._apply_mapping_runtime(transition.runtime)
         self._mapping_layer_neutral_raw = {"LEFT": None, "RIGHT": None}

@@ -1798,65 +1798,66 @@ static uint32_t apply_stick_direction(
         config->mode != STICK_DIRECTION_8WAY
     ) return 0;
     float magnitude = sqrtf(x * x + y * y);
-    if (config->active_direction >= 0 && magnitude <= config->release_threshold) {
-        config->active_direction = -1;
-        if (config->has_custom_deadzone) return 0;
-    }
-    if (magnitude >= config->trigger_threshold ||
-        (config->has_custom_deadzone && config->active_direction >= 0 &&
-         magnitude > config->release_threshold)) {
-        float angle = atan2f(y, x) * (180.0f / (float)M_PI);
-        if (angle < 0.0f) angle += 360.0f;
-        float sector_step =
-            config->mode == STICK_DIRECTION_4WAY ? 90.0f : 45.0f;
-        int sector_count =
-            config->mode == STICK_DIRECTION_4WAY ? 4 : 8;
-        static const int8_t indices_4way[4] = {2, 0, 6, 4};
-        static const int8_t indices_8way[8] = {2, 1, 0, 7, 6, 5, 4, 3};
-        const int8_t *indices = config->mode == STICK_DIRECTION_4WAY
-            ? indices_4way : indices_8way;
-        if (config->has_custom_deadzone) {
-            config->active_direction = pick_custom_direction(
-                config, angle, sector_step, sector_count, indices
-            );
-            return config->active_direction >= 0
-                ? config->targets[config->active_direction] : 0;
+    /* Match the desktop: an active direction keeps following the stick until
+     * it falls to the release threshold; a new one needs the trigger one. */
+    if (config->active_direction >= 0) {
+        if (magnitude <= config->release_threshold) {
+            config->active_direction = -1;
+            return 0;
         }
-        float half_sector = sector_step / 2.0f;
-        int sector = ((int)floorf(
-            (angle + half_sector) / sector_step
-        )) % sector_count;
-        int8_t candidate = indices[sector];
-        float candidate_distance =
-            angular_distance(angle, sector * sector_step);
+    } else if (magnitude < config->trigger_threshold) {
+        return 0;
+    }
+    float angle = atan2f(y, x) * (180.0f / (float)M_PI);
+    if (angle < 0.0f) angle += 360.0f;
+    float sector_step =
+        config->mode == STICK_DIRECTION_4WAY ? 90.0f : 45.0f;
+    int sector_count =
+        config->mode == STICK_DIRECTION_4WAY ? 4 : 8;
+    static const int8_t indices_4way[4] = {2, 0, 6, 4};
+    static const int8_t indices_8way[8] = {2, 1, 0, 7, 6, 5, 4, 3};
+    const int8_t *indices = config->mode == STICK_DIRECTION_4WAY
+        ? indices_4way : indices_8way;
+    if (config->has_custom_deadzone) {
+        config->active_direction = pick_custom_direction(
+            config, angle, sector_step, sector_count, indices
+        );
+        return config->active_direction >= 0
+            ? config->targets[config->active_direction] : 0;
+    }
+    float half_sector = sector_step / 2.0f;
+    int sector = ((int)floorf(
+        (angle + half_sector) / sector_step
+    )) % sector_count;
+    int8_t candidate = indices[sector];
+    float candidate_distance =
+        angular_distance(angle, sector * sector_step);
 
-        if (config->active_direction >= 0) {
-            int current_sector = -1;
-            for (int i = 0; i < sector_count; i++) {
-                if (indices[i] == config->active_direction) {
-                    current_sector = i;
-                    break;
-                }
-            }
-            if (
-                current_sector >= 0 &&
-                angular_distance(angle, current_sector * sector_step) <=
-                    half_sector + config->direction_deadzone
-            ) {
-                return config->targets[config->active_direction];
+    if (config->active_direction >= 0) {
+        int current_sector = -1;
+        for (int i = 0; i < sector_count; i++) {
+            if (indices[i] == config->active_direction) {
+                current_sector = i;
+                break;
             }
         }
         if (
-            candidate_distance >
-                half_sector - config->direction_deadzone
+            current_sector >= 0 &&
+            angular_distance(angle, current_sector * sector_step) <=
+                half_sector + config->direction_deadzone
         ) {
-            return config->active_direction >= 0
-                ? config->targets[config->active_direction] : 0;
+            return config->targets[config->active_direction];
         }
-        config->active_direction = candidate;
     }
-    return config->active_direction >= 0
-        ? config->targets[config->active_direction] : 0;
+    if (
+        candidate_distance >
+            half_sector - config->direction_deadzone
+    ) {
+        return config->active_direction >= 0
+            ? config->targets[config->active_direction] : 0;
+    }
+    config->active_direction = candidate;
+    return config->targets[candidate];
 }
 
 static uint32_t apply_processed_stick_direction(
@@ -2039,11 +2040,24 @@ static int select_mapping_layer(uint32_t source, bool first_report) {
     s_runtime.previous_source_buttons = source;
     int selected = best_hold >= 0 ? best_hold : s_runtime.toggle_layer;
     if (first_report || selected != s_runtime.active_layer) {
+        /* A held stick carries its direction into the new layer, as on the
+         * desktop. A layer's own last direction may be long out of date. */
+        const stick_direction_runtime_t *previous =
+            s_runtime.active_layer >= 0
+                ? s_runtime.layers[s_runtime.active_layer].directions
+                : s_runtime.directions;
         stick_direction_runtime_t *directions = selected >= 0
             ? s_runtime.layers[selected].directions : s_runtime.directions;
         for (int side = 0; side < 2; side++) {
-            if (directions[side].has_custom_deadzone)
-                directions[side].active_direction = -1;
+            int8_t active =
+                first_report ||
+                !stick_direction_consumes_native_output(&previous[side])
+                    ? -1 : previous[side].active_direction;
+            /* Odd directions are diagonals, which 4WAY does not have. */
+            if (directions[side].mode != STICK_DIRECTION_8WAY &&
+                (directions[side].mode != STICK_DIRECTION_4WAY || active % 2))
+                active = -1;
+            directions[side].active_direction = active;
         }
         s_runtime.active_layer = (int8_t)selected;
     }

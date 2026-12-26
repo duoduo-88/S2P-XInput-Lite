@@ -103,9 +103,28 @@ int main(void) {
     assert(direction(&layer->directions[0], 48, 1) == RIGHT);
     assert(select_mapping_layer(1, false) == 0);
     assert(direction(&layer->directions[0], 60, 1) == RIGHT);
+    /* The base layer maps no direction, so nothing is carried back. */
     assert(select_mapping_layer(0, false) == -1);
     assert(select_mapping_layer(1, false) == 0);
     assert(direction(&layer->directions[0], 60, 1) == 0);
+    assert(direction(&layer->directions[0], 48, 1) == RIGHT);
+
+    /* A held stick keeps its direction across layers; an older direction
+     * remembered by the layer itself is never used. */
+    s_runtime.directions[0] = config;
+    s_runtime.directions[0].active_direction = 6;
+    assert(select_mapping_layer(0, false) == -1);
+    assert(direction(&s_runtime.directions[0], 60, 0.5f) == RIGHT);
+    assert(direction(&s_runtime.directions[0], 90, 0.5f) == UP);
+    assert(select_mapping_layer(1, false) == 0);
+    assert(direction(&layer->directions[0], 60, 0.5f) == UP);
+
+    /* A diagonal does not exist in 4WAY. */
+    s_runtime.directions[0].mode = STICK_DIRECTION_8WAY;
+    assert(select_mapping_layer(0, false) == -1);
+    s_runtime.directions[0].active_direction = 1;
+    assert(select_mapping_layer(1, false) == 0);
+    assert(layer->directions[0].active_direction == -1);
     assert(direction(&layer->directions[0], 48, 1) == RIGHT);
     assert(select_mapping_layer(1, true) == 0);
     assert(direction(&layer->directions[0], 60, 1) == 0);
@@ -150,6 +169,13 @@ int main(void) {
     section.count = 1;
     assert(parse_direction_config(&section, NULL, &config));
     assert(direction(&config, 350, 1) == RIGHT);
+
+    /* Between the thresholds an active direction follows the stick too. */
+    assert(direction(&config, 90, 0.5f) == UP);
+    assert(direction(&config, 0, 0.5f) == RIGHT);
+    assert(direction(&config, 0, 0.4f) == 0);
+    assert(direction(&config, 90, 0.5f) == 0);
+    assert(direction(&config, 90, 0.6f) == UP);
 
     section.count = 2;
     fields[1].count = 4;

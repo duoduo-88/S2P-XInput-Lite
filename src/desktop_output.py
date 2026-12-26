@@ -263,22 +263,36 @@ class DesktopOutputManager:
         A change of Ctrl, Alt or Win starts another shortcut instead, so
         there only shared modifiers stay down and C to CTRL+C still copies.
         """
-        previous = str(previous or "").strip().upper()
-        current = str(current or "").strip().upper()
-        if previous == current:
-            return
-        old_token, new_token = (previous, source), (current, source)
-        old_keys = set(parse_keyboard_combo(previous))
-        new_keys = set(parse_keyboard_combo(current))
-        shared = old_keys & new_keys
-        if (old_keys ^ new_keys) & SHORTCUT_MODIFIER_VKS:
-            shared &= SHORTCUT_MODIFIER_VKS | {VK_KEYS["SHIFT"]}
-        for vk_code in shared:
-            key_sources = self.keyboard_key_sources.get(vk_code, ())
-            if old_token in key_sources:
-                key_sources.add(new_token)
-        self.release_keyboard_combo_source(previous, source)
-        self.acquire_keyboard_combo(current, source)
+        self.replace_keyboard_combos([(previous, current, source)])
+
+    @_locked
+    def replace_keyboard_combos(self, changes):
+        """Move several sources at once: ``(previous, current, source)`` each.
+
+        Every key that goes up does so before any new key goes down, so an
+        old Ctrl never combines with another source's new key.
+        """
+        moves = []
+        for previous, current, source in changes:
+            previous = str(previous or "").strip().upper()
+            current = str(current or "").strip().upper()
+            if previous != current:
+                moves.append((previous, current, source))
+        for previous, current, source in moves:
+            old_token, new_token = (previous, source), (current, source)
+            old_keys = set(parse_keyboard_combo(previous))
+            new_keys = set(parse_keyboard_combo(current))
+            shared = old_keys & new_keys
+            if (old_keys ^ new_keys) & SHORTCUT_MODIFIER_VKS:
+                shared &= SHORTCUT_MODIFIER_VKS | {VK_KEYS["SHIFT"]}
+            for vk_code in shared:
+                key_sources = self.keyboard_key_sources.get(vk_code, ())
+                if old_token in key_sources:
+                    key_sources.add(new_token)
+        for previous, _current, source in reversed(moves):
+            self.release_keyboard_combo_source(previous, source)
+        for _previous, current, source in moves:
+            self.acquire_keyboard_combo(current, source)
 
     @_locked
     def release_all_keyboard_buttons(self):
