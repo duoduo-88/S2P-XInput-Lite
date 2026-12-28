@@ -27,6 +27,8 @@ STREAM_HEADER = struct.Struct("<IIIIIIIIQQQQ")
 STREAM_SLOT = struct.Struct("<QQffffffII")
 STREAM_LEFT_STICK = 0x03
 STREAM_RIGHT_STICK = 0x0C
+STREAM_AXES = 0x3F
+STREAM_REPORTS_ON_CHANGE = 0x80000000
 TERMINAL_STATES = frozenset(("complete", "stopped", "error"))
 DEFAULT_SNAPSHOT = {
     "state": "idle",
@@ -57,6 +59,7 @@ DEFAULT_SNAPSHOT = {
     "regular_repeat": False,
     "stick_reports": 0,
     "ignored_reports": 0,
+    "reports_on_change": False,
 }
 
 
@@ -640,7 +643,10 @@ class RawHidStreamClient:
             return {
                 "state": state,
                 "error_code": error_code,
-                "axes_mask": int(header[7]),
+                "axes_mask": int(header[7]) & STREAM_AXES,
+                "reports_on_change": bool(
+                    header[7] & STREAM_REPORTS_ON_CHANGE
+                ),
                 "latest_sequence": int(header[8]),
                 "raw_reports": int(header[11]),
                 "stick_samples": int(header[9]),
@@ -1314,6 +1320,9 @@ class RawHidAnalysisClient:
             "dominant_run_share": dominant_share,
             "regular_repeat": regular_repeat,
             "stick_reports": active["samples"],
+            "reports_on_change": bool(
+                stream_status.get("reports_on_change")
+            ),
             "ignored_reports": max(
                 0,
                 int(stream_status.get("ignored_reports", 0) or 0)

@@ -25,7 +25,7 @@ $vcvars = Join-Path $installation "VC\Auxiliary\Build\vcvars64.bat"
 $compile = (
     "`"$vcvars`" >nul && cl.exe /nologo /std:c++17 /O2 /MT " +
     "/EHsc /W4 /DUNICODE /D_UNICODE `"$source`" " +
-    "/Fo:`"$object`" /Fe:`"$output`" hid.lib"
+    "/Fo:`"$object`" /Fe:`"$output`" hid.lib user32.lib cfgmgr32.lib"
 )
 & cmd.exe /d /s /c $compile
 if ($LASTEXITCODE -ne 0) {

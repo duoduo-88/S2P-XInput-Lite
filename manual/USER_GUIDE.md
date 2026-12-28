@@ -1462,6 +1462,8 @@ rumble back to the controller.
 ![Report Rate Test](assets/v0.8.2/tester-rate.png)
 
 1. Under **Device**, choose an interface containing `Raw HID`, then open **Report Rate Test**.
+   If **Start** is grayed out, the reason appears below it. When only one
+   interface can be measured, its name is shown.
 2. Choose **Duration (s)** and select **Start**.
 3. Keep moving one stick in large circles until it finishes, or select **Stop Early**.
 4. Compare **HID Report Rate** with **Effective Report Rate**, and check the
@@ -1472,6 +1474,14 @@ The screenshot measures the virtual controller's Raw HID interface. The values
 describe that interface's reports, not the physical controller's or BLE's raw
 rate. One physical device can expose several interfaces. If there is no valid
 data, choose the interface whose values change when you move the controller.
+
+Xbox controllers connected over Bluetooth, and controllers that use an Xbox
+Bluetooth identity, are read through Windows Raw Input. The steps are the same.
+These controllers may only send data while in use, so a stick that stops moving
+shows up as a longer interval. Keep rotating it during the measurement and
+compare P50. When intervals may include pauses, the tester does not use P95,
+P99, or colors to judge connection stability. The manufacturer chooses the
+interface name, so it may not look like a gamepad, for example `hid_mouse`.
 
 ### 8.8 Diagnostics
 

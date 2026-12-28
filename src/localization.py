@@ -610,6 +610,14 @@ EN_TEXT = {
     "回報間隔分散或偏離預期值，存在較明顯的排程波動。":
         "Report intervals are dispersed or differ from the expected value, "
         "indicating more noticeable scheduling variation.",
+    "典型間隔為 {interval} ms（約 {rate} Hz）。這類手把只在狀態改變時送出資料，搖桿停頓也會拉長間隔，因此不以 P95／P99 判定連線是否穩定。":
+        "The typical interval is {interval} ms (about {rate} Hz). This "
+        "controller only sends data when its state changes, so pauses in stick "
+        "movement also lengthen intervals. P95 and P99 are therefore not used "
+        "to judge connection stability.",
+    "這類手把只在狀態改變時送出資料，間隔會包含搖桿停頓的時間，因此不以顏色判定好壞。":
+        "This controller only sends data when its state changes, so intervals "
+        "include pauses in stick movement and are not rated by colour.",
     "無法解析標準搖桿軸，因此本次不提供有效回報率。":
         "Standard stick axes could not be parsed, so no effective report rate "
         "is available for this measurement.",
@@ -676,6 +684,12 @@ EN_TEXT = {
     "Raw HID 量測元件不可用": "Raw HID measurement component unavailable",
     "量測來源：實體 Raw HID 輸入":
         "Measurement source: physical Raw HID input",
+    "目前選擇的裝置無法量測回報率，請在「測試手把」改選「{device}」。":
+        "Report rate cannot be measured on the selected device. In Device, choose \"{device}\".",
+    "目前選擇的裝置無法量測回報率，請在「測試手把」改選名稱含 Raw HID 的項目。":
+        "Report rate cannot be measured on the selected device. In Device, choose an entry containing Raw HID.",
+    "判讀：沒有收到任何回報。部分手把只在操作時送出資料，請在量測期間持續轉動搖桿。":
+        "Reading: no reports were received. Some controllers only send data while in use, so keep rotating a stick during the measurement.",
     "請先選擇要量測的 Raw HID collection":
         "Select the Raw HID collection to measure first",
     "選取的 Raw HID collection 已不存在":

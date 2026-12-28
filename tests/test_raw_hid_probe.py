@@ -267,6 +267,22 @@ class RawHidProbeTests(unittest.TestCase):
         self.assertIn("histogram_counts", source)
         self.assertIn("std::atomic", source)
 
+    def test_native_source_reads_xinputhid_controllers_through_raw_input(self):
+        source = (
+            ROOT / "native" / "raw_hid_probe.cpp"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn('L"\\\\Driver\\\\xinputhid"', source)
+        self.assertIn("RIDEV_INPUTSINK | RIDEV_DEVNOTIFY", source)
+        # Both the finite measurement and the live stream pick the source.
+        self.assertEqual(
+            source.count("const bool use_raw_input = requires_raw_input(path);"), 2
+        )
+        self.assertEqual(source.count("raw_input.read("), 2)
+        # XInput collections declare 0..-1 axes and use their own button order.
+        self.assertIn("cap.LogicalMin == 0 && logical_maximum < 0", source)
+        self.assertIn("xinput_collection_button_mask(usages[index])", source)
+
     def test_native_snapshot_loads_each_histogram_bucket_once(self):
         source = (
             ROOT / "native" / "raw_hid_probe.cpp"
@@ -312,6 +328,21 @@ class RawHidProbeTests(unittest.TestCase):
         self.assertEqual(samples[0][3], 1)
         self.assertAlmostEqual(samples[0][0], 1.0)
         self.assertEqual(samples[0][1], (0.25, -0.5))
+        client._mapping = None
+        mapping.close()
+
+    def test_stream_status_separates_the_on_change_flag_from_the_axes(self):
+        mapping = mmap.mmap(-1, STREAM_HEADER.size)
+        client = RawHidStreamClient()
+        client._mapping = mapping
+        for flag in (0, 0x80000000):
+            STREAM_HEADER.pack_into(
+                mapping, 0, 0x53524853, 1, STREAM_HEADER.size, STREAM_SLOT.size,
+                1024, 1, 0, 0x0F | flag, 0, 0, 10_000_000, 0,
+            )
+            status = client.status()
+            self.assertEqual(status["axes_mask"], 0x0F)
+            self.assertIs(status["reports_on_change"], bool(flag))
         client._mapping = None
         mapping.close()
 
