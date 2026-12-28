@@ -53,9 +53,9 @@ The automated suite covers:
   mapping-layer management and cancelled edits, and closing with unsaved changes. Device, network and tray
   operations are mocked so these checks do not access physical controllers.
 
-The v0.8.9 suite contains 1,767 tests: all pass and one optional full ESP-IDF
+The v0.8.9 suite contains 1,825 tests: all pass and one optional full ESP-IDF
 rebuild test is skipped unless `S2P_RUN_IDF_BUILD=1` is set. The complete
-suite takes about three minutes on the development machine. Package
+suite takes about six minutes on the development machine. Package
 preparation also verifies the firmware build separately.
 
 Desktop-output tests use a fake Windows backend. They do not connect to a
