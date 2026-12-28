@@ -9,7 +9,7 @@ rumble. The bundled Gamepad Tester checks input, rumble, and report rate, and
 includes an Aim Test.
 
 This guide covers desktop **v0.8** and the bundled ESP32-S3 firmware
-**S2P-FW 1.0.12**. Screenshots show the English interface. Select **中／En** at
+**S2P-FW 1.0.13**. Screenshots show the English interface. Select **中／En** at
 the lower left of the main window to switch languages. Profiles and values in
 the screenshots are examples.
 
@@ -250,12 +250,12 @@ Rumble and gyro stay at their defaults, so most games work as is.
 **FPS-COMP**: the right-stick curve is lowered a lot (`0.18 / 0.42 / 0.70`), so
 small pushes move the crosshair slowly for fine aim while a full push still
 turns at full speed. Rumble is off so the controller does not shake your aim.
-Gyro uses a higher sensitivity (`1.35`), a smaller deadzone (`0.20`) and longer
+Gyro uses a higher sensitivity (`1.4`), a smaller deadzone (`0.20`) and longer
 smoothing, so motion aim is responsive without jitter.
 
 **FPS-IMM**: the right-stick curve is gentler than FPS-COMP for a more natural
 feel. Rumble uses **Mix**, adding audio to the game's rumble so gunfire and
-explosions carry more weight. Gyro sensitivity is `1.25`, with a little
+explosions carry more weight. Gyro sensitivity is `1.2`, with a little
 **Anti-DZ** to offset the game's own stick deadzone so small turns still register.
 
 **Action**: both stick curves are raised for quicker response, with more Stab
@@ -1462,6 +1462,8 @@ rumble back to the controller.
 ![Report Rate Test](assets/v0.8.2/tester-rate.png)
 
 1. Under **Device**, choose an interface containing `Raw HID`, then open **Report Rate Test**.
+   If **Start** is grayed out, the reason appears below it. When only one
+   interface can be measured, its name is shown.
 2. Choose **Duration (s)** and select **Start**.
 3. Keep moving one stick in large circles until it finishes, or select **Stop Early**.
 4. Compare **HID Report Rate** with **Effective Report Rate**, and check the
@@ -1472,6 +1474,14 @@ The screenshot measures the virtual controller's Raw HID interface. The values
 describe that interface's reports, not the physical controller's or BLE's raw
 rate. One physical device can expose several interfaces. If there is no valid
 data, choose the interface whose values change when you move the controller.
+
+Xbox controllers connected over Bluetooth, and controllers that use an Xbox
+Bluetooth identity, are read through Windows Raw Input. The steps are the same.
+These controllers may only send data while in use, so a stick that stops moving
+shows up as a longer interval. Keep rotating it during the measurement and
+compare P50. When intervals may include pauses, the tester does not use P95,
+P99, or colors to judge connection stability. The manufacturer chooses the
+interface name, so it may not look like a gamepad, for example `hid_mouse`.
 
 ### 8.8 Diagnostics
 
@@ -1489,7 +1499,7 @@ data, choose the interface whose values change when you move the controller.
 
 In Bridge mode the test briefly uses the main program's serial connection. In
 standalone mode it opens the ESP32's diagnostic channel directly. The full
-diagnostic commands require the bundled S2P-FW 1.0.12.
+diagnostic commands require the bundled S2P-FW 1.0.13.
 
 ### 8.9 About
 
@@ -1568,7 +1578,7 @@ firmware version…" for a few seconds.
 
 ![Confirm the firmware version](assets/v0.8.2/flash-confirm.png)
 
-The confirmation lists the installed version and the bundled **S2P-FW 1.0.12**.
+The confirmation lists the installed version and the bundled **S2P-FW 1.0.13**.
 Choose **Yes** to continue or **No** to cancel. If the version check paused the
 connector, canceling resumes it. You can also reflash the same version.
 
@@ -1650,7 +1660,7 @@ for the completion message before closing the program or starting another operat
 
 1. Choose the profile to write, finish your changes, and select **Save/Apply**.
    Changes to `System Default` must first be saved with **Save New**.
-2. Check that the ESP32 is connected and has the bundled S2P-FW 1.0.12.
+2. Check that the ESP32 is connected and has the bundled S2P-FW 1.0.13.
 3. Select **ESP32 ▼ → Write and enable standalone**.
 4. Review the compatibility notice. If the profile uses Windows-only outputs,
    cancel to change them or confirm skipping the unsupported items.
@@ -1712,7 +1722,7 @@ are not supported. For hardware validation status, see
 
 ### 9.8 Build your own firmware
 
-The bundled S2P-FW 1.0.12 comes with its complete source. You can change it to
+The bundled S2P-FW 1.0.13 comes with its complete source. You can change it to
 suit your needs, rebuild it, and flash the result with **Flash custom
 firmware…**. The source is in:
 

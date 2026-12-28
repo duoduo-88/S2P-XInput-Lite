@@ -54,7 +54,8 @@ class FirmwareUsbModesTests(unittest.TestCase):
             'evaluate_stick_curve', 'evaluate_stick_curve_slope', 'process_stick',
             'linear_trigger_amount',
             'angular_distance', 'pick_custom_direction', 'apply_stick_direction',
-            'apply_processed_stick_direction', 'select_mapping_layer')]
+            'apply_processed_stick_direction',
+            'stick_direction_consumes_native_output', 'select_mapping_layer')]
         output = ROOT / 'build/bridge-host-tests'
         output.mkdir(parents=True, exist_ok=True)
         (output / 'firmware_stick_direction_types.inc').write_text(types, encoding='utf-8')

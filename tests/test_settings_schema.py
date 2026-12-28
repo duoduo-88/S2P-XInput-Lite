@@ -91,6 +91,22 @@ class SettingsSchemaTests(unittest.TestCase):
         )
         self.assertAlmostEqual(repaired["release_threshold"], 0.57)
 
+    def test_normalized_values_still_pass_the_strict_check_after_rounding(self):
+        for section, values in (
+            ("stick_direction_left",
+             {"trigger_threshold": "0.125", "release_threshold": "0.095"}),
+            ("stick_direction_right",
+             {"trigger_threshold": "0.285", "release_threshold": "0.498"}),
+            ("stick_curve_left", {"deadzone": "0.888", "outer_deadzone": "0.111"}),
+            ("stick_curve_right", {"deadzone": "0.095", "outer_deadzone": "1.023"}),
+        ):
+            with self.subTest(section=section):
+                config = configparser.ConfigParser()
+                config[section] = values
+                self.assertTrue(normalize_config_in_place(config, (section,)))
+                read_section_settings(config, section, strict=True)
+                self.assertFalse(normalize_config_in_place(config, (section,)))
+
     def test_normalize_config_preserves_unknown_sections_and_options(self):
         config = configparser.ConfigParser()
         config["stick_curve_left"] = {

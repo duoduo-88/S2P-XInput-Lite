@@ -488,7 +488,7 @@ def build_stick_mapping_section(gui, mapping_notebook):
 
         mouse_deadzone_label = ttk.Label(
             mouse_settings_frame,
-            text=gui.tr("中心死區"),
+            text="中心死區",
             width=8,
             anchor="e",
         )
@@ -533,7 +533,7 @@ def build_stick_mapping_section(gui, mapping_notebook):
         analog_settings_frame.columnconfigure(3, weight=1)
         ttk.Label(
             analog_settings_frame,
-            text=gui.tr("輸入方向"),
+            text="輸入方向",
             width=8,
             anchor="e",
         ).grid(row=0, column=1, padx=(0, 8))
@@ -563,6 +563,14 @@ def build_stick_mapping_section(gui, mapping_notebook):
 
         analog_direction_combo.bind(
             "<<ComboboxSelected>>", select_analog_direction
+        )
+
+        # Profile switches, imports and resets set the variable directly.
+        gui.stick_analog_direction_vars[side].trace_add(
+            "write",
+            lambda *_args, display=analog_direction_display, current=side: display.set(
+                gui.tr(gui.stick_analog_direction_vars[current].get())
+            ),
         )
 
         def draw_direction_preview(*args):
@@ -679,12 +687,12 @@ def build_stick_mapping_section(gui, mapping_notebook):
                     x=0, rely=0.5, relwidth=1.0, anchor="w"
                 )
             elif mode in ("映射為滑鼠", "MOUSE_WHEEL_LINEAR"):
-                mouse_speed_label.configure(
-                    text=gui.tr(
-                        "滾輪速度" if mode == "MOUSE_WHEEL_LINEAR"
-                        else "游標速度"
-                    )
+                speed_text = (
+                    "滾輪速度" if mode == "MOUSE_WHEEL_LINEAR" else "游標速度"
                 )
+                mouse_speed_label.configure(text=gui.tr(speed_text))
+                # apply_language() translates from this key.
+                mouse_speed_label._s2p_zh_text = speed_text
                 mouse_settings_frame.place(
                     x=0, rely=0.5, relwidth=1.0, anchor="w"
                 )

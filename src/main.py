@@ -38,6 +38,7 @@ from config_utils import (
     load_magnetometer_matrix,
     load_magnetometer_scale,
     load_stick_calibration,
+    read_config_file,
     store_gyro_bias,
     store_accelerometer_calibration,
     store_magnetometer_calibration,
@@ -768,11 +769,16 @@ def _run_connector():
                 if stop_requested or active_connection is not connection:
                     raise ValueError(connection_error)
                 controller_id = connection[0]
+            # The controller stays connected, so its measured gyro zero is
+            # still right; without it the gyro is dead until it lies still.
+            # A new connection clears it again in on_connected().
+            learned_gyro_bias = previous_xinput.get_learned_gyro_bias()
             try:
                 calibration = load_runtime_stick_calibration(new_config, controller_id)
                 previous_xinput.reconfigure(new_config, calibration)
                 previous_xinput.set_calibration(calibration)
                 apply_motion_calibration(previous_xinput, new_config, controller_id)
+                previous_xinput.restore_learned_gyro_bias(learned_gyro_bias)
                 if previous_audio is None:
                     previous_audio = AudioHaptics(
                         new_config, previous_xinput.set_audio_rumble
@@ -788,6 +794,7 @@ def _run_connector():
                     previous_config, previous_calibration, mapping_layers=previous_layers,
                 )
                 apply_motion_calibration(previous_xinput, previous_config, controller_id)
+                previous_xinput.restore_learned_gyro_bias(learned_gyro_bias)
                 xinput = previous_xinput
                 try:
                     if previous_audio is not None:
@@ -884,9 +891,7 @@ def _run_connector():
         controller_id = getattr(controller, "controller_id", None)
         xinput.set_calibration(load_runtime_stick_calibration(config, controller_id))
         try:
-            gyro_config = configparser.ConfigParser()
-            if not gyro_config.read(CONFIG_PATH, encoding="utf-8"):
-                raise FileNotFoundError("config.ini not found")
+            gyro_config = read_config_file(CONFIG_PATH)
         except (OSError, ValueError, configparser.Error) as exc:
             xinput.set_gyro_bias(None)
             xinput.set_accelerometer_calibration(None)
@@ -956,6 +961,23 @@ def _run_connector():
 
     controller.connected_callback = on_connected
 
+    def publish_disconnected():
+        publish_status(
+            state="disconnected",
+            battery_percent=None,
+            battery_voltage=None,
+            charging=False,
+            wired_full_report=None,
+            wired_polling_rate=None,
+            wired_processing_rate=None,
+            input_report_rate=None,
+            xinput_output_rate=None,
+            sensor_mode=None,
+            gyro_raw=None,
+            accel_raw=None,
+            gyro_bias_samples=0,
+        )
+
     def on_disconnected():
         nonlocal last_status_stage
         nonlocal gyro_initialization_tracking
@@ -988,21 +1010,7 @@ def _run_connector():
             # gone.  A callback arriving during a failed attempt must not
             # publish a false idle_disconnected state.
             if not idle_request_in_progress:
-                publish_status(
-                    state="disconnected",
-                    battery_percent=None,
-                    battery_voltage=None,
-                    charging=False,
-                    wired_full_report=None,
-                    wired_polling_rate=None,
-                    wired_processing_rate=None,
-                    input_report_rate=None,
-                    xinput_output_rate=None,
-                    sensor_mode=None,
-                    gyro_raw=None,
-                    accel_raw=None,
-                    gyro_bias_samples=0,
-                )
+                publish_disconnected()
         if not idle_request_in_progress:
             idle_disconnect_requested = False
 
@@ -1211,11 +1219,11 @@ def _run_connector():
             wait_for_error_acknowledgment()
             return
 
-    def apply_extension_settings(*, startup=False):
+    def apply_extension_settings(*, startup=False, quitting=()):
         """Start, update or stop the optional Extensions pipe server."""
         with config_file_lock():
             settings = load_extension_settings(load_config(CONFIG_PATH, persist=False))
-        extensions.apply(settings, startup=startup)
+        extensions.apply(settings, startup=startup, quitting=quitting)
         return settings
 
     def extension_controller_info():
@@ -1297,6 +1305,7 @@ def _run_connector():
         while not stop_requested:
             now = time.time()
             if now - last_heartbeat >= 0.5:
+                extensions.poll_launches()
                 rumble_status = xinput.get_rumble_diagnostics()
                 try:
                     transport_rumble = getattr(
@@ -1362,7 +1371,12 @@ def _run_connector():
                         "button to reconnect.",
                     ))
                 except Exception as exc:
+                    # Clear the flag before looking at the connection: a
+                    # callback after this point publishes for itself.
                     idle_disconnect_requested = False
+                    if active_connection is None:
+                        # The controller left on its own during the attempt.
+                        publish_disconnected()
                     idle_tracker.reset()
                     print(tr(
                         f"閒置自動斷線失敗：{exc}",
@@ -1503,9 +1517,11 @@ def _run_connector():
                                 f"{enabled_layer_count} enabled.",
                             ))
 
-                    elif command == "extensions_apply":
+                    elif command.split(":", 1)[0] == "extensions_apply":
+                        # "extensions_apply:<tool id>:..." names the tools that
+                        # the settings window has just asked to quit.
                         clear_legacy_command()
-                        apply_extension_settings()
+                        apply_extension_settings(quitting=command.split(":")[1:])
                         publish_status(extensions=report_extension_changes())
 
                     elif command.split(":", 1)[0] in (
@@ -1624,9 +1640,7 @@ def _run_connector():
                 connection = calibration_connections.pop("gyro")
                 try:
                     with config_file_lock():
-                        calibration_config = configparser.ConfigParser()
-                        if not calibration_config.read(CONFIG_PATH, encoding="utf-8"):
-                            raise FileNotFoundError("config.ini not found")
+                        calibration_config = read_config_file(CONFIG_PATH)
                         store_gyro_bias(
                             calibration_config,
                             gyro_bias,
@@ -1695,9 +1709,7 @@ def _run_connector():
                 try:
                     mag_bias, mag_matrix, mag_quality = mag_result
                     with config_file_lock():
-                        calibration_config = configparser.ConfigParser()
-                        if not calibration_config.read(CONFIG_PATH, encoding="utf-8"):
-                            raise FileNotFoundError("config.ini not found")
+                        calibration_config = read_config_file(CONFIG_PATH)
                         store_magnetometer_calibration(
                             calibration_config,
                             mag_bias,
@@ -1772,9 +1784,7 @@ def _run_connector():
                 try:
                     accel_bias, accel_matrix, accel_quality = accel_result
                     with config_file_lock():
-                        calibration_config = configparser.ConfigParser()
-                        if not calibration_config.read(CONFIG_PATH, encoding="utf-8"):
-                            raise FileNotFoundError("config.ini not found")
+                        calibration_config = read_config_file(CONFIG_PATH)
                         store_accelerometer_calibration(
                             calibration_config,
                             accel_bias,

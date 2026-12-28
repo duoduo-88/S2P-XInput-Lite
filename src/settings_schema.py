@@ -525,6 +525,13 @@ def normalize_config_in_place(
     selected = sections or tuple(SECTION_SCHEMAS)
     for section in selected:
         values = read_section_settings(config, section, strict=False)
+        # Rounding to the stored decimals can break a rule between two values
+        # that held before it (0.125/0.095 becomes 0.12/0.10), so apply the
+        # rules once more to the values as they are written.
+        values = normalize_section_values(section, {
+            key: format_setting_value(section, key, value) if value else value
+            for key, value in values.items()
+        }, strict=False)
         if not config.has_section(section):
             config.add_section(section)
             changed = True

@@ -81,6 +81,7 @@ class ESP32OperationLifecycleTests(unittest.TestCase):
             patch.object(config_gui.messagebox, "showinfo"),
             patch.object(config_gui.messagebox, "showerror"),
             patch.object(config_gui, "compile_standalone_profile", return_value=self.compiled),
+            patch.object(config_gui, "CONFIG_PATH", config_gui.DEFAULT_CONFIG_PATH),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)

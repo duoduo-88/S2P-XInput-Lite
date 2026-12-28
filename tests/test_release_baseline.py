@@ -1,4 +1,7 @@
 import hashlib
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -13,9 +16,52 @@ FIRMWARE_ROOT = (
 
 
 class ReleaseBaselineTests(unittest.TestCase):
-    def test_desktop_release_version_is_088(self):
+    def test_desktop_release_version_is_089(self):
         source = (ROOT / "src" / "version.py").read_text(encoding="utf-8")
-        self.assertRegex(source, r'VERSION\s*=\s*"0\.8\.8"')
+        self.assertRegex(source, r'VERSION\s*=\s*"0\.8\.9"')
+
+    def test_packaging_stops_on_uncommitted_application_files(self):
+        source = (ROOT / "scripts" / "package_release.ps1").read_text(encoding="utf-8")
+        self.assertIn("diff --name-only HEAD -- src", source)
+        self.assertIn("ls-files --others --exclude-standard -- src", source)
+        self.assertLess(
+            source.index("src has uncommitted changes"), source.index("build_runtime.ps1")
+        )
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_package_link_check_reports_only_missing_files(self):
+        self.assertIn(
+            "verify_package_links.ps1",
+            (ROOT / "scripts" / "verify_release.ps1").read_text(encoding="utf-8"),
+        )
+
+        def check(application):
+            return subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                 str(ROOT / "scripts" / "verify_package_links.ps1"), str(application)],
+                capture_output=True, text=True, errors="replace",
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            application = Path(directory)
+            (application / "manual").mkdir()
+            (application / "one image.png").write_bytes(b"")
+            (application / "manual" / "GUIDE.md").write_text(
+                "![a](../one%20image.png) [b](#part) [c](../README.md#part) "
+                "[d](https://example.com/x.png) [e](mailto:a@example.com)\n",
+                encoding="utf-8",
+            )
+            readme = application / "README.md"
+            readme.write_text('<img src="one image.png">\n', encoding="utf-8")
+            result = check(application)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            readme.write_text("[![x](missing.gif)](manual/GUIDE.md)\n", encoding="utf-8")
+            result = check(application)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("README.md -> missing.gif", result.stderr)
+            self.assertNotIn("GUIDE.md ->", result.stderr)
 
     def test_release_manifest_requires_exact_payload_coverage(self):
         source = (ROOT / "scripts" / "verify_release.ps1").read_text(
@@ -101,9 +147,9 @@ class ReleaseBaselineTests(unittest.TestCase):
             'sys.executable, "-m", "esptool", "--chip", "esp32s3"',
             source,
         )
-        self.assertIn('for marker in (b"S2P-FW", b"1.0.12")', source)
+        self.assertIn('for marker in (b"S2P-FW", b"1.0.13")', source)
 
-    def test_bundled_firmware_is_s2p_1012(self):
+    def test_bundled_firmware_is_s2p_1013(self):
         main_source = (
             FIRMWARE_ROOT / "main" / "main.c"
         ).read_text(encoding="utf-8")
@@ -116,7 +162,7 @@ class ReleaseBaselineTests(unittest.TestCase):
         )
         self.assertRegex(
             main_source,
-            r'APP_FIRMWARE_VERSION\s+"1\.0\.12"',
+            r'APP_FIRMWARE_VERSION\s+"1\.0\.13"',
         )
         self.assertRegex(
             main_source,
@@ -126,10 +172,10 @@ class ReleaseBaselineTests(unittest.TestCase):
             main_source,
             r'APP_PROTOCOL_VERSION\s+"1\.0\.0"',
         )
-        self.assertNotIn("1.0.12-dev", main_source)
+        self.assertNotIn("1.0.13-dev", main_source)
         self.assertRegex(
             cmake_source,
-            r'set\(PROJECT_VER\s+"1\.0\.12"\)',
+            r'set\(PROJECT_VER\s+"1\.0\.13"\)',
         )
 
     def test_bundled_firmware_hashes_match_current_release(self):
@@ -141,7 +187,7 @@ class ReleaseBaselineTests(unittest.TestCase):
                 "7f00b6c042a89b15b0cac534f82ed988caf29278ff5700b0c511eb1b5bb7c820"
             ),
             "esp32s3_bluedroid_bridge.bin": (
-                "a56189dd3509787693741d5ac9bc6b4571f85d884968c98764ff1f70c2893733"
+                "4b1a25a9c23e5482e72ce137041544badd79773df553a05a89492e71fc6982ab"
             ),
         }
         firmware_dir = ROOT / "esp32s3" / "firmware"

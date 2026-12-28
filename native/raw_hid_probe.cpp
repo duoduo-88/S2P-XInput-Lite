@@ -1,6 +1,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <initguid.h>
+#include <devpkey.h>
+#include <cfgmgr32.h>
 #include <hidsdi.h>
 #include <hidpi.h>
 
@@ -8,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cwctype>
+#include <deque>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -65,6 +69,10 @@ enum StreamAxis : uint32_t {
     StreamLeftTrigger = 1 << 4,
     StreamRightTrigger = 1 << 5,
 };
+
+// Set in StreamHeader::axes_mask beside the axis bits: the controller only
+// reports state changes, so pauses in stick movement lengthen intervals.
+constexpr uint32_t kStreamReportsOnChange = 0x80000000;
 
 struct AxisDescriptor {
     bool valid = false;
@@ -355,6 +363,242 @@ bool read_stop_command() {
     return std::string(buffer, buffer + read).find("stop") != std::string::npos;
 }
 
+std::vector<wchar_t> device_property(
+    const std::wstring &id,
+    const DEVPROPKEY &key,
+    bool is_interface
+) {
+    DEVINST device = 0;
+    if (
+        !is_interface
+        && CM_Locate_DevNodeW(
+            &device, const_cast<DEVINSTID_W>(id.c_str()),
+            CM_LOCATE_DEVNODE_NORMAL
+        ) != CR_SUCCESS
+    ) {
+        return {};
+    }
+    const auto query = [&](PBYTE buffer, ULONG *size) {
+        DEVPROPTYPE type = 0;
+        return is_interface
+            ? CM_Get_Device_Interface_PropertyW(
+                id.c_str(), &key, &type, buffer, size, 0
+            )
+            : CM_Get_DevNode_PropertyW(device, &key, &type, buffer, size, 0);
+    };
+    ULONG size = 0;
+    if (query(nullptr, &size) != CR_BUFFER_SMALL || size == 0) return {};
+    // Two spare characters keep a string or string list terminated.
+    std::vector<wchar_t> value(size / sizeof(wchar_t) + 2, L'\0');
+    if (query(reinterpret_cast<PBYTE>(value.data()), &size) != CR_SUCCESS) {
+        return {};
+    }
+    return value;
+}
+
+// Windows drives Bluetooth Xbox controllers through xinputhid. Their HID
+// collection still opens, but ReadFile never completes there; the same input
+// reports are only delivered through Raw Input.
+bool requires_raw_input(const std::wstring &path) {
+    const std::vector<wchar_t> instance = device_property(
+        path, DEVPKEY_Device_InstanceId, true
+    );
+    if (instance.empty()) return false;
+    const std::vector<wchar_t> stack = device_property(
+        instance.data(), DEVPKEY_Device_Stack, false
+    );
+    for (size_t offset = 0; offset < stack.size() && stack[offset] != 0;) {
+        const std::wstring driver(&stack[offset]);
+        if (_wcsicmp(driver.c_str(), L"\\Driver\\xinputhid") == 0) return true;
+        offset += driver.size() + 1;
+    }
+    return false;
+}
+
+// Receives one HID collection's input reports as WM_INPUT. The window belongs
+// to the creating thread, so open, read and destroy it on the same thread.
+class RawInputReader {
+public:
+    enum class Result { Report, Timeout, Error };
+
+    RawInputReader() = default;
+    RawInputReader(const RawInputReader &) = delete;
+    RawInputReader &operator=(const RawInputReader &) = delete;
+
+    ~RawInputReader() {
+        if (window_ != nullptr) DestroyWindow(window_);
+    }
+
+    DWORD open(const std::wstring &path, USAGE usage_page, USAGE usage) {
+        device_ = find_device(path);
+        if (device_ == nullptr) return ERROR_DEVICE_NOT_CONNECTED;
+        WNDCLASSW window_class{};
+        window_class.lpfnWndProc = window_procedure;
+        window_class.hInstance = GetModuleHandleW(nullptr);
+        window_class.lpszClassName = L"S2PRawInputReader";
+        if (
+            RegisterClassW(&window_class) == 0
+            && GetLastError() != ERROR_CLASS_ALREADY_EXISTS
+        ) {
+            return GetLastError();
+        }
+        window_ = CreateWindowExW(
+            0, window_class.lpszClassName, L"", 0, 0, 0, 0, 0,
+            HWND_MESSAGE, nullptr, window_class.hInstance, nullptr
+        );
+        if (window_ == nullptr) return GetLastError();
+        SetWindowLongPtrW(
+            window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this)
+        );
+        // INPUTSINK keeps reports coming while the tester window has focus.
+        RAWINPUTDEVICE registration{};
+        registration.usUsagePage = usage_page;
+        registration.usUsage = usage;
+        registration.dwFlags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
+        registration.hwndTarget = window_;
+        if (!RegisterRawInputDevices(
+            &registration, 1, sizeof(registration)
+        )) {
+            return GetLastError();
+        }
+        return ERROR_SUCCESS;
+    }
+
+    Result read(
+        std::vector<uint8_t> &report,
+        DWORD &bytes_read,
+        uint64_t &arrived_ticks,
+        DWORD timeout_ms
+    ) {
+        if (pending_.empty()) {
+            pump();
+            if (pending_.empty() && !removed_) {
+                MsgWaitForMultipleObjectsEx(
+                    0, nullptr, timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE
+                );
+                pump();
+            }
+        }
+        if (pending_.empty()) {
+            return removed_ ? Result::Error : Result::Timeout;
+        }
+        const PendingReport &next = pending_.front();
+        bytes_read = static_cast<DWORD>(
+            std::min(next.data.size(), report.size())
+        );
+        std::copy_n(next.data.begin(), bytes_read, report.begin());
+        arrived_ticks = next.arrived_ticks;
+        pending_.pop_front();
+        return Result::Report;
+    }
+
+private:
+    struct PendingReport {
+        uint64_t arrived_ticks;
+        std::vector<uint8_t> data;
+    };
+
+    static HANDLE find_device(const std::wstring &path) {
+        UINT count = 0;
+        if (GetRawInputDeviceList(
+            nullptr, &count, sizeof(RAWINPUTDEVICELIST)
+        ) != 0) {
+            return nullptr;
+        }
+        // Leave room for devices that arrive between both calls.
+        count += 16;
+        std::vector<RAWINPUTDEVICELIST> devices(count);
+        const UINT found = GetRawInputDeviceList(
+            devices.data(), &count, sizeof(RAWINPUTDEVICELIST)
+        );
+        if (found == static_cast<UINT>(-1)) return nullptr;
+        devices.resize(found);
+        for (const auto &device : devices) {
+            if (device.dwType != RIM_TYPEHID) continue;
+            wchar_t name[1024]{};
+            UINT length = static_cast<UINT>(std::size(name) - 1);
+            const UINT copied = GetRawInputDeviceInfoW(
+                device.hDevice, RIDI_DEVICENAME, name, &length
+            );
+            if (
+                copied != static_cast<UINT>(-1)
+                && _wcsicmp(name, path.c_str()) == 0
+            ) {
+                return device.hDevice;
+            }
+        }
+        return nullptr;
+    }
+
+    static LRESULT CALLBACK window_procedure(
+        HWND window, UINT message, WPARAM wparam, LPARAM lparam
+    ) {
+        auto *reader = reinterpret_cast<RawInputReader *>(
+            GetWindowLongPtrW(window, GWLP_USERDATA)
+        );
+        if (reader != nullptr && message == WM_INPUT) {
+            reader->receive(reinterpret_cast<HRAWINPUT>(lparam));
+        } else if (
+            reader != nullptr
+            && message == WM_INPUT_DEVICE_CHANGE
+            && wparam == GIDC_REMOVAL
+            && reinterpret_cast<HANDLE>(lparam) == reader->device_
+        ) {
+            reader->removed_ = true;
+        }
+        return DefWindowProcW(window, message, wparam, lparam);
+    }
+
+    void pump() {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            DispatchMessageW(&message);
+        }
+    }
+
+    void receive(HRAWINPUT handle) {
+        const uint64_t arrived_ticks = qpc_now();
+        UINT size = 0;
+        if (
+            GetRawInputData(
+                handle, RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER)
+            ) != 0
+            || size < sizeof(RAWINPUTHEADER)
+        ) {
+            return;
+        }
+        // RAWINPUT needs pointer alignment.
+        buffer_.resize((size + sizeof(uint64_t) - 1) / sizeof(uint64_t));
+        if (GetRawInputData(
+            handle, RID_INPUT, buffer_.data(), &size, sizeof(RAWINPUTHEADER)
+        ) != size) {
+            return;
+        }
+        const auto *input = reinterpret_cast<const RAWINPUT *>(buffer_.data());
+        if (
+            input->header.dwType != RIM_TYPEHID
+            || input->header.hDevice != device_
+        ) {
+            return;
+        }
+        const RAWHID &hid = input->data.hid;
+        for (DWORD index = 0; index < hid.dwCount; ++index) {
+            const BYTE *first = hid.bRawData
+                + static_cast<size_t>(index) * hid.dwSizeHid;
+            pending_.push_back({
+                arrived_ticks,
+                std::vector<uint8_t>(first, first + hid.dwSizeHid)
+            });
+        }
+    }
+
+    HWND window_ = nullptr;
+    HANDLE device_ = nullptr;
+    bool removed_ = false;
+    std::vector<uint64_t> buffer_;
+    std::deque<PendingReport> pending_;
+};
+
 void read_device(
     const std::wstring path,
     Measurement &measurement,
@@ -404,6 +648,21 @@ void read_device(
         return;
     }
 
+    const bool use_raw_input = requires_raw_input(path);
+    RawInputReader raw_input;
+    if (use_raw_input) {
+        const DWORD error = raw_input.open(path, caps.UsagePage, caps.Usage);
+        if (error != ERROR_SUCCESS) {
+            measurement.error_code.store(error, std::memory_order_relaxed);
+            CloseHandle(event);
+            CloseHandle(device);
+            measurement.state.store(
+                ProbeState::Error, std::memory_order_release
+            );
+            return;
+        }
+    }
+
     const uint64_t started_ticks = qpc_now();
     const uint64_t started_ns = ticks_to_ns(started_ticks, frequency);
     measurement.started_ns.store(started_ns, std::memory_order_relaxed);
@@ -421,13 +680,32 @@ void read_device(
         overlapped.hEvent = event;
         ResetEvent(event);
         DWORD bytes_read = 0;
-        BOOL completed = ReadFile(
-            device,
-            report.data(),
-            static_cast<DWORD>(report.size()),
-            &bytes_read,
-            &overlapped
-        );
+        uint64_t arrived_ticks = 0;
+        BOOL completed = FALSE;
+        if (use_raw_input) {
+            const auto result = raw_input.read(
+                report, bytes_read, arrived_ticks, kReadWaitMs
+            );
+            if (result == RawInputReader::Result::Error) {
+                measurement.error_code.store(
+                    ERROR_DEVICE_NOT_CONNECTED, std::memory_order_relaxed
+                );
+                measurement.state.store(
+                    ProbeState::Error, std::memory_order_release
+                );
+                break;
+            }
+            if (result == RawInputReader::Result::Timeout) continue;
+            completed = TRUE;
+        } else {
+            completed = ReadFile(
+                device,
+                report.data(),
+                static_cast<DWORD>(report.size()),
+                &bytes_read,
+                &overlapped
+            );
+        }
         if (!completed) {
             const DWORD error = GetLastError();
             if (error != ERROR_IO_PENDING) {
@@ -484,7 +762,7 @@ void read_device(
         }
         if (bytes_read == 0) continue;
 
-        const uint64_t arrived_ticks = qpc_now();
+        if (!use_raw_input) arrived_ticks = qpc_now();
         measurement.reports.fetch_add(1, std::memory_order_relaxed);
         if (previous_ticks != 0) {
             record_interval(
@@ -635,6 +913,15 @@ AxisDescriptor find_axis(
                                         : cap.NotRange.Usage;
         const USAGE last = cap.IsRange ? cap.Range.UsageMax : first;
         if (usage < first || usage > last) continue;
+        // Windows' XInput collections declare their unsigned 16-bit axes as
+        // 0..-1. Use the full field range instead of rejecting the axis.
+        LONG logical_maximum = cap.LogicalMax;
+        if (
+            cap.LogicalMin == 0 && logical_maximum < 0
+            && cap.BitSize > 0 && cap.BitSize < 32
+        ) {
+            logical_maximum = static_cast<LONG>((1UL << cap.BitSize) - 1UL);
+        }
         return {
             true,
             usage,
@@ -648,7 +935,7 @@ AxisDescriptor find_axis(
                     : cap.NotRange.DataIndex
             ),
             cap.LogicalMin,
-            cap.LogicalMax,
+            logical_maximum,
         };
     }
     return {};
@@ -927,6 +1214,16 @@ uint32_t standard_gamepad_button_mask(USAGE usage) {
     }
 }
 
+uint32_t xinput_collection_button_mask(USAGE usage) {
+    // Windows' XInput HID collection (&IG_) numbers its buttons differently:
+    // A, B, X, Y, LB, RB, BACK, START, L3, R3.
+    constexpr uint32_t masks[] = {
+        0x1000, 0x2000, 0x4000, 0x8000, 0x0100,
+        0x0200, 0x0020, 0x0010, 0x0040, 0x0080,
+    };
+    return usage >= 1 && usage <= std::size(masks) ? masks[usage - 1] : 0;
+}
+
 uint32_t hat_to_dpad_mask(const AxisDescriptor &hat, ULONG raw) {
     // An eight-way hat reports 0..7 clockwise from up. Any value outside the
     // logical range is the null state, which means no direction is pressed.
@@ -955,7 +1252,8 @@ uint32_t read_standard_gamepad_buttons(
     const StreamParser &parser,
     const std::vector<uint8_t> &report,
     size_t report_length,
-    std::vector<USAGE> &usages
+    std::vector<USAGE> &usages,
+    bool xinput_collection
 ) {
     report_length = std::min(report_length, report.size());
     if (!parser.gamepad_buttons || report_length == 0) return 0;
@@ -970,7 +1268,9 @@ uint32_t read_standard_gamepad_buttons(
         ) == HIDP_STATUS_SUCCESS
     ) {
         for (ULONG index = 0; index < count; ++index) {
-            mask |= standard_gamepad_button_mask(usages[index]);
+            mask |= xinput_collection
+                ? xinput_collection_button_mask(usages[index])
+                : standard_gamepad_button_mask(usages[index]);
         }
     }
     if (parser.hat.valid) {
@@ -1104,6 +1404,22 @@ int run_stream(
         CloseHandle(mapping);
         return 1;
     }
+    const bool use_raw_input = requires_raw_input(path);
+    RawInputReader raw_input;
+    if (use_raw_input) {
+        const DWORD error = raw_input.open(path, caps.UsagePage, caps.Usage);
+        if (error != ERROR_SUCCESS) {
+            CloseHandle(event);
+            HidD_FreePreparsedData(parser.preparsed);
+            CloseHandle(device);
+            InterlockedExchange(&header->error_code, error);
+            InterlockedExchange(&header->state, 3);
+            UnmapViewOfFile(base);
+            CloseHandle(mapping);
+            return 1;
+        }
+        header->axes_mask |= kStreamReportsOnChange;
+    }
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     InterlockedExchange(&header->state, 1);
     uint64_t sequence = 0;
@@ -1119,8 +1435,11 @@ int run_stream(
             return static_cast<wchar_t>(std::towupper(character));
         }
     );
-    const bool verified_fixed_xinput_layout = (
+    const bool xinput_collection = (
         folded_path.find(L"&IG_") != std::wstring::npos
+    );
+    const bool verified_fixed_xinput_layout = (
+        xinput_collection
         && folded_path.find(L"VID_413D&PID_2104") != std::wstring::npos
     );
     const bool nintendo_pro2_layout = (
@@ -1153,10 +1472,27 @@ int run_stream(
         overlapped.hEvent = event;
         ResetEvent(event);
         DWORD bytes_read = 0;
-        BOOL completed = ReadFile(
-            device, report.data(), static_cast<DWORD>(report.size()),
-            &bytes_read, &overlapped
-        );
+        uint64_t arrived_ticks = 0;
+        BOOL completed = FALSE;
+        if (use_raw_input) {
+            const auto result = raw_input.read(
+                report, bytes_read, arrived_ticks, kReadWaitMs
+            );
+            if (result == RawInputReader::Result::Error) {
+                InterlockedExchange(
+                    &header->error_code, ERROR_DEVICE_NOT_CONNECTED
+                );
+                InterlockedExchange(&header->state, 3);
+                break;
+            }
+            if (result == RawInputReader::Result::Timeout) continue;
+            completed = TRUE;
+        } else {
+            completed = ReadFile(
+                device, report.data(), static_cast<DWORD>(report.size()),
+                &bytes_read, &overlapped
+            );
+        }
         if (!completed && GetLastError() == ERROR_IO_PENDING) {
             while (true) {
                 const DWORD wait = WaitForSingleObject(event, kReadWaitMs);
@@ -1278,7 +1614,7 @@ int run_stream(
             // Without this, buttons and the D-pad of every standard HID
             // gamepad (including S2P Mobile Gamepad) stayed at zero.
             buttons = read_standard_gamepad_buttons(
-                parser, report, bytes_read, button_usages
+                parser, report, bytes_read, button_usages, xinput_collection
             );
         }
         if (nintendo_pro2_layout) {
@@ -1298,7 +1634,7 @@ int run_stream(
         ++sequence;
         StreamSlot &slot = slots[(sequence - 1) % capacity];
         InterlockedExchange64(&slot.sequence, 0);
-        slot.timestamp_ticks = qpc_now();
+        slot.timestamp_ticks = use_raw_input ? arrived_ticks : qpc_now();
         slot.left_x = left_x;
         slot.left_y = left_y;
         slot.right_x = right_x;

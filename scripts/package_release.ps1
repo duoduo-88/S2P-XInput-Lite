@@ -92,6 +92,23 @@ if (-not (Test-Path -LiteralPath $releaseNotes -PathType Leaf)) {
     throw "Release notes are missing for ${version}: $releaseNotes"
 }
 
+# Running S2P from this checkout saves into src (for example the bundled
+# profiles), so personal settings must not slip into a release.
+$sourceChanges = @(& git -C $repoRoot diff --name-only HEAD -- src)
+$gitSucceeded = $LASTEXITCODE -eq 0
+$sourceChanges += @(
+    & git -C $repoRoot ls-files --others --exclude-standard -- src
+)
+if (-not $gitSucceeded -or $LASTEXITCODE -ne 0) {
+    throw "Could not check src for uncommitted changes."
+}
+if ($sourceChanges.Count) {
+    throw (
+        "src has uncommitted changes. Commit or revert them before packaging: " +
+        ($sourceChanges -join ", ")
+    )
+}
+
 $runtimeOutput = Join-Path $buildRoot "runtime"
 $launcherOutput = Join-Path $buildRoot "launchers"
 $launcherMetadataPath = Join-Path $launcherOutput "LAUNCHER_BUILD.json"
@@ -193,12 +210,13 @@ foreach ($name in @(
 
 $demoImageBase = "https://raw.githubusercontent.com/duoduo-88/S2P-XInput-Lite/v0.7.15/image"
 $releaseImageBase = "https://raw.githubusercontent.com/duoduo-88/S2P-XInput-Lite/v$versionSlug/image"
-$releaseAimImagePath = [regex]::Escape("image/v$versionSlug/") + '(aim(?:-preview)?\.gif)'
+# The package leaves out the large GIFs; its README shows them from GitHub.
+$releaseAimImagePath = '(?<=[("])image/(v[0-9.]+/aim(?:-preview)?\.gif)'
 foreach ($name in @("README.md", "README_zh-TW.md")) {
     $readmePath = Join-Path $packageRoot $name
     $readme = Get-Content -LiteralPath $readmePath -Raw -Encoding utf8
     $readme = $readme -replace 'src="image/(GUI|test)\.gif"', ('src="{0}/$1.gif"' -f $demoImageBase)
-    $readme = $readme -replace $releaseAimImagePath, ('{0}/v{1}/$1' -f $releaseImageBase, $versionSlug)
+    $readme = $readme -replace $releaseAimImagePath, ('{0}/$1' -f $releaseImageBase)
     Set-Content -LiteralPath $readmePath -Value $readme -Encoding utf8 -NoNewline
 }
 Copy-CuratedTree `
@@ -233,11 +251,18 @@ Copy-CuratedTree `
     -RelativeRoot "image" `
     -Extensions @(".png", ".jpg", ".jpeg", ".ico") `
     -DestinationRoot $packageRoot
-Copy-CuratedTree `
-    -SourceRoot (Join-Path $repoRoot "manual\assets\v0.8.2") `
-    -RelativeRoot "manual\assets\v0.8.2" `
-    -Extensions @(".png") `
-    -DestinationRoot $packageRoot
+# Each v* folder holds the screenshots that the guides show; the other asset
+# folders are the material they were made from.
+foreach ($assets in @(
+    Get-ChildItem -LiteralPath (Join-Path $repoRoot "manual\assets") `
+        -Directory -Filter "v*"
+)) {
+    Copy-CuratedTree `
+        -SourceRoot $assets.FullName `
+        -RelativeRoot "manual\assets\$($assets.Name)" `
+        -Extensions @(".png") `
+        -DestinationRoot $packageRoot
+}
 foreach ($name in @("USER_GUIDE.md", "USER_GUIDE_zh-TW.md")) {
     Copy-ReleaseFile `
         -Source (Join-Path $repoRoot "manual\$name") `

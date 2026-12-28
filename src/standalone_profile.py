@@ -325,13 +325,41 @@ def _compile_direction_deadzone(stick, mode):
         )
 
 
+def _corrected_thresholds(stick, section, base):
+    """Return replacements for a threshold pair the firmware must not receive.
+
+    Windows corrects a release threshold that is not below the trigger, but
+    the firmware uses both values as sent and would press and release a held
+    direction over and over.
+    """
+    pair = {
+        name: stick.get(name, base[name])
+        for name in ("trigger_threshold", "release_threshold")
+    }
+    try:
+        if (
+            float(pair["release_threshold"])
+            <= float(pair["trigger_threshold"]) - 0.03 + 1e-9
+        ):
+            return {}
+    except (TypeError, ValueError, OverflowError):
+        pass
+    values = normalize_section_values(section, pair, strict=False)
+    return {name: round(values[name], 4) for name in pair}
+
+
 def _standalone_layer(layer, sections):
     snapshot = dict(layer)
     for side in ("left", "right"):
         key = f"stick_{side}"
+        section = f"stick_direction_{side}"
+        if key in layer:
+            corrected = _corrected_thresholds(layer[key], section, sections[section])
+            if corrected:
+                snapshot[key] = {**layer[key], **corrected}
         if CUSTOM_DEADZONE_KEY in layer.get(key, {}):
-            stick = dict(layer[key])
-            mode = str(stick.get("mode", sections[f"stick_direction_{side}"]["mode"]))
+            stick = dict(snapshot[key])
+            mode = str(stick.get("mode", sections[section]["mode"]))
             _compile_direction_deadzone(stick, mode)
             snapshot[key] = stick
     return snapshot

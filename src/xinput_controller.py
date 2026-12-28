@@ -56,6 +56,7 @@ from desktop_output import (
     DesktopOutputManager,
     MOUSE_BUTTON_FLAGS,
     accumulate_wheel_detents,
+    parse_keyboard_combo,
     _resolve_user32,
 )
 from hardware_desktop_output import SwitchableDesktopBackend
@@ -942,10 +943,18 @@ class XInputController:
             }
             replacement_state = dict(snapshot.__dict__)
             replacement_state.update(preserved)
+            if any(self._game_rumble):
+                # The release above cleared this, so the game has started a
+                # newer rumble that must keep playing.
+                for name in ("_game_rumble", "_game_frequency", "_game_drive"):
+                    replacement_state[name] = getattr(self, name)
             # One dict update keeps native vibration callbacks from observing
             # the inactive snapshot's pad/condition between two assignments.
             self.__dict__.update(replacement_state)
-            condition.notify_all()
+            # The audio thread may have queued another level since the release
+            # above.  GAME mode ignores its later silence, so rebuild the
+            # output from the new settings instead of refreshing that level.
+            self._publish_rumble_mix_locked(priority=False, force_zero=True)
 
     def set_extension_input(self, source):
         """Attach or detach the optional Extensions input mixer.
@@ -2609,6 +2618,25 @@ class XInputController:
             for value in unit
         )
         return direction if direction != (0, 0, 0) else None
+
+    @staticmethod
+    def _orientation_bins(samples, center, threshold=0.35):
+        """Every direction of ``_orientation_bin`` that ``samples`` cover.
+
+        Binning them together keeps this off the input thread's report budget
+        while a calibration collects thousands of samples.
+        """
+        vectors = np.asarray(samples, dtype=np.float64) - center
+        magnitudes = np.linalg.norm(vectors, axis=1)
+        usable = np.isfinite(magnitudes) & (magnitudes > 1e-9)
+        units = vectors[usable] / magnitudes[usable, None]
+        directions = (units >= threshold).astype(int) - (units <= -threshold)
+        codes = np.unique((directions + 1) @ (9, 3, 1))
+        return {
+            (int(code) // 9 - 1, int(code) // 3 % 3 - 1, int(code) % 3 - 1)
+            for code in codes if code != 13  # 13: no clear direction
+        }
+
     @staticmethod
     def _gyro_accel_is_plausible(accelerometer):
         accel_magnitude = math.sqrt(
@@ -2643,6 +2671,29 @@ class XInputController:
         self._gyro_stationary_started = None
         self._gyro_bias_anchor = list(values)
         self._gyro_last_raw = None
+
+    def get_learned_gyro_bias(self):
+        """Return the zero bias measured so far on this connection, or None."""
+        if self._gyro_bias_source != "automatic" or self._gyro_bias_samples <= 0:
+            return None
+        anchor = self._gyro_bias_anchor
+        return (
+            tuple(self._gyro_bias),
+            self._gyro_bias_samples,
+            None if anchor is None else tuple(anchor),
+        )
+
+    def restore_learned_gyro_bias(self, learned):
+        """Keep a measured bias across a settings reload.
+
+        A saved calibration that the reload just applied wins.
+        """
+        if learned is None or self._gyro_bias_source != "automatic":
+            return
+        bias, samples, anchor = learned
+        self._gyro_bias = list(bias)
+        self._gyro_bias_samples = samples
+        self._gyro_bias_anchor = None if anchor is None else list(anchor)
 
     def get_gyro_initialization_status(self):
         """Return the live automatic gyro-bias startup state for console/UI use."""
@@ -3097,14 +3148,9 @@ class XInputController:
                          + self._mag_calibration_max[index]) * 0.5
                         for index in range(3)
                     )
-                    bins = set()
-                    for previous in self._mag_calibration_samples:
-                        orientation_bin = self._orientation_bin(tuple(
-                            previous[index] - center[index] for index in range(3)
-                        ))
-                        if orientation_bin is not None:
-                            bins.add(orientation_bin)
-                    self._mag_orientation_bins = bins
+                    self._mag_orientation_bins = self._orientation_bins(
+                        self._mag_calibration_samples, center
+                    )
 
             spans = tuple(
                 self._mag_calibration_max[index]
@@ -4482,6 +4528,58 @@ class XInputController:
             runtime.stick_direction_mapping_enabled
         )
 
+    def _carry_held_outputs(self, runtime, buttons):
+        """Release only the held keys that the next mapping does not hold.
+
+        Lifting and pressing an unchanged W or left mouse button again would
+        reach games as a double tap or a second shot.
+        """
+        output = self._desktop_output
+        held_combos = {
+            name: value
+            for name, _mask, kind, value, _source in self._compiled_mapping
+            if kind == MAP_KEYBOARD and name in output.active_keyboard_buttons
+        }
+        combo_changes = []
+        for name, mask, kind, value, source in runtime.compiled_mapping:
+            pressed = bool(mask and buttons & mask)
+            held_mouse = output.active_mouse_buttons.get(name)
+            if held_mouse and not (
+                pressed and kind == MAP_MOUSE and value == held_mouse
+            ):
+                self._release_mouse_button(held_mouse, source)
+                output.active_mouse_buttons.pop(name)
+            if name in held_combos:
+                combo = value if pressed and kind == MAP_KEYBOARD else None
+                combo_changes.append((held_combos[name], combo, source))
+                if combo is None:
+                    output.active_keyboard_buttons.discard(name)
+
+        for side in ("LEFT", "RIGHT"):
+            settings = runtime.stick_direction_config[side]
+            directions = (
+                self._active_stick_direction_names(settings["mode"])
+                if runtime.stick_direction_mapping_enabled[side] else ()
+            )
+            if self._active_stick_directions[side] not in directions:
+                # For example a diagonal, which 4WAY does not have.
+                self._active_stick_directions[side] = None
+            held = output.active_stick_keyboard[side]
+            if held is None:
+                continue
+            # This report's stick position decides the new keys later on. Keys
+            # that no direction of the new layer uses go up here, together
+            # with the buttons.
+            reachable = set()
+            for direction in directions:
+                target = settings["mappings"].get(direction, "NONE")
+                if target.startswith("KEYBOARD:"):
+                    reachable.update(parse_keyboard_combo(target[len("KEYBOARD:"):]))
+            if not reachable & set(parse_keyboard_combo(held)):
+                combo_changes.append((held, None, "STICK:" + side))
+                output.active_stick_keyboard[side] = None
+        output.replace_keyboard_combos(combo_changes)
+
     def _select_mapping_layer(self, state):
         """Apply a precompiled layer runtime only when its selection changes."""
         transition = self._mapping_runtime.update(state.buttons)
@@ -4498,11 +4596,9 @@ class XInputController:
             return
 
         # A mapping can change while its old keyboard/mouse action is held.
-        # Release tracked external outputs before processing this same report
-        # with the new layer, preventing stuck keys without adding a frame gap.
-        self.release_all_keyboard_buttons()
-        self.release_all_mouse_buttons()
-        self._active_stick_directions = {"LEFT": None, "RIGHT": None}
+        # Move held outputs to the new layer before processing this same
+        # report, preventing stuck keys without adding a frame gap.
+        self._carry_held_outputs(transition.runtime, state.buttons)
         self._desktop_output.reset_motion_residuals()
         self._apply_mapping_runtime(transition.runtime)
         self._mapping_layer_neutral_raw = {"LEFT": None, "RIGHT": None}
@@ -4807,37 +4903,13 @@ class XInputController:
                 ].strip()
 
             # =========================
-            # 如果鍵盤組合改變：
-            # 先放開舊的
-            # =========================
-            # 每支搖桿都有自己的唯一來源
-            source = "STICK:" + side
-
-            # =========================
             # 鍵盤組合改變：
-            # 先釋放舊映射的來源
+            # 只放開新組合沒有的鍵，再按下新增的鍵
             # =========================
-            if (
-                previous_keyboard
-                and previous_keyboard
-                != current_keyboard
-            ):
-                self._release_keyboard_combo_source(
-                    previous_keyboard,
-                    source
-                )
-
-            # =========================
-            # 再取得新映射
-            # =========================
-            if (
-                current_keyboard
-                and current_keyboard
-                != previous_keyboard
-            ):
-                self._acquire_keyboard_combo(
-                    current_keyboard,
-                    source
+            # source 是每支搖桿自己的唯一來源
+            if current_keyboard != previous_keyboard:
+                self._desktop_output.replace_keyboard_combo(
+                    previous_keyboard, current_keyboard, source
                 )
 
             # 保存目前鍵盤狀態

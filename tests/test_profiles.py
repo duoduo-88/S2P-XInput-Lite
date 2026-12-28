@@ -4,12 +4,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from config_utils import (
+    atomic_write_config,
     BUNDLED_PROFILE_NAMES,
     DEFAULT_CONFIG_PATH,
     PROFILE_MAPPING_SECTIONS,
@@ -232,6 +234,64 @@ class ProfileTests(unittest.TestCase):
                 config.get("mapping_layers", "layers"),
                 "global-global-layers",
             )
+
+    def test_unusable_profile_files_do_not_stop_startup_maintenance(self):
+        unusable = {
+            "Notes.ini": b"just some text",
+            "Twice.ini": b"[rumble]\n[rumble]\n",
+            "Big5.ini": "[buttons]\na = b\n; \u4e2d\u6587\n".encode("cp950"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for name, data in unusable.items():
+                (Path(directory) / name).write_bytes(data)
+            # Sorted after the unusable ones, so it is only reached past them.
+            (Path(directory) / "Usable.ini").write_text("[buttons]\na = b\n", encoding="utf-8")
+            with self.assertLogs("config_utils", "WARNING") as logs:
+                ensure_bundled_profiles(make_config("global"), directory)
+            self.assertEqual(len(logs.output), 2 * len(unusable))
+            for name, data in unusable.items():
+                self.assertEqual((Path(directory) / name).read_bytes(), data)
+            usable = configparser.ConfigParser()
+            usable.read(Path(directory) / "Usable.ini", encoding="utf-8")
+            self.assertTrue(usable.has_section("rumble"))
+
+    def test_byte_order_mark_from_notepad_is_accepted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("Marked.ini", "config.ini"):
+                (Path(directory) / name).write_text("[buttons]\na = b\n", encoding="utf-8-sig")
+            ensure_bundled_profiles(make_config("global"), directory)
+            self.assertEqual(read_profile("Marked", directory).get("buttons", "a"), "b")
+            config = load_config(Path(directory) / "config.ini", persist=False)
+            self.assertEqual(config.get("buttons", "a"), "b")
+
+    def test_a_locked_config_is_not_replaced_with_defaults(self):
+        read_bytes = Path.read_bytes
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.ini"
+            config = load_config(path)
+            config.set("gui", "active_profile", "Mine")
+            atomic_write_config(config, path)
+            original = path.read_bytes()
+            for failures in (2, 1000):
+                left = [failures]
+
+                def locked(target, left=left):
+                    if target == path and left[0] > 0:
+                        left[0] -= 1
+                        raise PermissionError(13, "Permission denied", str(target))
+                    return read_bytes(target)
+
+                with (
+                    self.subTest(failures=failures),
+                    patch.object(Path, "read_bytes", locked),
+                    patch("config_utils.time.sleep"),
+                ):
+                    if failures == 2:
+                        self.assertEqual(load_config(path).get("gui", "active_profile"), "Mine")
+                    else:
+                        with self.assertRaises(PermissionError):
+                            load_config(path)
+                self.assertEqual(path.read_bytes(), original)
 
     def test_invalid_or_reserved_names_are_rejected(self):
         for name in ("", "../escape", "bad:name", "CON", "name.", "通用"):

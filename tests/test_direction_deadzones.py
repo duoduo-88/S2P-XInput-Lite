@@ -174,6 +174,36 @@ class DirectionDeadzoneTests(unittest.TestCase):
                          [[8.5, 26.5]] * 8)
         self.assertEqual(settings["sections"]["stick_direction_left"][CUSTOM_DEADZONE_KEY], custom)
 
+    def test_esp32_layer_release_threshold_stays_below_the_trigger(self):
+        def layer(**stick):
+            return {"id": "layer", "enabled": True, "activation_buttons": ["A"],
+                    "stick_left": {"mode": "4WAY", **stick}}
+
+        base = {"sections": {"stick_direction_left": {
+            "trigger_threshold": "0.95", "release_threshold": "0.90"}}}
+        zones = {"4WAY": [[15, 20], [0, 0], [0, 0], [0, 0]]}
+        cases = (
+            (layer(trigger_threshold="0.60", release_threshold="0.90"), {"sections": {}}),
+            (layer(trigger_threshold="0.60", release_threshold="0.90",
+                   **{CUSTOM_DEADZONE_KEY: zones}), {"sections": {}}),
+            (layer(trigger_threshold="0.60"), base),  # release comes from the base
+        )
+        for source, settings in cases:
+            with self.subTest(layer=source):
+                original = json.dumps(source)
+                stick = compile_standalone_profile(
+                    "General", settings, [source]
+                ).document["mapping_layers"][0]["stick_left"]
+                self.assertEqual(stick["trigger_threshold"], 0.60)
+                self.assertEqual(stick["release_threshold"], 0.57)
+                self.assertEqual("direction_deadzone_edges" in stick,
+                                 CUSTOM_DEADZONE_KEY in source["stick_left"])
+                self.assertEqual(json.dumps(source), original)
+
+        valid = layer(trigger_threshold="0.60", release_threshold="0.57")
+        compiled = compile_standalone_profile("General", {"sections": {}}, [valid])
+        self.assertEqual(compiled.document["mapping_layers"][0]["stick_left"], valid["stick_left"])
+
     def test_inactive_custom_layer_settings_do_not_use_firmware_payload_space(self):
         zones = json.dumps({"8WAY": [[1.12345678901234, 18.12345678901234]] * 8})
         layers = [{"id": str(index), "enabled": True, "activation_buttons": ["A"],

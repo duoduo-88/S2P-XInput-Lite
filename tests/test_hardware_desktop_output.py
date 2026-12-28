@@ -119,12 +119,21 @@ class HidEncodingTests(unittest.TestCase):
         self.assertEqual(transport.lines, [])
         self.assertEqual(fallback.events, [("key", 0xAF, 0), ("key", 0xAF, KEYEVENTF_KEYUP)])
 
-    def test_a_seventh_key_is_dropped_not_sent(self):
+    def test_a_seventh_key_waits_until_an_earlier_key_is_released(self):
         target, transport, _ = hid()
-        for vk in range(0x41, 0x48):
+        for vk in range(0x41, 0x49):  # A to H
             target.keybd_event(vk, 0, 0, 0)
         self.assertEqual(transport.lines[-1], "hid kb 00040506070809")
-        self.assertEqual(target.dropped_keys, 1)
+        self.assertEqual((len(transport.lines), target.dropped_keys), (6, 2))
+        # H is released while it still waits: nothing changes on the wire.
+        target.keybd_event(0x48, 0, KEYEVENTF_KEYUP, 0)
+        self.assertEqual(len(transport.lines), 6)
+        target.keybd_event(0x41, 0, KEYEVENTF_KEYUP, 0)
+        self.assertEqual(transport.lines[-1], "hid kb 0005060708090a")
+        for vk in range(0x42, 0x48):
+            target.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+        self.assertEqual(transport.lines[-1], "hid kb 00000000000000")
+        self.assertFalse(target.holding)
 
     def test_mouse_buttons_motion_and_wheel(self):
         target, transport, _ = hid()
@@ -397,6 +406,7 @@ class BridgeHidQueryTests(unittest.TestCase):
 
     def make(self):
         import threading
+        import time
         from esp32_bridge import ESP32Bridge
 
         bridge = ESP32Bridge("test")
@@ -407,9 +417,17 @@ class BridgeHidQueryTests(unittest.TestCase):
             sent.append(line)
             replies = self.replies.pop(0) if self.replies else None
             # One reply, None (no reply), or a list delivered in that order.
-            for delay, reply in enumerate(replies if isinstance(replies, list) else [replies]):
-                if reply is not None:
-                    threading.Timer(0.01 * (delay + 1), bridge._handle_text, args=(reply,)).start()
+            if not isinstance(replies, list):
+                replies = [replies]
+
+            def deliver():
+                # One thread, like the serial reader, so the order is certain.
+                for reply in replies:
+                    if reply is not None:
+                        time.sleep(0.01)
+                        bridge._handle_text(reply)
+
+            threading.Thread(target=deliver, daemon=True).start()
             return True
 
         bridge.send = send

@@ -122,6 +122,61 @@ class GUIUserWorkflowTests(unittest.TestCase):
             self.root.update_idletasks()
             self.assertEqual(scale.instate(["disabled"]), disabled, mode)
 
+    def test_failed_profile_switch_keeps_the_layer_list_in_step(self):
+        gui = self.gui
+        with patch.object(gui, "_ask_mapping_layer_name", return_value="Extra"):
+            gui.add_mapping_layer()
+        (self.profiles / "Action.ini").write_text("not a profile", encoding="utf-8")
+        with patch.object(gui, "prompt_unsaved_changes", return_value="revert"):
+            gui.apply_selected_profile("Action")
+        self.assertEqual(len(self.errors), 1)
+        self.errors.clear()
+        self.assertEqual(gui.active_profile, "General")
+        cards = gui.mapping_layers_list_frame.winfo_children()
+        self.assertEqual(len(cards), len(gui.mapping_layers))
+        self.assertEqual(gui.mapping_layers[-1]["name"], "Extra")
+        enabled = next(
+            widget for row in cards[-1].winfo_children()
+            for widget in row.winfo_children()
+            if isinstance(widget, ttk.Checkbutton)
+        )
+        enabled.invoke()
+        self.assertFalse(gui.mapping_layers[-1]["enabled"])
+
+    def test_profile_switch_with_revert_drops_unsaved_layers(self):
+        gui = self.gui
+        saved = [layer["name"] for layer in gui.mapping_layers]
+        with patch.object(gui, "_ask_mapping_layer_name", return_value="Extra"):
+            gui.add_mapping_layer()
+        with patch.object(gui, "prompt_unsaved_changes", return_value="revert"):
+            gui.apply_selected_profile("Action")
+        self.assertEqual(gui.active_profile, "Action")
+        self.assertEqual([layer["name"] for layer in gui.mapping_layers], saved)
+        self.assertEqual(
+            len(gui.mapping_layers_list_frame.winfo_children()), len(saved)
+        )
+        self.assertFalse(gui.has_unsaved_changes())
+
+    def test_profile_with_three_decimal_values_can_be_loaded_and_saved(self):
+        for name in ("Action", "General"):
+            path = self.profiles / f"{name}.ini"
+            profile = config_utils.read_config_file(path)
+            profile.set("stick_direction_left", "trigger_threshold", "0.125")
+            profile.set("stick_direction_left", "release_threshold", "0.095")
+            profile.set("stick_curve_left", "deadzone", "0.888")
+            profile.set("stick_curve_left", "outer_deadzone", "0.111")
+            config_utils.atomic_write_config(profile, path)
+        self.close_gui()
+        self.open_gui()  # General at startup, then a switch to Action.
+        for name in ("General", "Action"):
+            with self.subTest(profile=name):
+                if name != self.gui.active_profile:
+                    self.gui.apply_selected_profile(name)
+                self.assertEqual(self.gui.active_profile, name)
+                self.assertFalse(self.gui.has_unsaved_changes())
+                self.assertTrue(self.gui.save_current_profile(show_message=False))
+                self.assertFalse(self.gui.has_unsaved_changes())
+
     def test_footer_buttons(self):
         gui = self.gui
         calibration = gui.calibration_button
@@ -637,6 +692,15 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertEqual(answered.declined, ("hardware_output", "desktop_input"))
         self.assertEqual(commands[applied:], ["extensions_apply"])
         self.assertIsNone(getattr(self.gui, "_permission_prompt", None))
+        # The connector is told which tools were asked to quit.
+        with patch.object(extensions_window, "request_tool_quit", return_value=True):
+            tree.selection_set(macro_id)
+            self.root.update()
+            buttons["toggle"].invoke()
+            buttons["toggle"].invoke()
+        self.assertEqual(
+            commands[applied + 1:], [f"extensions_apply:{macro_id}", "extensions_apply"],
+        )
         # The open Extensions window follows the answer.
         self.assertTrue(window._s2p_options["allow_read"].instate(["selected"]))
         # Until the tool reconnects the connector still reports the old
@@ -987,6 +1051,200 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertEqual(
             self.gui.write_esp32_button.cget("text"), self.gui.tr("寫入 ESP32")
         )
+
+    def test_startup_uses_another_profile_when_the_active_one_is_unusable(self):
+        path = self.profiles / "Action.ini"
+        original = path.read_text(encoding="utf-8")
+        for data in (
+            original.replace("lf_strength = ", "lf_strength = 9", 1).encode("utf-8"),
+            b"just some text",
+            "[buttons]\na = \u4e2d\u6587\n".encode("cp950"),
+        ):
+            with self.subTest(data=data[:20]):
+                self.close_gui()
+                path.write_bytes(data)
+                config = config_utils.load_config(self.config_path)
+                config.set("gui", "active_profile", "Action")
+                config_utils.atomic_write_config(config, self.config_path)
+                config_gui.messagebox.showwarning.reset_mock()
+                self.open_gui()
+                self.pump()
+                self.assertEqual(self.gui.active_profile, "General")
+                self.assertEqual(self.gui.profile_name_var.get(), "General")
+                self.assertFalse(self.gui.has_unsaved_changes())
+                self.assertEqual(path.read_bytes(), data)
+                message = config_gui.messagebox.showwarning.call_args.args[1]
+                self.assertIn("Action", message)
+                self.assertIn("General", message)
+                self.assertNotRegex(message, r"[\u4e00-\u9fff]")
+
+    def test_startup_keeps_the_active_profile_while_its_file_is_locked(self):
+        path = self.profiles / "Action.ini"
+        self.gui.apply_selected_profile("Action")
+        self.gui.lf_strength_var.set("0.39")
+        self.assertTrue(self.gui.save_current_profile(show_message=False))
+        read_bytes = Path.read_bytes
+        for failures, warned in ((2, False), (1000, True)):
+            with self.subTest(failures=failures):
+                self.close_gui()
+                config_gui.messagebox.showwarning.reset_mock()
+                left = [failures]
+
+                def locked(target, left=left):
+                    if target == path and left[0] > 0:
+                        left[0] -= 1
+                        raise PermissionError(13, "Permission denied", str(target))
+                    return read_bytes(target)
+
+                with (
+                    patch.object(Path, "read_bytes", locked),
+                    patch.object(config_utils.time, "sleep"),
+                ):
+                    self.open_gui()
+                    self.pump()
+                self.assertEqual(self.gui.active_profile, "Action")
+                self.assertEqual(float(self.gui.lf_strength_var.get()), 0.39)
+                config = config_utils.load_config(self.config_path, persist=False)
+                self.assertEqual(config.get("gui", "active_profile"), "Action")
+                self.assertEqual(config_gui.messagebox.showwarning.called, warned)
+                # The file is unchanged, so saving asks about no outside edit.
+                self.assertTrue(self.gui.save_current_profile(show_message=False))
+        message = config_gui.messagebox.showwarning.call_args.args[1]
+        self.assertIn("Action", message)
+        self.assertNotRegex(message, r"[\u4e00-\u9fff]")
+
+    def test_trigger_direction_menu_follows_profiles_and_resets(self):
+        profile = config_utils.read_profile("Action", self.profiles)
+        profile.set("stick_direction_left", "mode", "XINPUT_LT_LINEAR")
+        profile.set("stick_direction_left", "analog_direction", "DOWN")
+        config_utils.atomic_write_config(profile, self.profiles / "Action.ini")
+
+        def menus(widget):
+            for child in widget.winfo_children():
+                if isinstance(child, ttk.Combobox) and tuple(child.cget("values")) == (
+                    "UP", "DOWN", "LEFT", "RIGHT",
+                ):
+                    yield child
+                yield from menus(child)
+
+        left, right = menus(self.root)
+        self.assertEqual((left.get(), right.get()), ("UP", "UP"))
+        self.gui.apply_selected_profile("Action")
+        self.assertEqual((left.get(), right.get()), ("DOWN", "UP"))
+        self.gui.reset_stick_direction_mapping("LEFT")
+        self.assertEqual((left.get(), right.get()), ("UP", "UP"))
+
+    def visible_texts(self):
+        texts = {}
+
+        def collect(widget):
+            try:
+                if "text" in widget.keys():
+                    texts[str(widget)] = str(widget.cget("text"))
+            except tk.TclError:
+                pass
+            for child in widget.winfo_children():
+                collect(child)
+
+        collect(self.root)
+        return texts
+
+    def test_switching_language_matches_starting_in_that_language(self):
+        config = config_utils.load_config(self.config_path)
+        config.set("gui", "language", "zh")
+        config_utils.atomic_write_config(config, self.config_path)
+        self.gui.toggle_language()  # the window was created in English
+        switched = self.visible_texts()
+        self.close_gui()
+        self.open_gui()
+        fresh = self.visible_texts()
+        shared = switched.keys() & fresh.keys()
+        self.assertGreater(len(shared), 250)
+        self.assertEqual(
+            {name: switched[name] for name in shared},
+            {name: fresh[name] for name in shared},
+        )
+
+    def test_switching_language_keeps_the_current_values_on_screen(self):
+        gui = self.gui
+        for language in ("zh", "en"):  # each switch follows new values
+            changed = "0.80" if language == "zh" else "0.90"
+            for side, mode in (("LEFT", "MOUSE_WHEEL_LINEAR"), ("RIGHT", "8WAY")):
+                gui.stick_direction_mode_vars[side].set(mode)
+                gui.stick_direction_trigger_vars[side].set(changed)
+                gui.stick_mouse_speed_vars[side].set("1500")
+            gui.lf_strength_var.set(changed)
+            gui.left_output_shape_var.set("3")
+            self.pump()
+            before = self.visible_texts()
+            gui.toggle_language()
+            self.pump()
+            self.assertEqual(gui.language, language)
+            after = self.visible_texts()
+            values = {
+                name: text for name, text in before.items()
+                if name in after and any(character.isdigit() for character in text)
+                and not any(character.isalpha() for character in text)
+            }
+            self.assertGreater(len(values), 30)
+            self.assertIn(f"{float(changed) * 100:.0f}%", values.values())
+            self.assertEqual({name: after[name] for name in values}, values)
+            self.assertIn({"zh": "滾輪速度", "en": "Wheel Speed"}[language], after.values())
+
+    def test_imported_language_and_idle_timeout_apply_at_once(self):
+        source = self.directory / "old"
+        (source / "src" / "profiles").mkdir(parents=True)
+        (source / "src" / "layers").mkdir()
+        config = config_utils.load_config(source / "src" / "config.ini")
+        config.set("gui", "language", "zh")
+        config.set("gui", "idle_disconnect_minutes", "30")
+        config_utils.atomic_write_config(config, source / "src" / "config.ini")
+        paths = {
+            "config_path": self.config_path,
+            "profile_dir": self.profiles, "layer_dir": self.layers,
+        }
+        scan, apply = config_gui.scan_settings_import, config_gui.apply_settings_import
+        self.assertEqual((self.gui.language, self.gui.idle_disconnect_minutes), ("en", 15))
+        with (
+            patch.object(config_gui.filedialog, "askdirectory", return_value=str(source)),
+            patch.object(config_gui, "scan_settings_import", lambda root: scan(root, **paths)),
+            patch.object(config_gui, "apply_settings_import",
+                         lambda plan, **options: apply(plan, **options, **paths)),
+            patch.object(config_gui.messagebox, "askokcancel", return_value=True),
+        ):
+            self.gui.import_settings_folder()
+        self.assertEqual((self.gui.language, self.gui.idle_disconnect_minutes), ("zh", 30))
+        self.assertEqual(self.gui.flash_firmware_button.cget("text"), "刷入韌體")
+        self.assertEqual(config_gui.messagebox.showinfo.call_args.args[0], "設定匯入完成")
+        self.assertFalse(self.gui.has_unsaved_changes(), self.gui.describe_unsaved_changes())
+
+    def test_esp32_write_uses_calibration_saved_while_the_window_is_open(self):
+        controller_id = "AABBCCDDEEFF"
+
+        def calibrate(bias, center):
+            config = config_utils.load_config(self.config_path)
+            sticks = config_utils.load_stick_calibration(config, controller_id)
+            sticks["left"]["center"] = center
+            config_utils.store_stick_calibration(config, sticks, controller_id)
+            config_utils.store_gyro_bias(config, bias, controller_id)
+            config_utils.atomic_write_config(config, self.config_path)
+
+        calibrate((1.0, 2.0, 3.0), (2000, 2001))
+        self.close_gui()
+        self.open_gui()
+        calibrate((9.0, 8.0, 7.0), (2100, 2101))  # The connector saves a new one.
+        self.assertFalse(self.gui.has_unsaved_changes())
+        with (
+            patch.object(config_gui, "compile_standalone_profile",
+                         side_effect=ValueError("stop here")) as compiled,
+            patch.object(self.gui, "_confirm_esp32_usb_mode_change", return_value=True),
+            patch.object(config_gui.messagebox, "showerror"),
+        ):
+            self.gui.write_current_profile_to_esp32()
+        settings = compiled.call_args.args[1]
+        self.assertEqual(settings["sensor_calibration"]["controller_id"], controller_id)
+        self.assertEqual(tuple(settings["sensor_calibration"]["gyro_bias"]), (9.0, 8.0, 7.0))
+        self.assertEqual(tuple(settings["calibration"]["left"]["center"]), (2100, 2101))
 
     def test_language_toggle_and_invalid_input_recovery(self):
         self.gui.lf_strength_var.set("0.39")
@@ -1651,6 +1909,58 @@ class GUIUserWorkflowTests(unittest.TestCase):
         self.assertEqual(float(self.gui.lf_strength_var.get()), 0.44)
         self.assertFalse(self.gui.has_unsaved_changes())
         self.pump()
+
+
+    def test_bundled_profiles_use_values_the_controls_can_reach(self):
+        """A value between two steps is shown rounded and cannot be set again."""
+        controls = []
+        bind = config_gui.ConfigGUI.bind_numeric_scrubber
+
+        def record(gui, widget, variable, minimum, maximum, **options):
+            controls.append((variable, minimum, maximum, options))
+            return bind(gui, widget, variable, minimum, maximum, **options)
+
+        self.close_gui()
+        with patch.object(config_gui.ConfigGUI, "bind_numeric_scrubber", record):
+            self.open_gui()
+
+        def settings():
+            sections = self.gui._current_gui_settings_snapshot(strict=False)["sections"]
+            return {
+                (section, key): value
+                for section, values in dict(sections).items()
+                for key, value in dict(values).items()
+            }
+
+        # Move each control and see which saved setting follows it.
+        steps = {}
+        for variable, minimum, maximum, options in controls:
+            allowed = options.get("allowed_values")
+            original, before = variable.get(), settings()
+            for value in (allowed or (minimum, maximum))[0], (allowed or (minimum, maximum))[-1]:
+                variable.set(f"{value:g}")
+                for setting, saved in settings().items():
+                    if saved != before[setting]:
+                        steps.setdefault(setting, (minimum, maximum, options.get("step"), allowed))
+            variable.set(original)
+        self.assertIn(("audio_haptics", "strength"), steps)
+        self.assertIn(("gyro_mapping", "tilt_smoothing_ms"), steps)
+        self.assertGreater(len(steps), 50)
+
+        unreachable = []
+        for name in (
+            "Action", "Audio", "FPS-COMP", "FPS-IMM", "General", "Movie",
+            "Racing", "Rhythm", "System Default",
+        ):
+            profile = config_utils.read_profile(name, SRC / "profiles")
+            for (section, key), (minimum, maximum, step, allowed) in steps.items():
+                value = profile.getfloat(section, key)
+                nearest = config_gui.normalize_slider_input(
+                    value, minimum, maximum, step=step, allowed_values=allowed
+                )
+                if abs(nearest - value) > 1e-6:
+                    unreachable.append(f"{name}: {section}.{key} = {value:g}")
+        self.assertEqual(unreachable, [])
 
 
 if __name__ == "__main__":

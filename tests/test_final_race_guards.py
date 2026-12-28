@@ -1,4 +1,6 @@
 import asyncio
+from pathlib import Path
+import tempfile
 import threading
 import time
 import unittest
@@ -425,6 +427,43 @@ class WiredShutdownTests(unittest.TestCase):
             events,
             [("connected", False), ("disconnected", False)],
         )
+
+    @patch("wired_controller.initialize_usb_reports", return_value=True)
+    def test_a_config_problem_does_not_stop_a_controller_without_a_serial(self, _initialize):
+        class Device:
+            def read(self, _size, _timeout):
+                return []
+
+            def write(self, data):
+                return len(data)
+
+            def close(self):
+                return None
+
+        saved = b"[gyro.AABBCCDDEEFF]\nbias = 1, 2, 3\n"
+        for content, expected in (
+            (b"\xef\xbb\xbf" + saved, "AABBCCDDEEFF"), (b"not a settings file", "USB"),
+        ):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "config.ini"
+                path.write_bytes(content)
+                controller = WiredController()
+                controller.running = True
+                controller._open_hid = lambda _path: Device()
+                controller._start_delayed_reinit = lambda _generation: None
+                controller._start_rumble_thread = lambda: None
+                seen = []
+
+                def connected():
+                    seen.append(controller.controller_id)
+                    raise RuntimeError("stop here")
+
+                controller.connected_callback = connected
+                with patch("wired_controller.CONFIG_PATH", path):
+                    with self.assertRaisesRegex(RuntimeError, "stop here"):
+                        controller._run_device({"path": b"usb-path", "serial_number": ""})
+                self.assertEqual(len(seen), 1)
+                self.assertTrue(seen[0].startswith(expected), seen)
 
     def test_shutdown_send_lock_obeys_overall_deadline(self):
         controller = WiredController()

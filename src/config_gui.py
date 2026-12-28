@@ -67,6 +67,7 @@ from custom_firmware import (
     inspect_custom_firmware,
 )
 from gamepad_aim_display import DISPLAY_RESTORE_RETRY_MS
+from restore_hook import RestoreHook
 from standalone_profile import (
     StandaloneTransferError,
     compile_standalone_profile,
@@ -1989,6 +1990,7 @@ class ConfigGUI:
         self._root_restore_generation = 0
         self._root_restore_cloaked = False
         self._root_restore_animation_off = False
+        self._restore_hook = None
         self._restore_splash = None
         self._restore_splash_generation = None
         self._main_window_positioned = False
@@ -2092,11 +2094,7 @@ class ConfigGUI:
 
         self.config = load_config(CONFIG_PATH)
 
-        self.language = self.config.get(
-            "gui", "language", fallback="zh"
-        ).strip().lower()
-        if self.language not in ("zh", "en"):
-            self.language = "zh"
+        self.language = self._configured_language()
         self.idle_disconnect_minutes = load_idle_disconnect_minutes(
             self.config
         )
@@ -2115,6 +2113,8 @@ class ConfigGUI:
         self.bind_parameter_reset_context_menus()
         self.apply_language()
         pulse_startup_overlay(self.root)
+        if self._unusable_startup_profile:
+            self.root.after_idle(self._report_unusable_startup_profile)
         if self._mapping_layer_load_error:
             error_text = self._mapping_layer_load_error
             self.root.after_idle(
@@ -2630,6 +2630,13 @@ class ConfigGUI:
         if resume and not getattr(self, "_close_in_progress", False):
             self._resume_connector_after_firmware_check()
 
+    def _abandon_flash_with_error(self, title, message):
+        """End a flash that wrote nothing, say why, then resume the connector."""
+        resume = self._finish_flash_operation_before_resume()
+        messagebox.showerror(title, message)
+        # Resume after the message, so the connector window does not cover it.
+        self._resume_connector_after_abandoned_flash(resume)
+
     def _run_while_flash_progress_animates(self, work):
         """Run blocking serial work off the Tk thread and keep the progress window live.
 
@@ -2718,8 +2725,7 @@ class ConfigGUI:
         self.flash_detect_attempts += 1
 
         if self.flash_detect_attempts >= 60:
-            resume = self._finish_flash_operation_before_resume()
-            messagebox.showerror(
+            self._abandon_flash_with_error(
                 self.tr("未偵測到刷機連接埠"),
                 self.tr(
                     "30 秒內未偵測到新的 COM Port。\n\n"
@@ -2727,8 +2733,6 @@ class ConfigGUI:
                     "然後重新嘗試。"
                 ),
             )
-            # Resume after the message, so the connector window does not cover it.
-            self._resume_connector_after_abandoned_flash(resume)
             return
 
         seconds_left = max(1, (60 - self.flash_detect_attempts + 1) // 2)
@@ -2755,8 +2759,7 @@ class ConfigGUI:
         operation_generation = getattr(self, "_flash_operation_generation", 0)
         port_identity = self._flash_port_identity(port)
         if port_identity is None:
-            self._finish_flash_operation()
-            messagebox.showerror(
+            self._abandon_flash_with_error(
                 self.tr("韌體刷寫已取消"),
                 "The flash port is no longer available; flashing canceled."
                 if getattr(self, "language", "zh") == "en"
@@ -2812,7 +2815,6 @@ class ConfigGUI:
             or self._flash_port_identity(port)
             != getattr(self, "_flash_preflight_port_identity", None)
         ):
-            self._finish_flash_operation()
             if error:
                 zh = "無法驗證 ESP32-S3 的 Flash 容量，已取消刷寫：\n" + error
                 en = "Cannot verify ESP32-S3 flash capacity. Flashing canceled:\n" + error
@@ -2823,7 +2825,7 @@ class ConfigGUI:
                 size_mb = size_bytes / (1024 * 1024)
                 zh = f"偵測到 {size_mb:g} MB Flash，僅支援 16 MB，已取消刷寫。"
                 en = f"Detected {size_mb:g} MB flash. Only 16 MB is supported; flashing canceled."
-            messagebox.showerror(
+            self._abandon_flash_with_error(
                 self.tr("韌體刷寫已取消"),
                 en if getattr(self, "language", "zh") == "en" else zh,
             )
@@ -2841,8 +2843,7 @@ class ConfigGUI:
             or self._flash_port_identity(port)
             != getattr(self, "_flash_preflight_port_identity", None)
         ):
-            self._finish_flash_operation()
-            messagebox.showerror(
+            self._abandon_flash_with_error(
                 self.tr("韌體刷寫已取消"),
                 "Chip/flash validation is required before flashing."
                 if getattr(self, "language", "zh") == "en"
@@ -2860,8 +2861,7 @@ class ConfigGUI:
             except OSError:
                 unchanged = False
             if not unchanged:
-                self._finish_flash_operation()
-                messagebox.showerror(
+                self._abandon_flash_with_error(
                     self.tr("韌體刷寫已取消"),
                     self.tr("選擇的自訂韌體檔案在確認後已變更或無法讀取，已取消刷寫。"),
                 )
@@ -2921,8 +2921,7 @@ class ConfigGUI:
 
         except Exception as exc:
             self.flash_process = None
-            self._finish_flash_operation()
-            messagebox.showerror(
+            self._abandon_flash_with_error(
                 self.tr("刷機失敗"),
                 self.tr("無法啟動韌體刷入程序：\n") + str(exc)
             )
@@ -3607,7 +3606,7 @@ class ConfigGUI:
         )
         self.gyro_tilt_smoothing_var = tk.StringVar(
             value=self.config.get(
-                "gyro_mapping", "tilt_smoothing_ms", fallback="8"
+                "gyro_mapping", "tilt_smoothing_ms", fallback="10"
             )
         )
         self.gyro_stick_sensitivity_var = tk.StringVar(
@@ -4325,6 +4324,7 @@ class ConfigGUI:
             return False
 
         self._hidden_to_system_tray = True
+        self._remove_restore_hook()
         self._root_restore_pending = True
         self._hide_restore_splash()
         self._begin_root_restore_cycle()
@@ -6726,10 +6726,37 @@ class ConfigGUI:
         # The selected profile is authoritative on every GUI startup.  Merge
         # it into the latest disk config while holding the shared writer lock,
         # so a calibration result cannot be overwritten by stale GUI state.
+        # An unusable file (edited by hand, or not a profile at all) must not
+        # keep S2P from opening: use another profile and say so once it is open.
+        # One that another program keeps locked is not broken: config.ini holds
+        # the values last applied from it, so stay on it with those.
+        self._unusable_startup_profile = None
+        candidates = [active]
+        for name in (fallback_profile, "System Default", *self.profile_names):
+            if name in self.profile_names and name not in candidates:
+                candidates.append(name)
         with config_file_lock():
             latest = load_config(CONFIG_PATH)
-            profile, fingerprint = read_profile(active, PROFILE_DIR, return_fingerprint=True)
-            apply_profile(latest, profile)
+            failure = None
+            for name in candidates:
+                try:
+                    profile, fingerprint = read_profile(name, PROFILE_DIR, return_fingerprint=True)
+                    apply_profile(latest, profile)
+                    normalize_config_in_place(latest)
+                    break
+                except (OSError, ValueError, configparser.Error) as error:
+                    LOGGER.warning("Could not load profile %s: %s", name, error)
+                    failure = failure or error
+                    if isinstance(error, OSError) and name.casefold() == configured.casefold():
+                        profile = build_profile(latest)
+                        # What the file holds if S2P saved it last.
+                        fingerprint = hashlib.sha256(profile_bytes(latest)).hexdigest()
+                        break
+            else:
+                raise failure
+            if failure is not None:
+                self._unusable_startup_profile = (active, failure)
+                active = name
             if not latest.has_section("gui"):
                 latest.add_section("gui")
             set_config_text(latest, "gui", "active_profile", active)
@@ -6739,6 +6766,24 @@ class ConfigGUI:
         self._active_profile_content_baseline = fingerprint
         self._active_profile_settings_baseline = profile
         self.profile_name_var = tk.StringVar(value=active)
+
+    def _report_unusable_startup_profile(self):
+        name, error = self._unusable_startup_profile
+        if name == self.active_profile:
+            message = self.tr(
+                "暫時無法讀取方案「{name}」的檔案，已沿用上次套用的設定。"
+            )
+        else:
+            message = self.tr(
+                "無法載入方案「{name}」，已改用「{fallback}」。\n\n"
+                "原本的檔案已保留，修正後可再次選擇。"
+            )
+        messagebox.showwarning(
+            self.tr("方案無法使用"),
+            message.format(name=name, fallback=self.active_profile)
+            + "\n\n" + self._settings_error_text(error),
+            parent=self.root,
+        )
 
     @staticmethod
     def collect_tk_variables(value, path=(), result=None):
@@ -7237,11 +7282,17 @@ class ConfigGUI:
             self.profile_name_var.set(self.active_profile)
             self.reload_profile_variables()
             self.refresh_saved_settings_baseline()
+            # The imported layers are on screen and reloaded below.
+            self._external_layers_pending_apply = False
             self._active_profile_content_baseline = self.profile_file_fingerprint(
                 self.active_profile
             )
             self._active_profile_settings_baseline = build_profile(self.config)
             self._external_active_profile_changed = False
+            self.idle_disconnect_minutes = load_idle_disconnect_minutes(self.config)
+            if self._configured_language() != self.language:
+                self._set_language(self._configured_language())
+                self._show_current_language()
             self.request_adaptive_window_update()
             reload_request = self.request_live_settings_reload()
             completed = self.tr(
@@ -7569,11 +7620,9 @@ class ConfigGUI:
             return False
         if choice == "save":
             return self._save_after_unsaved_prompt()
-        # Revert: the next profile replaces every setting, but the layer list
-        # is carried over, so drop unsaved layer edits before continuing.
-        self.mapping_layers = json.loads(
-            json.dumps(getattr(self, "_layer_disk_baseline", []))
-        )
+        # Revert: loading the next profile replaces every setting and reads the
+        # layers from disk again. Dropping the edits here already would leave
+        # the layer list on screen out of step if that profile cannot be read.
         return True
 
     def on_profile_selected(self, event=None):
@@ -8563,6 +8612,10 @@ class ConfigGUI:
     def _settings_error_text(self, error):
         if isinstance(error, SettingValidationError):
             return error.localized(self.language)
+        if isinstance(error, UnicodeError):
+            return self.tr("檔案不是 UTF-8 文字檔，請以 UTF-8 重新儲存。")
+        if isinstance(error, configparser.Error):
+            return self.tr("檔案內容不是有效的設定格式：") + f"\n{error}"
         return self.tr(str(error))
 
     def tr(self, text):
@@ -8587,17 +8640,13 @@ class ConfigGUI:
     def mapping_target_label(self, value):
         return mapping_target_label(value, self.tr)
 
+    def _configured_language(self):
+        language = self.config.get("gui", "language", fallback="zh").strip().lower()
+        return language if language in ("zh", "en") else "zh"
+
     def toggle_language(self):
         """切換中英文並立即保存 GUI 語言偏好。"""
-        gamepad_test_process = self.gamepad_test_process
-        restart_gamepad_test = bool(
-            gamepad_test_process is not None
-            and gamepad_test_process.poll() is None
-        )
-        self.language = "en" if self.language == "zh" else "zh"
-        global _GUI_LANGUAGE
-        _GUI_LANGUAGE = self.language
-        set_current_language(self.language)
+        self._set_language("en" if self.language == "zh" else "zh")
 
         if not self.config.has_section("gui"):
             self.config.add_section("gui")
@@ -8613,6 +8662,22 @@ class ConfigGUI:
                 f"無法安全寫入 config.ini。\n\n錯誤資訊：{exc}"
             )
 
+        self._show_current_language()
+
+    def _set_language(self, language):
+        """Use ``language`` for text created from now on."""
+        self.language = language
+        global _GUI_LANGUAGE
+        _GUI_LANGUAGE = language
+        set_current_language(language)
+
+    def _show_current_language(self):
+        """Retranslate the window, tray menu and an open Gamepad Tester."""
+        gamepad_test_process = self.gamepad_test_process
+        restart_gamepad_test = bool(
+            gamepad_test_process is not None
+            and gamepad_test_process.poll() is None
+        )
         self.apply_language()
         tray = getattr(self, "_system_tray", None)
         if tray is not None:
@@ -8718,9 +8783,20 @@ class ConfigGUI:
                 widget.refresh()
             try:
                 if "text" in widget.keys():
-                    if not hasattr(widget, "_s2p_zh_text"):
-                        widget._s2p_zh_text = widget.cget("text")
-                    widget.configure(text=self.tr(widget._s2p_zh_text))
+                    current = str(widget.cget("text"))
+                    source = getattr(widget, "_s2p_zh_text", current)
+                    # Text that is no longer what the last pass showed (a
+                    # slider's value, for example) replaces the source, unless
+                    # that code has also set a new source itself.
+                    if (
+                        getattr(widget, "_s2p_translated_source", None) == source
+                        and current not in (source, translate_text(source, "en"), self.tr(source))
+                        and current != widget._s2p_translated_text
+                    ):
+                        source = current
+                    widget._s2p_zh_text = widget._s2p_translated_source = source
+                    widget._s2p_translated_text = self.tr(source)
+                    widget.configure(text=widget._s2p_translated_text)
             except (tk.TclError, AttributeError, TypeError):
                 pass
 
@@ -8750,6 +8826,7 @@ class ConfigGUI:
             getattr(self, "import_button", None),
             getattr(self, "calibration_button", None),
             getattr(self, "restore_button", None),
+            getattr(self, "flash_firmware_button", None),
         ):
             # A running sensor calibration owns the button text for progress.
             if button is None or button.instate(["disabled"]):
@@ -10042,11 +10119,12 @@ class ConfigGUI:
                 self._root_restore_pending = True
                 self._hide_restore_splash()
                 self._begin_root_restore_cycle()
-                # The window is hidden only once it is restored (<Map>):
-                # a window hidden while minimized can drop out of Alt+Tab
-                # and the taskbar preview.  A restore cut short by this
-                # minimize never shows the window again, so do it here.
+                # The window is hidden only when it is restored: a window
+                # hidden while minimized can drop out of Alt+Tab and the
+                # taskbar preview.  A restore cut short by this minimize
+                # never shows the window again, so do it here.
                 self._reveal_root_if_still_hidden()
+                self._install_restore_hook()
                 # The restore animation is turned off instead, since it
                 # would replay the picture taken at minimize before the
                 # restore artwork covers the window.
@@ -10062,7 +10140,9 @@ class ConfigGUI:
         if event is not None and event.widget is not self.root:
             return
 
-        restoring = bool(self._root_restore_pending)
+        self._remove_restore_hook()
+        # A window the restore hook has hidden always needs the reveal below.
+        restoring = bool(self._root_restore_pending or self._root_restore_cloaked)
         if restoring:
             # Keep the mapped window out of the desktop picture until its
             # complete Tk child tree has painted.  DWM can otherwise present
@@ -10101,6 +10181,65 @@ class ConfigGUI:
         """Leave the root out of DWM composition, or put it back."""
         return self._set_root_dwm_flag(13, cloaked)  # DWMWA_CLOAK
 
+    def _install_restore_hook(self):
+        """Hide the minimized root just before Windows shows it again.
+
+        <Map> arrives a few milliseconds after Windows has shown the window
+        with its old picture, which is long enough to be seen as a flash.
+        """
+        if (
+            sys.platform != "win32"
+            or getattr(self, "_restore_hook", None) is not None
+        ):
+            return
+        try:
+            hwnd = self._root_frame_hwnd()
+
+            def hide_before_restore():
+                # Runs inside Windows' restore, so it must not call Tk.
+                if not self._root_restore_cloaked:
+                    self._root_restore_cloaked = self._set_root_dwm_flag(
+                        13, True, hwnd  # DWMWA_CLOAK
+                    )
+
+            self._restore_hook = RestoreHook(hwnd, hide_before_restore)
+        except (tk.TclError, AttributeError, OSError, TypeError, ValueError):
+            # Without the hook, <Map> still hides the window, only later.
+            self._restore_hook = None
+            return
+        self._watch_restore_hook(self._restore_hook)
+
+    def _watch_restore_hook(self, hook, was_hidden=False):
+        """Show the root again if the hook hid it but <Map> never came.
+
+        Windows can still give up a restore after the hook has run. The hook
+        cannot use Tk, so look from here until <Map> removes the hook. Only
+        a window found hidden twice in a row is shown, which leaves a restore
+        that is just starting alone.
+        """
+        if getattr(self, "_restore_hook", None) is not hook:
+            return
+        hidden = self._root_restore_cloaked
+        if hidden and was_hidden:
+            self._reveal_root_if_still_hidden()
+            hidden = False
+        try:
+            self.root.after(
+                1000, lambda: self._watch_restore_hook(hook, hidden)
+            )
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _remove_restore_hook(self):
+        hook = getattr(self, "_restore_hook", None)
+        self._restore_hook = None
+        if hook is not None:
+            hook.close()
+
+    def _root_frame_hwnd(self):
+        frame_id = str(self.root.frame()).strip()
+        return int(frame_id, 0) if frame_id else int(self.root.winfo_id())
+
     def _disable_root_restore_animation(self):
         """Skip the restore animation of the minimized root."""
         if sys.platform != "win32" or self._root_restore_animation_off:
@@ -10115,11 +10254,11 @@ class ConfigGUI:
         self._root_restore_animation_off = False
         self._set_root_dwm_flag(3, False)
 
-    def _set_root_dwm_flag(self, attribute, enabled):
+    def _set_root_dwm_flag(self, attribute, enabled, hwnd=None):
         """Set an on/off DWM window attribute of the root frame."""
         try:
-            frame_id = str(self.root.frame()).strip()
-            hwnd = int(frame_id, 0) if frame_id else int(self.root.winfo_id())
+            if hwnd is None:
+                hwnd = self._root_frame_hwnd()
             set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
             set_attribute.argtypes = (
                 ctypes.c_void_p,
@@ -10851,16 +10990,17 @@ class ConfigGUI:
         # behind a parent that is blocked by its modal grab.
 
         def bind_editor_parameter_reset(
-            widget, variable, default_value, after_reset=None
+            widget, variable, default_value, after_reset=None, setter=None
         ):
             """Give a layer-editor control the same one-value reset menu."""
+            apply_value = variable.set if setter is None else setter
             saved_value = variable.get()
 
             def show_menu(event):
                 menu = tk.Menu(dialog, tearoff=False)
 
                 def reset_value(value):
-                    variable.set(value)
+                    apply_value(value)
                     if after_reset is not None:
                         after_reset()
 
@@ -10994,6 +11134,7 @@ class ConfigGUI:
         stick_vars = {}
         stick_mode_display_vars = {}
         stick_mode_updaters = {}
+        stick_value_snappers = {}
         direction_layout = (
             ("UP_LEFT", "↖", 0, 0, True),
             ("UP", "↑", 0, 1, False),
@@ -11136,6 +11277,8 @@ class ConfigGUI:
                         round(max(0.0, min(0.30, numeric)) * 100) / 100
                     )
 
+            stick_value_snappers[side] = snap_layer_value
+
             # Match the primary stick-direction layout: a fixed-height host
             # swaps between direction controls and the mouse-only speed row.
             settings_host = ttk.Frame(page, height=96)
@@ -11205,10 +11348,19 @@ class ConfigGUI:
                         0.60 if key == "trigger_threshold" else 0.50
                     )
                 )
+
+                reset_slider = None
+                if key != "direction_deadzone":
+                    # Through the snap, so a restored threshold keeps the gap
+                    # between trigger and release.
+                    def reset_slider(value, current_key=key, snap=snap_layer_value):
+                        snap(current_key, value)
+
                 bind_editor_parameter_reset(
                     scale,
                     variables[key],
                     float(default_source.get(key, default_fallback)),
+                    setter=reset_slider,
                 )
                 value_label = ttk.Label(
                     direction_controls, width=5, anchor="w"
@@ -11235,6 +11387,7 @@ class ConfigGUI:
                     value_label,
                     variables[key],
                     float(default_source.get(key, default_fallback)),
+                    setter=reset_slider,
                 )
             direction_controls.columnconfigure(1, weight=1)
 
@@ -11373,6 +11526,21 @@ class ConfigGUI:
                 )
 
             analog_combo.bind("<<ComboboxSelected>>", update_analog_direction)
+
+            def show_analog_direction(
+                *_args, current_variables=variables, current_display=analog_display
+            ):
+                current_display.set(
+                    self.tr(current_variables["analog_direction"].get())
+                )
+
+            # Copying or restoring a whole mapping sets the variable directly.
+            editor_traces.append((
+                variables["analog_direction"],
+                variables["analog_direction"].trace_add(
+                    "write", show_analog_direction
+                ),
+            ))
             bind_editor_parameter_reset(
                 analog_combo,
                 analog_display,
@@ -11457,12 +11625,13 @@ class ConfigGUI:
                         x=0, rely=0.5, relwidth=1.0, anchor="w"
                     )
                 elif selected in ("映射為滑鼠", "MOUSE_WHEEL_LINEAR"):
-                    current_mouse_speed_label.configure(
-                        text=self.tr(
-                            "滾輪速度" if selected == "MOUSE_WHEEL_LINEAR"
-                            else "滑鼠速度"
-                        )
+                    speed_text = (
+                        "滾輪速度" if selected == "MOUSE_WHEEL_LINEAR"
+                        else "滑鼠速度"
                     )
+                    current_mouse_speed_label.configure(text=self.tr(speed_text))
+                    # apply_language() translates from this key.
+                    current_mouse_speed_label._s2p_zh_text = speed_text
                     current_mouse_settings.place(
                         x=0, rely=0.5, relwidth=1.0, anchor="w"
                     )
@@ -11531,12 +11700,17 @@ class ConfigGUI:
                         0.05 if key == "mouse_deadzone" else (
                         5 if key == "direction_deadzone" else (
                             0.60 if key == "trigger_threshold" else (
-                                0.50 if key == "release_threshold" else "NONE"
+                                0.50 if key == "release_threshold" else (
+                                    "UP" if key == "analog_direction" else "NONE"
+                                )
                             )
                         )
                         )
                     )
                     variable.set(source.get(key, fallback))
+                stick_value_snappers[side](
+                    "release_threshold", variables["release_threshold"].get()
+                )
                 mode = source.get("mode", "4WAY").upper()
                 variables["mode"].set(mode)
                 stick_mode_display_vars[side].set(self.stick_mode_label(mode))
@@ -12800,31 +12974,34 @@ class ConfigGUI:
                 OSError, ValueError, TypeError, json.JSONDecodeError
             ):
                 controller_status = {}
+            # The connector and the calibration tool save to config.ini while
+            # this window is open, so its own copy can hold older values.
+            calibration_config = load_config(CONFIG_PATH, persist=False)
             calibration_id = select_standalone_calibration_id(
-                self.config, controller_status
+                calibration_config, controller_status
             )
             # Standalone output cannot read the desktop's per-controller
             # config.ini after writing, so embed the currently selected
             # controller calibration in the atomic profile document.
             settings["calibration"] = load_stick_calibration(
-                self.config, calibration_id
+                calibration_config, calibration_id
             )
             accel_bias, accel_matrix = load_accelerometer_calibration(
-                self.config, calibration_id
+                calibration_config, calibration_id
             )
             settings["sensor_calibration"] = {
                 "controller_id": calibration_id,
-                "gyro_bias": load_gyro_bias(self.config, calibration_id),
+                "gyro_bias": load_gyro_bias(calibration_config, calibration_id),
                 "accelerometer_bias": accel_bias,
                 "accelerometer_matrix": accel_matrix,
                 "magnetometer_bias": load_magnetometer_bias(
-                    self.config, calibration_id
+                    calibration_config, calibration_id
                 ),
                 "magnetometer_scale": load_magnetometer_scale(
-                    self.config, calibration_id
+                    calibration_config, calibration_id
                 ),
                 "magnetometer_matrix": load_magnetometer_matrix(
-                    self.config, calibration_id
+                    calibration_config, calibration_id
                 ),
             }
             compiled = compile_standalone_profile(
@@ -12835,9 +13012,11 @@ class ConfigGUI:
             )
         except (
             SettingValidationError,
+            OSError,
             ValueError,
             TypeError,
             KeyError,
+            configparser.Error,
             tk.TclError,
         ) as exc:
             messagebox.showerror(
@@ -13347,6 +13526,7 @@ class ConfigGUI:
                 pass
 
         self._stop_system_tray()
+        self._remove_restore_hook()
         self.root.destroy()
 
     def save_config(self, show_confirmation=True, *, changes=None):

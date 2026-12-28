@@ -66,6 +66,12 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaises(updates.ExtensionUpdateError):
             updates.read_tool_manifest(exe)
 
+    def test_malformed_addresses_are_ignored(self):
+        exe = write_manifest(self.folder, "Tool.exe", update_url="https://[abc",
+                             homepage="https://[abc")
+        manifest = updates.read_tool_manifest(exe)
+        self.assertEqual((manifest.update_url, manifest.homepage), ("", ""))
+
     def test_plain_http_update_url_is_ignored(self):
         exe = write_manifest(self.folder, "Tool.exe", update_url="http://example.test/feed.json")
         self.assertEqual(updates.read_tool_manifest(exe).update_url, "")
@@ -114,6 +120,15 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(results["b"].state, updates.NO_INFO)
         self.assertEqual(results["t"].state, updates.CHECK_FAILED)
         self.assertEqual(len(opener.requests), 1)  # no manifest: nothing fetched
+
+    def test_malformed_address_does_not_stop_the_other_tools(self):
+        good = write_manifest(self.folder, "Good.exe")
+        bad = write_manifest(self.folder, "Bad.exe", update_url="https://[abc")
+        feed = {"format": "s2p-extension-updates", "version": "0.2.0", "url": "https://[abc"}
+        results, _opener = self.check({"b": bad, "g": good}, {FEED_URL: feed})
+        self.assertEqual(results["b"].state, updates.NO_INFO)
+        self.assertEqual(results["g"].state, updates.UPDATE_AVAILABLE)
+        self.assertEqual(results["g"].url, "")
 
     def test_unreachable_or_invalid_feed_fails_only_that_check(self):
         tool = write_manifest(self.folder, "Tool.exe")

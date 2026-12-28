@@ -196,7 +196,12 @@ def _validate_source_calibrations(source):
                 load_magnetometer_bias(source, identity if dot else None)
                 load_magnetometer_scale(source, identity if dot else None)
                 load_magnetometer_matrix(source, identity if dot else None)
-            if source.has_option(section, "accel_bias") or source.has_option(section, "accel_matrix"):
+            # Data without this model comes from a retired calibration that
+            # S2P keeps but never loads, so it cannot be incomplete.
+            if source.get(section, "accel_model", fallback="") == "ellipsoid" and (
+                source.has_option(section, "accel_bias")
+                or source.has_option(section, "accel_matrix")
+            ):
                 bias, matrix = load_accelerometer_calibration(source, identity if dot else None)
                 if bias is None or matrix is None:
                     raise SettingsImportError(f"加速度計校正資料不完整：[{section}]")

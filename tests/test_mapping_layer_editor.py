@@ -120,6 +120,81 @@ class MappingLayerEditorTests(unittest.TestCase):
                     self.assertAlmostEqual(variable.get(), value)
                     self.assertEqual([other.get() for other, _setter in other_side], before)
 
+    def press(self, dialog, text):
+        next(child for child in self.descendants(dialog)
+             if isinstance(child, ttk.Button) and child.cget("text") == text).invoke()
+
+    def shown_analog_direction(self, dialog):
+        # The left stick's direction as the editor displays it.
+        return next(
+            child.get() for child in self.descendants(dialog)
+            if isinstance(child, ttk.Combobox)
+            and tuple(child.cget("values")) == ("UP", "DOWN", "LEFT", "RIGHT")
+        )
+
+    def reset_from_menu(self, dialog, variable, label):
+        """Right-click the slider of ``variable`` and choose ``label``."""
+        commands = {}
+        scale = next(
+            child for child in self.descendants(dialog)
+            if isinstance(child, ttk.Scale)
+            and str(child.cget("variable")) == str(variable)
+        )
+        with patch.object(
+            tk.Menu, "add_command",
+            lambda _menu, **options: commands.update({options["label"]: options["command"]}),
+        ), patch.object(tk.Menu, "tk_popup", lambda *_args: None):
+            scale.event_generate("<Button-3>", x=2, y=2)
+        commands[label]()
+
+    def test_copied_or_restored_mapping_shows_its_own_analog_direction(self):
+        layer = self.layers[0]
+        self.gui._snapshot_main_mapping_layer = lambda: {
+            "buttons": dict(layer["buttons"]),
+            "stick_left": {**layer["stick_left"], "mode": "XINPUT_LT_LINEAR",
+                           "analog_direction": "LEFT"},
+            "stick_right": dict(layer["stick_right"]),
+        }
+        dialog = self.open_editor()
+        self.assertEqual(self.shown_analog_direction(dialog), "UP")
+        with patch("config_gui.messagebox.askyesno", return_value=True):
+            self.press(dialog, "複製主要映射")
+        self.assertEqual(self.shown_analog_direction(dialog), "LEFT")
+        self.press(dialog, "還原")
+        self.assertEqual(self.shown_analog_direction(dialog), "UP")
+        self.accept(dialog)
+        self.assertEqual(
+            self.gui.mapping_layers[0]["stick_left"]["analog_direction"], "UP"
+        )
+
+    def test_restoring_one_threshold_keeps_release_below_trigger(self):
+        dialog = self.open_editor()
+        (trigger, set_trigger), (release, set_release) = self.numeric_editors[1:3]
+        set_trigger(0.95)
+        set_release(0.90)
+        self.reset_from_menu(dialog, trigger, "還原系統預設")
+        self.assertAlmostEqual(trigger.get(), 0.60)
+        self.assertAlmostEqual(release.get(), 0.57)
+        set_trigger(0.30)
+        self.reset_from_menu(dialog, release, "還原上次儲存")
+        self.assertAlmostEqual(release.get(), 0.27)
+
+    def test_copying_unsaved_invalid_thresholds_corrects_them(self):
+        layer = self.layers[0]
+        self.gui._snapshot_main_mapping_layer = lambda: {
+            "buttons": dict(layer["buttons"]),
+            "stick_left": {**layer["stick_left"], "trigger_threshold": "0.60",
+                           "release_threshold": "0.90"},
+            "stick_right": dict(layer["stick_right"]),
+        }
+        dialog = self.open_editor()
+        with patch("config_gui.messagebox.askyesno", return_value=True):
+            self.press(dialog, "複製主要映射")
+        self.accept(dialog)
+        stick = self.gui.mapping_layers[0]["stick_left"]
+        self.assertAlmostEqual(float(stick["trigger_threshold"]), 0.60)
+        self.assertAlmostEqual(float(stick["release_threshold"]), 0.57)
+
     def test_deleted_or_changed_layer_is_not_overwritten_by_either_dialog(self):
         for activation in (False, True):
             for change in ("deleted", "changed"):

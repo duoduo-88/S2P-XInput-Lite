@@ -4,11 +4,13 @@ import ctypes
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import re
 import tempfile
 import threading
+import time
 from pathlib import Path
 from settings_schema import (
     normalize_config_in_place,
@@ -16,6 +18,7 @@ from settings_schema import (
 )
 
 
+LOGGER = logging.getLogger(__name__)
 CONFIG_PATH = Path(__file__).with_name("config.ini")
 PROFILE_DIR = Path(__file__).with_name("profiles")
 DEFAULT_CONFIG_PATH = PROFILE_DIR / "System Default.ini"
@@ -475,6 +478,21 @@ def atomic_write_config(config, path=CONFIG_PATH, *, return_fingerprint=False):
         return hashlib.sha256(data).hexdigest()
 
 
+def _replace_file(source, target, attempts=6, delay=0.1):
+    """Replace a file, waiting briefly while another program has it open.
+
+    Windows refuses the replacement even while the target is only being read,
+    for example by the settings window as the connector saves a calibration.
+    """
+    for remaining in range(attempts - 1, -1, -1):
+        try:
+            return os.replace(source, target)
+        except PermissionError:
+            if not remaining:
+                raise
+            time.sleep(delay)
+
+
 def atomic_write_bytes(data, path):
     """Atomically replace one file with already serialized bytes."""
     path = Path(path)
@@ -487,7 +505,7 @@ def atomic_write_bytes(data, path):
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_name, path)
+        _replace_file(temp_name, path)
     except Exception:
         try:
             os.unlink(temp_name)
@@ -792,16 +810,27 @@ def reset_bundled_profile_mappings(profile_dir=PROFILE_DIR):
         atomic_write_config(profile, path)
 
 
+def _update_profile_files(profile_dir, update):
+    """Rewrite each profile that ``update`` changed, skipping unusable files.
+
+    Startup maintains every file in the folder, so one that S2P cannot parse
+    (or write) must not keep it from opening. Choosing that profile later
+    still reports what is wrong with it.
+    """
+    for path in Path(profile_dir).glob("*.ini"):
+        profile = configparser.ConfigParser()
+        try:
+            if profile.read(path, encoding="utf-8-sig") and update(profile):
+                atomic_write_config(profile, path)
+        except (OSError, UnicodeError, configparser.Error) as error:
+            LOGGER.warning("Skipped maintenance of profile %s: %s", path.name, error)
+
+
 def migrate_profile_sections(profile_dir=PROFILE_DIR):
     """Fill missing gameplay sections and options from System Default."""
     defaults = load_config(DEFAULT_CONFIG_PATH)
-    directory = Path(profile_dir)
-    if not directory.is_dir():
-        return
-    for path in directory.glob("*.ini"):
-        profile = configparser.ConfigParser()
-        if not profile.read(path, encoding="utf-8"):
-            continue
+
+    def fill_missing(profile):
         changed = False
         for section in PROFILE_SECTIONS:
             if not defaults.has_section(section):
@@ -813,21 +842,16 @@ def migrate_profile_sections(profile_dir=PROFILE_DIR):
                 if not profile.has_option(section, option):
                     profile.set(section, option, value)
                     changed = True
-        if changed:
-            atomic_write_config(profile, path)
+        return changed
+
+    _update_profile_files(profile_dir, fill_missing)
 
 
 def remove_global_sections_from_profiles(profile_dir=PROFILE_DIR):
     """Remove obsolete per-profile copies of settings that are now global."""
-    directory = Path(profile_dir)
-    if not directory.is_dir():
-        return
-    for path in directory.glob("*.ini"):
-        profile = configparser.ConfigParser()
-        if not profile.read(path, encoding="utf-8"):
-            continue
-        if profile.remove_section("mapping_layers"):
-            atomic_write_config(profile, path)
+    _update_profile_files(
+        profile_dir, lambda profile: profile.remove_section("mapping_layers")
+    )
 
 
 def migrate_bundled_profiles(config, profile_dir=PROFILE_DIR):
@@ -927,6 +951,35 @@ def ensure_bundled_profiles(config, profile_dir=PROFILE_DIR):
     return []
 
 
+def _read_settings_bytes(path, attempts=6, delay=0.1):
+    """Read a settings file, waiting briefly while another program locks it.
+
+    Antivirus scanners and sync clients can hold a file for a moment.
+    """
+    for remaining in range(attempts - 1, -1, -1):
+        try:
+            return Path(path).read_bytes()
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if not remaining:
+                raise
+            time.sleep(delay)
+
+
+def read_config_file(path=CONFIG_PATH):
+    """Read config.ini as it is, without adding or saving defaults.
+
+    ``ConfigParser.read()`` skips a file another program has open and rejects
+    the byte order mark Notepad can add, so calibration looked missing.
+    Raises FileNotFoundError when there is no file.
+    """
+    text = _read_settings_bytes(path).decode("utf-8-sig")
+    config = configparser.ConfigParser()
+    config.read_file(io.StringIO(text, newline=None), source=str(path))
+    return config
+
+
 def read_profile(name, profile_dir=PROFILE_DIR, *, return_fingerprint=False):
     """Read one snapshot and fill absent gameplay keys from System Default.
 
@@ -934,9 +987,9 @@ def read_profile(name, profile_dir=PROFILE_DIR, *, return_fingerprint=False):
     writer replaces the profile before the caller finishes applying it.
     """
     path = profile_path(name, profile_dir)
-    data = path.read_bytes()
+    data = _read_settings_bytes(path)
     profile = configparser.ConfigParser()
-    profile.read_file(io.StringIO(data.decode("utf-8"), newline=None), source=str(path))
+    profile.read_file(io.StringIO(data.decode("utf-8-sig"), newline=None), source=str(path))
     defaults = configparser.ConfigParser()
     if not defaults.read(DEFAULT_CONFIG_PATH, encoding="utf-8"):
         raise FileNotFoundError(DEFAULT_CONFIG_PATH)
@@ -993,9 +1046,13 @@ def load_config(path=CONFIG_PATH, *, persist=True):
         if not defaults.has_section(section):
             raise ValueError(f"System Default.ini 缺少方案區段：{section}")
 
-    config = configparser.ConfigParser()
-    existed = bool(config.read(path, encoding="utf-8"))
-    changed = not existed
+    # A locked file must not look missing and be replaced with the defaults.
+    try:
+        config = read_config_file(path)
+        changed = False
+    except FileNotFoundError:
+        config = configparser.ConfigParser()
+        changed = True
     for section in defaults.sections():
         if not config.has_section(section):
             config.add_section(section)

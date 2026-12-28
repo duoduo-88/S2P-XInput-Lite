@@ -271,6 +271,47 @@ class InputMonitorResetTests(unittest.TestCase):
             self.assertRegex(during, r"[\u4e00-\u9fff]")
         self.assertEqual(shown(), english)
 
+    def test_disabled_rate_measurement_names_the_interface_to_choose(self):
+        tester = self._build()
+        tester.raw_hid_probe = Mock(available=True, has_reader=False)
+        pad = GamepadDevice("xinput:0", "xinput", 0, "Pad", True)
+        raw = RawHidDevice("hid:a", "path", "hid_mouse", 0x045E, 0x0B13, 1, 5, -1)
+        entry = GamepadDevice(
+            "raw_hid:hid:a", "raw_hid", 0, "hid_mouse", False, raw_hid_key="hid:a",
+        )
+        hint = tester.raw_hid_hint_label
+
+        def refresh(devices, selected, raw_devices):
+            tester.devices = devices
+            tester.raw_hid_devices = raw_devices
+            tester.selected_device_var.set(selected)
+            tester._set_raw_hid_controls_active(False)
+            return tester.raw_hid_hint_var.get()
+
+        both = {"Pad": pad, "hid_mouse [Raw HID]": entry}
+        self.assertIn("hid_mouse [Raw HID]", refresh(both, "Pad", {"hid:a": raw}))
+        self.assertTrue(hint.winfo_manager())
+        self.assertEqual(refresh(both, "hid_mouse [Raw HID]", {"hid:a": raw}), "")
+        self.assertFalse(hint.winfo_manager())
+        self.assertEqual(str(tester.raw_hid_start_button.cget("state")), "normal")
+        # An unplugged interface and a missing one are different problems.
+        gone = refresh(both, "hid_mouse [Raw HID]", {})
+        missing = refresh({"Pad": pad}, "Pad", {})
+        self.assertTrue(gone and missing)
+        self.assertNotEqual(gone, missing)
+        several = refresh({**both, "Other [Raw HID]": entry}, "Pad", {"hid:a": raw})
+        self.assertNotIn("hid_mouse", several)
+        self.assertIn("Raw HID", several)
+        tester._set_raw_hid_controls_active(True)
+        self.assertEqual(tester.raw_hid_hint_var.get(), "")
+
+    def test_measurement_without_reports_asks_to_keep_moving_the_stick(self):
+        tester = self._build()
+        silent = tester._raw_hid_analysis_text({"state": "complete", "reports": 0})
+        measured = tester._raw_hid_analysis_text({"state": "complete", "reports": 1})
+        self.assertNotEqual(silent, measured)
+        self.assertNotIn("\n", silent)
+
     def test_failed_diagnostic_request_is_recorded_instead_of_raised(self):
         tester = self._build()
         tester._diagnostic_firmware_source = "bridge"
@@ -820,6 +861,40 @@ class GamepadMathTests(unittest.TestCase):
         })
         self.assertIn("跨週期情形並非單一極端值", text)
         self.assertIn("較頻繁", text)
+
+    def test_pauses_of_an_on_change_controller_are_not_called_unstable(self):
+        # Measured on a Bluetooth controller while its stick was being rotated.
+        measured = {
+            "state": "complete", "reports": 1464, "rate_hz": 73.2,
+            "p50_us": 7521.0, "p95_us": 37482.0, "p99_us": 100000.0,
+            "mean_us": 13660.0, "max_us": 487518.5, "axes_available": False,
+        }
+        tester = object.__new__(GamepadTestWindow)
+        tester.gui = SimpleNamespace(tr=lambda text: text)
+        tester.raw_hid_stat_labels = {"p50": Mock(), "p95": Mock()}
+        tester.raw_hid_stat_quality = {}
+
+        polled = tester._raw_hid_analysis_text(measured)
+        self.assertIn("排程波動", polled)
+        tester._update_raw_hid_stat_colors(measured)
+        self.assertEqual(tester.raw_hid_stat_quality["p95"], "poor")
+
+        on_change = {**measured, "reports_on_change": True}
+        text = tester._raw_hid_analysis_text(on_change)
+        self.assertNotIn("排程波動", text)
+        self.assertIn("7.52 ms（約 133 Hz）", text)
+        tester._update_raw_hid_stat_colors(on_change)
+        self.assertEqual(set(tester.raw_hid_stat_quality.values()), {"pauses"})
+        self.assertIn("停頓", tester._raw_hid_stat_tooltip_text("p95"))
+
+        # Without long gaps the usual stability reading still applies.
+        steady = {
+            **on_change, "rate_hz": 133.0, "mean_us": 7520.0,
+            "p95_us": 7700.0, "p99_us": 7900.0, "max_us": 8000.0,
+        }
+        self.assertIn("回報穩定", tester._raw_hid_analysis_text(steady))
+        tester._update_raw_hid_stat_colors(steady)
+        self.assertEqual(tester.raw_hid_stat_quality["p95"], "good")
 
     def test_each_radar_reports_its_own_presentation_fps(self):
         plot = object.__new__(StickPlot)

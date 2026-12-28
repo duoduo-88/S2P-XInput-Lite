@@ -2319,6 +2319,8 @@ class GamepadTestWindow:
         }
         self._update_raw_hid_percentile_info(0)
         self.raw_hid_canvas = None
+        self.raw_hid_hint_var = tk.StringVar(value="")
+        self.raw_hid_hint_label = None
         self.raw_hid_start_button = None
         self.raw_hid_stop_button = None
         self.raw_hid_duration_combo = None
@@ -3016,6 +3018,27 @@ class GamepadTestWindow:
             width=15,
         )
         self.raw_hid_stop_button.grid(row=0, column=4, sticky="ew")
+
+        def fit_wrap(event):
+            wraplength = max(1, int(event.width))
+            if int(event.widget.cget("wraplength")) != wraplength:
+                event.widget.configure(wraplength=wraplength)
+
+        self.raw_hid_hint_label = ttk.Label(
+            controls,
+            textvariable=self.raw_hid_hint_var,
+            foreground="#B26A00",
+            anchor="w",
+            justify="left",
+            wraplength=1,
+        )
+        self.raw_hid_hint_label.grid(
+            row=1, column=0, columnspan=5, sticky="ew", pady=(6, 0)
+        )
+        self.raw_hid_hint_label.bind("<Configure>", fit_wrap)
+        # A rebuilt tab starts hidden; the next device refresh fills it again.
+        self.raw_hid_hint_var.set("")
+        self.raw_hid_hint_label.grid_remove()
         summary = ttk.Frame(parent)
         summary.grid(row=1, column=0, sticky="ew", pady=(10, 8))
         for column in range(4):
@@ -3127,13 +3150,7 @@ class GamepadTestWindow:
             wraplength=1,
         )
         analysis_label.grid(row=4, column=0, sticky="ew", pady=(5, 0))
-
-        def fit_analysis_wrap(event):
-            wraplength = max(1, int(event.width))
-            if int(event.widget.cget("wraplength")) != wraplength:
-                event.widget.configure(wraplength=wraplength)
-
-        analysis_label.bind("<Configure>", fit_analysis_wrap)
+        analysis_label.bind("<Configure>", fit_wrap)
         self._draw_raw_hid_chart((), 0, 0.0, 0.0, 0.0)
 
     def _raw_hid_measurement_active(self):
@@ -3484,6 +3501,45 @@ class GamepadTestWindow:
         self.raw_hid_stop_button.configure(
             state="normal" if active else "disabled"
         )
+        self._show_raw_hid_hint(
+            "" if active or can_start
+            else self._raw_hid_unavailable_reason(selected, device)
+        )
+
+    def _raw_hid_unavailable_reason(self, selected, raw_device):
+        """Explain why the report rate cannot be measured right now."""
+        if not self.raw_hid_probe.available:
+            return self.gui.tr("Raw HID 量測元件不可用")
+        if selected is not None and selected.kind == "raw_hid":
+            return (
+                "" if raw_device is not None
+                else self.gui.tr("選取的 Raw HID collection 已不存在")
+            )
+        # Driver names such as "hid_mouse" do not look like a gamepad, so name
+        # the entry to choose when there is only one.
+        labels = [
+            label for label, device in getattr(self, "devices", {}).items()
+            if device.kind == "raw_hid"
+        ]
+        if not labels:
+            return self.gui.tr("找不到 Raw HID 遊戲手把介面")
+        if len(labels) == 1:
+            return self.gui.tr(
+                "目前選擇的裝置無法量測回報率，請在「測試手把」改選「{device}」。"
+            ).format(device=labels[0])
+        return self.gui.tr(
+            "目前選擇的裝置無法量測回報率，請在「測試手把」改選名稱含 Raw HID 的項目。"
+        )
+
+    def _show_raw_hid_hint(self, text):
+        label = getattr(self, "raw_hid_hint_label", None)
+        if label is None or self.raw_hid_hint_var.get() == text:
+            return
+        self.raw_hid_hint_var.set(text)
+        if text:
+            label.grid()
+        else:
+            label.grid_remove()
 
     def _start_raw_hid_measurement(self):
         if self._raw_hid_measurement_active():
@@ -3646,9 +3702,14 @@ class GamepadTestWindow:
                 self.raw_hid_stat_quality[key] = "neutral"
                 label.configure(foreground=neutral)
             return
+        pauses = self._raw_hid_gaps_include_pauses(snapshot)
         for key, label in self.raw_hid_stat_labels.items():
             value_us = float(snapshot.get(f"{key}_us", 0.0) or 0.0)
-            if key in {"min", "mean", "max"} or value_us <= 0:
+            if pauses:
+                # Pauses also raise the mean that the colours compare with.
+                quality = "pauses"
+                color = neutral
+            elif key in {"min", "mean", "max"} or value_us <= 0:
                 quality = "neutral"
                 color = neutral
             else:
@@ -3678,6 +3739,7 @@ class GamepadTestWindow:
             "good": "綠色：與本次平均時間差接近，回報分佈穩定。",
             "fair": "橘色：與本次平均時間差有些差距，可能存在輕微波動。",
             "poor": "紅色：與本次平均時間差偏差明顯，可能有集中到達或較大的抖動。",
+            "pauses": "這類手把只在狀態改變時送出資料，間隔會包含搖桿停頓的時間，因此不以顏色判定好壞。",
         }.get(
             self.raw_hid_stat_quality.get(key),
             "尚無足夠資料可供判讀。",
@@ -3769,6 +3831,19 @@ class GamepadTestWindow:
             and float(snapshot.get("effective_rate_hz", 0.0) or 0.0) > 0
         )
 
+    @staticmethod
+    def _raw_hid_gaps_include_pauses(snapshot):
+        """Return whether long intervals may just be the stick standing still.
+
+        A controller that only reports state changes sends nothing meanwhile,
+        so its tail cannot be told apart from scheduling variation.
+        """
+        p50 = float(snapshot.get("p50_us", 0.0) or 0.0)
+        p99 = float(snapshot.get("p99_us", 0.0) or 0.0)
+        return bool(
+            snapshot.get("reports_on_change") and p50 > 0 and p99 > p50 * 1.35
+        )
+
     def _raw_hid_analysis_text(self, snapshot):
         """Build a compact two-line interpretation from the measurement."""
         state = str(snapshot.get("state") or "idle")
@@ -3780,6 +3855,10 @@ class GamepadTestWindow:
             )
         if state == "idle":
             return self.gui.tr("判讀：尚未量測。")
+        if snapshot.get("reports") == 0:
+            return self.gui.tr(
+                "判讀：沒有收到任何回報。部分手把只在操作時送出資料，請在量測期間持續轉動搖桿。"
+            )
 
         rate = float(snapshot.get("rate_hz", 0.0) or 0.0)
         p50 = float(snapshot.get("p50_us", 0.0) or 0.0) / 1000.0
@@ -3788,6 +3867,13 @@ class GamepadTestWindow:
         maximum = float(snapshot.get("max_us", 0.0) or 0.0) / 1000.0
         if rate <= 0 or p50 <= 0:
             cadence = self.gui.tr("回報間隔資料不足，無法判讀穩定度。")
+        elif self._raw_hid_gaps_include_pauses(snapshot):
+            cadence = self.gui.tr(
+                "典型間隔為 {interval} ms（約 {rate} Hz）。這類手把只在狀態改變時送出資料，搖桿停頓也會拉長間隔，因此不以 P95／P99 判定連線是否穩定。"
+            ).format(
+                interval=self._format_interval_us(p50 * 1000.0),
+                rate=f"{1000.0 / p50:,.0f}",
+            )
         else:
             expected = 1000.0 / rate
             typical_ratio = p50 / expected
